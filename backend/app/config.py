@@ -217,6 +217,7 @@ class Settings(BaseSettings):
     market_data_scheduler_enabled: bool = False
     job_worker_enabled: bool = True                                # durable job queue worker + scan scheduler (per-owner scan switch is off by default)
     scheduler_leader_election_enabled: bool = True                 # only one replica (Postgres advisory lock) runs the in-process periodic loops
+    scheduler_disabled: bool = False                              # start NO background loop or job worker at all (a standby copy of the app; leader election off would do the opposite)
     nse_shareholding_enabled: bool = False                         # Phase 6b: NSE shareholding patterns (promoter, FII, DII, public, pledge) with filing dates. Off in code; the owner's local .env turns it on
     nse_results_enabled: bool = False                              # Phase 6b: NSE filed financial results (XBRL) with filing dates. Off in code; the owner's local .env turns it on
     nse_raw_dir: str = "var/nse_raw"                               # every NSE response and XBRL document is stored here with its download date

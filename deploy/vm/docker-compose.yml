@@ -1,0 +1,74 @@
+# FinByte Nexus on one Ubuntu VM. Run with:  docker compose --env-file /opt/nexus/compose.env -f deploy/vm/docker-compose.yml up -d
+# SAFE BY DEFAULT: with nothing set in compose.env the API runs no background job and the lab sits idle.
+name: nexus
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+x-app-env: &app-env
+  - path: /opt/nexus/.env
+    format: raw
+  - path: ${JOBS_ENV:-./jobs-off.env}     # later files win; the cutover sets JOBS_ENV=/dev/null
+
+services:
+  postgres:
+    image: postgres:17
+    restart: always
+    logging: *logging
+    env_file:
+      - path: /opt/nexus/postgres.env
+        format: raw
+    command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-512MB}", "-c", "effective_cache_size=${PG_CACHE_SIZE:-2GB}", "-c", "max_connections=50"]
+    shm_size: 256mb
+    volumes: ["/opt/nexus/pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      retries: 12
+
+  api:
+    build: { context: ../.., dockerfile: deploy/fly/backend.Dockerfile }
+    restart: always
+    logging: *logging
+    env_file: *app-env
+    volumes: ["/opt/nexus/var:/app/backend/app/services/var:ro"]
+    expose: ["8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  lab:
+    build: { context: ../.., dockerfile: deploy/fly/lab.Dockerfile }
+    restart: always
+    logging: *logging
+    env_file: *app-env
+    environment:
+      DELTA_BOOK_DIR: /data/delta_book
+      DELTA_LAB_DATA_DIR: /data/lab
+      DELTA_LAB_REPORT_DIR: /data/lab
+    # Idle unless compose.env sets LAB_COMMAND="python -m app.delta_lab.lab_service" (the lab has no off switch of its own).
+    command: ${LAB_COMMAND:-sleep infinity}
+    volumes: ["/opt/nexus/labdata:/data"]
+
+  caddy:
+    build: { context: ../.., dockerfile: deploy/vm/web.Dockerfile }
+    restart: always
+    logging: *logging
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in compose.env}
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy_data:/data", "caddy_config:/config"]
+    depends_on: [api]
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+# Fixed subnets so TRUSTED_PROXY_HOSTS can name them. IPv6 is on because the lab's status server listens on "::" only.
+networks:
+  default:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+        - subnet: fd00:6e78::/64
