@@ -127,3 +127,51 @@ def test_funding_extreme_candidate_runs_on_hourly_bars_and_is_labelled_unproven(
 
 
 from tests.test_crypto_delta import engine  # noqa: E402,F401
+
+
+def test_ema9_vwap_retest_follows_the_reel_and_stays_paper(engine, monkeypatch):
+    """TEST DATA: flat below VWAP, then a rally (EMA crosses up), a pullback that wicks the 9 EMA and closes back above (the retest), a run, then a close under the EMA."""
+    import numpy as np
+
+    from app.crypto_delta.candles import Candle
+    from app.crypto_delta.forward import Spec
+    from app.delta_scanner import ema9_vwap
+    from app.delta_execution import service as live
+
+    def boom(*a, **k):
+        raise AssertionError("the reel rule must never reach an order path")
+    monkeypatch.setattr(live, "maybe_place_scanner", boom)
+    day = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    closes = [100.0] * 40 + [99.8, 99.6, 99.5, 99.4] + [99.8, 100.4, 101.0, 101.6] + [101.5] + [102.2, 102.8, 103.4, 104.0, 104.5] + [103.0, 102.5, 102.0]
+    lows = {48: 100.5}                                                                    # the retest candle: its wick dips into the 9 EMA, the close stays above
+    candles = []
+    for i, c in enumerate(closes):
+        o = closes[i - 1] if i else c
+        lo = lows.get(i, min(o, c) - 0.05)
+        candles.append(Candle(day + timedelta(minutes=3 * i), D(str(o)), D(str(max(o, c) + 0.05)), D(str(lo)), D(str(c)), D(10)))
+    t = [x.open_time for x in candles]
+    arr = [np.array([float(getattr(x, k)) for x in candles]) for k in ("open", "high", "low", "close", "volume")]
+    pos = ema9_vwap.positions(t, *arr)
+    assert len(pos) == 1
+    a, side, b, stop, cb = pos[0]
+    assert side == 1 and a == 49 and stop == 100.5                                         # enters at the open after the retest candle
+    assert b is not None and closes[b - 1] < float(ema9_vwap.ema(arr[3])[b - 1])           # exits after the first close under the 9 EMA
+
+    chop = [100.0] * 20 + [100.5, 99.5, 100.5, 99.5] * 3 + [100.6, 101.0, 101.4]
+    cc = [Candle(day + timedelta(minutes=3 * i), D(str(chop[i - 1] if i else c)), D(str(c + 0.3)), D(str(c - 0.6)), D(str(c)), D(10)) for i, c in enumerate(chop)]
+    arr2 = [np.array([float(getattr(x, k)) for x in cc]) for k in ("open", "high", "low", "close", "volume")]
+    assert ema9_vwap.positions([x.open_time for x in cc], *arr2) == []                       # chop zone: no trade
+
+    spec = Spec("AAAUSD", D("0.1"), D("0.0005"), D("0.1"))
+    monkeypatch.setattr(service, "fetch_spec", lambda s, transport=None: spec)
+    monkeypatch.setattr(ema9_vwap, "sync_candles", lambda *a, **k: {})
+    monkeypatch.setattr(ema9_vwap, "load_candles", lambda *a, **k: candles)
+    now = day + timedelta(minutes=3 * len(closes))
+    with Session(engine) as db:
+        user = User(email="reel@example.com", password_hash="x", email_verified=True, created_at=day)
+        db.add(user); db.flush()
+        sc = DeltaScanner(user_id=user.id, name="reel", strategy_key=ema9_vwap.KEY, resolution="3m", symbols=["AAAUSD"], params={"slippage_bps": "1"}, execute_live=True,
+                          wallet_usd=D(1000), risk_pct=D("0.005"), total_risk_cap_pct=D("0.02"), leverage_cap=D(5), label="unproven", start_time=day, status="active", created_at=day, updated_at=day)
+        db.add(sc); db.commit()
+        snap = service.run_once(db, sc, now)                                                 # even with the Live switch on, nothing is queued for live
+        assert snap["paper_only"] is True and snap["signals_seen"] == 1

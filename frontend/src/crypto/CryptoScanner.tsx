@@ -11,9 +11,10 @@ const STRATEGY_OPTIONS = [
   { key: 'trend_donchian_4h', label: 'Trend: 4h Donchian 50/25 + 3 ATR trail (Unproven)', note: 'Long above the 50-bar high, short below the 50-bar low; exit on the 25-bar channel or a 3 ATR trailing stop. Best backtest candidate on BTC/ETH/SOL/XRP; paper only.' },
   { key: 'momentum_56d', label: 'Trend: 56-day momentum, long-short (Unproven)', note: 'Holds the sign of the 56-day return on daily bars. Strong in trending markets, lost in choppy ones; paper only.' },
   { key: 'rsi2_daily', label: 'Mean reversion: Connors RSI(2) 5/95 (Unproven)', note: 'Buys RSI(2) < 5 above the 200-day average, shorts RSI(2) > 95 below it, exits at the 5-day average. Steadiest backtest, small returns; paper only.' },
+  { key: 'ema9_vwap_retest', label: '9 EMA + VWAP retest, 3m (Experimental, from the reel)', note: 'As shown in the video: 3m candles; the 9 EMA crosses VWAP, price retests the EMA and a candle closes back through the lines (enter next open); exit when a candle closes back through the 9 EMA; skip the chop zone (another cross in the last 20 candles). Chosen by us: VWAP resets 00:00 UTC, retest within 10 candles, no stop (the retest candle extreme is used only to size). Backtest on 30 Nov found no edge after costs; paper only, never live.' },
 ] as const;
 const RESOLUTION_OPTIONS = ['5m', '15m', '1h'] as const;
-const FIXED_RES = new Set(['funding_extreme', 'trend_donchian_4h', 'momentum_56d', 'rsi2_daily']);   // these read their own bars (1h/4h/daily) and run hourly
+const FIXED_RES = new Map<string, string>([['funding_extreme', '1h'], ['trend_donchian_4h', '1h'], ['momentum_56d', '1h'], ['rsi2_daily', '1h'], ['ema9_vwap_retest', '3m']]);   // these read their own bars; the first four run hourly, the reel rule on 3m
 const strategyLabel = (key?: string) => STRATEGY_OPTIONS.find((o) => o.key === key)?.label ?? key ?? '—';
 const usd = (v: string | null | undefined) => (v == null || Number.isNaN(Number(v)) ? '—' : `${Number(v) < 0 ? '-' : ''}$${Math.abs(Number(v)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 
@@ -31,7 +32,7 @@ export function CryptoScanner() {
   useEffect(() => { void load(); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(null); try { await fn(); await load(); } catch (e) { setError(messageOf(e)); } finally { setBusy(false); } };
   const loadTop = () => act(async () => { setTop((await apiRequest<{ symbols: Top[] }>('/delta-scanner/universe/top?n=10')).symbols); });
-  const create = (topN: number) => act(async () => { await apiRequest('/delta-scanner', { method: 'POST', body: JSON.stringify({ symbols: text, top_liquid: topN, strategy_key: strategy, resolution: FIXED_RES.has(strategy) ? '1h' : resolution }) }); setText(''); });
+  const create = (topN: number) => act(async () => { await apiRequest('/delta-scanner', { method: 'POST', body: JSON.stringify({ symbols: text, top_liquid: topN, strategy_key: strategy, resolution: FIXED_RES.get(strategy) ?? resolution }) }); setText(''); });
   const setLive = (s: Scanner, enabled: boolean) => {
     if (enabled && !window.confirm(`Turn ${s.name} LIVE? New signals become REAL orders on your Delta account: 1 contract each, leveraged, with a stop and a target attached. They only go out while Delta live is armed (Overview switch). Expect losses as well as wins.`)) return;
     void act(async () => { await apiRequest(`/delta-scanner/${s.id}/live`, { method: 'PUT', body: JSON.stringify({ enabled }) }); });
@@ -47,8 +48,8 @@ export function CryptoScanner() {
       <div className="crypto-form">
         <label>Strategy <select value={strategy} onChange={(e) => setStrategy(e.target.value)} aria-label="Scanner strategy">
           {STRATEGY_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
-        <label>Resolution <select value={FIXED_RES.has(strategy) ? '1h' : resolution} disabled={FIXED_RES.has(strategy)} onChange={(e) => setResolution(e.target.value)} aria-label="Scanner resolution">
-          {RESOLUTION_OPTIONS.map((r) => <option key={r} value={r}>{r}</option>)}</select></label>
+        <label>Resolution <select value={FIXED_RES.get(strategy) ?? resolution} disabled={FIXED_RES.has(strategy)} onChange={(e) => setResolution(e.target.value)} aria-label="Scanner resolution">
+          {Array.from(new Set<string>([...RESOLUTION_OPTIONS, FIXED_RES.get(strategy) ?? resolution])).map((r) => <option key={r} value={r}>{r}</option>)}</select></label>
         <small className="crypto-sub">{STRATEGY_OPTIONS.find((o) => o.key === strategy)?.note}</small>
         <label>Add symbols (comma separated) <input value={text} onChange={(e) => setText(e.target.value)} placeholder="BTCUSD, ETHUSD, SOLUSD" aria-label="Symbols" /></label>
         <button type="button" className="secondary-button" disabled={busy || !text.trim()} onClick={() => void create(0)}>Start scanner on these</button>
