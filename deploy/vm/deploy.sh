@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Run from the Codespace: deploy/vm/deploy.sh <name>.duckdns.org [branch]. Deploys what is PUSHED, not the working tree.
+# Run from the Codespace: deploy/vm/deploy.sh <name>.duckdns.org [branch, default main]. Deploys what is PUSHED, not the working tree.
 set -euo pipefail
 host=${1:?usage: deploy.sh <name>.duckdns.org [branch]}
-branch=${2:-deploy/vm}
+branch=${2:-main}
 vm=${NEXUS_VM:?set NEXUS_VM=user@address}
 key=${NEXUS_KEY:-$HOME/.ssh/nexus_vm}
 ssh -i "$key" "$vm" "bash -s -- '$branch'" <<'REMOTE'
