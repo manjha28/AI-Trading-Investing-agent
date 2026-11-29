@@ -40,3 +40,19 @@ Best versions by train mean:
 
 ## Not done (needs data that does not exist yet)
 Book-imbalance and OI confirmation. If wanted, Nexus would first need to **record** Delta depth (top-20 imbalance every few seconds) and OI for a few weeks; only then could that filter be tested. That is a small recorder job, not a strategy.
+
+## Low timeframes: 1m, 3m, 5m (added 30 Nov 03:35 IST)
+Same rules, costs and 30 coins. Yahoo proxy data: 1m and 3m (built from 1m) cover 28 days, 5m covers 60 days. Split: first 60% train, rest validation, last 7 days final week. Run twice: stop at least 0.25% away (as above), and at least 0.10% away (tighter stops suit low timeframes). Only versions with 30+ trades in every period are counted.
+
+| Timeframe | Min stop | Versions counted | Train + | Val + | Final + | All three + | Median net train / val / final | Median gross |
+|---|---|---|---|---|---|---|---|---|
+| 1m | 0.25% | 84 | 0 | 0 | 0 | **0** | -17.5 / -17.7 / -15.7 | +0.2 |
+| 1m | 0.10% | 96 | 0 | 0 | 0 | **0** | -16.4 / -17.0 / -15.8 | +0.7 |
+| 3m | 0.25% | 96 | 0 | 0 | 0 | **0** | -13.6 / -12.0 / -20.4 | +2.2 |
+| 3m | 0.10% | 96 | 0 | 0 | 0 | **0** | -13.8 / -13.1 / -17.0 | +2.0 |
+| 5m | 0.25% | 105 | 0 | 5 | 0 | **0** | -21.8 / -10.4 / -30.7 | -1.7 |
+| 5m | 0.10% | 105 | 0 | 3 | 0 | **0** | -19.3 / -11.7 / -25.0 | -0.3 |
+
+- On 1m to 5m a sweep has **no edge even before costs** (gross about 0 bps), so every version loses roughly the cost of a round trip.
+- Not one version is positive in training on any of these timeframes. One 3m prev-day-high/low version shows positive in all three periods, but on fewer than 30 trades per period, which is noise.
+- Results: `reports/liquidity_sweep_lowtf_yahoo_proxy.json` (0.25%) and `reports/liquidity_sweep_lowtf_r10_yahoo_proxy.json` (0.10%). Rerun on Delta DB candles: `--source db --tfs 1m,3m,5m` (add `--min-risk 0.001` for the tight-stop run).

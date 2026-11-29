@@ -262,7 +262,9 @@ def main() -> None:
     ap.add_argument("--coins", default="BTC,ETH,SOL,XRP,DOGE,ADA,AVAX,LINK,DOT,LTC,BCH,BNB,TRX,SUI,NEAR,APT,ARB,INJ,TON,UNI,AAVE,PEPE,SHIB,FIL,ATOM,ETC,XLM,HBAR,WIF,ONDO")
     ap.add_argument("--tfs", default="1h,15m")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--min-risk", type=float, default=MIN_RISK, help="skip trades whose stop is closer than this fraction (default 0.0025)")
     a = ap.parse_args()
+    globals()["MIN_RISK"] = a.min_risk
     coins = a.coins.split(",")
     rows, all_trades = [], {}
     for tf in a.tfs.split(","):
