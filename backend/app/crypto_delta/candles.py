@@ -18,11 +18,11 @@ from app.models.crypto_delta import CryptoCandle
 
 BASE_URL = "https://api.india.delta.exchange"
 SOURCE = "delta_rest_history"
-RESOLUTION_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
+RESOLUTION_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}
 MAX_PER_REQUEST = 2000
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9_]{2,32}$")
 # Longest window one sync may request, per resolution (keeps a request bounded).
-MAX_SYNC_DAYS = {"1m": 14, "5m": 60, "15m": 120, "1h": 365, "4h": 730, "1d": 1460}
+MAX_SYNC_DAYS = {"1m": 14, "3m": 30, "5m": 60, "15m": 120, "1h": 365, "4h": 730, "1d": 1460}
 
 
 class CandleDataError(Exception):
