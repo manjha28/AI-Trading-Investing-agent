@@ -72,6 +72,11 @@ def load(source: str, coin: str, tf: str) -> pd.DataFrame:
         d = pd.DataFrame({"o": r["o"].first(), "h": r["h"].max(), "l": r["l"].min(), "c": r["c"].last(), "v": r["v"].sum()}).dropna()
     else:
         d = pd.read_pickle(Path(source) / f"{coin}_{tf}.pkl").drop_duplicates("t").set_index("t").sort_index()
+    return prepare(d, tf)
+
+
+def prepare(d: pd.DataFrame, tf: str) -> pd.DataFrame:
+    """ATR, prior volume average, HTF bias and previous-day high/low on a UTC-indexed o/h/l/c/v frame (also used by the paper scanner)."""
     d = d[["o", "h", "l", "c", "v"]].astype(float)
     d = d[(d.h >= d.l) & (d.c > 0)]
     tr = np.maximum(d.h - d.l, np.maximum((d.h - d.c.shift()).abs(), (d.l - d.c.shift()).abs()))

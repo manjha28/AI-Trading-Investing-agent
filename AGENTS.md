@@ -64,7 +64,7 @@ build and maintain exactly this, and nothing wider:
   and the client; configuration cannot raise it.
 - Leverage is set to the LOWER of 25x and the maximum the contract's initial margin allows, and the order
   is refused if that leverage cannot be confirmed.
-- Only strategies on a code-level allowlist (currently `five_ema_alert`, from the Delta paper forward test).
+- Only strategies on a code-level allowlist (currently `five_ema_alert`, from the Delta paper forward test, and the `sweep_*` scanner strategies, 2026-11-30).
 - The API key and secret are read from backend environment secrets only (`DELTA_API_KEY`, `DELTA_API_SECRET`),
   never stored in the database, never logged, never returned.
 - Off by default in three independent layers, all required: deployment flag (`DELTA_LIVE_EXECUTION_ENABLED`),
@@ -80,7 +80,7 @@ build and maintain exactly this, and nothing wider:
 - Owner approval, 2026-11-25 (scanner live; the owner wrote "I approve the Delta scanner Live switch, multi-position rules
   and Close all as described"): a Delta scanner has its own `execute_live` switch (off by default; turning it on needs a
   2FA-verified session and is audited; turning it off never needs anything). It only works for a scanner whose strategy is
-  on the code allowlist, run as the live test runs it (5 EMA, 5m or 15m); any other scanner stays inert and the UI says
+  on the code allowlist, run as the live test runs it (5 EMA, 5m or 15m; sweep_* on their own timeframe, see 2026-11-30); any other scanner stays inert and the UI says
   why. The allowlist is unchanged. Scanner orders go through the same gate (deployment flag, owner arming, 1 contract,
   bracket with stop and target, 25x cap, stop before liquidation, real daily-loss cap, Delta's open state).
   Several positions at once: only while total open risk at the stops stays within the scanner's cap (default 2% of the
@@ -89,6 +89,13 @@ build and maintain exactly this, and nothing wider:
   this app did not open, or with no known stop, fails closed. Scanner kill switch: Live off first, then that scanner's
   unfilled orders are cancelled. "Close all": reduce-only market orders, only for positions on contracts that scanner
   traded, at most 1 contract each.
+- Owner decision, 2026-11-30 03:41 IST (prachi asked "build the profitable 15min, 30min and 1hr strategy of sweep for live orders in all
+  delta coins at max25x", then chose "Build live, switch off" on a decision card): the liquidity-sweep scanner strategies
+  `sweep_vp_30m`, `sweep_ema_30m` (30m) and `sweep_vp_15m` (15m) are added to the Delta live allowlist, scanners only, each
+  on its own timeframe. No 1h version passed the backtest, so none was added. Every scanner's Live switch starts OFF and only
+  the owner turns it on; orders use the same gate as above (deployment flag, arming, 1 contract, min(25x, exchange max),
+  stop + target, freshness one candle). Evidence is weak (passes only in one 60-day falling market on proxy data; see
+  reports/2026-11-30-liquidity-sweep.md); the UI labels them Unproven.
 - Tests, CI and development NEVER reach a Delta order endpoint (the client refuses under pytest/CI and is
   exercised only against a mocked transport). Agents must not place a real order.
 - Every intent, decision, order request, broker response and fill is written to the append-only audit trail
