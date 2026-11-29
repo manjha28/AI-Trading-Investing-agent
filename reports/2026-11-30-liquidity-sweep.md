@@ -80,3 +80,23 @@ Versions positive in all three (0.25% stop):
 - Longs lose in every version. Shorts after a swept high in a bearish HTF is the only consistent side, and it was already near breakeven on 2 years of 1h.
 
 **Verdict for 30m:** a regime effect. The narrow lead worth watching is "short-only 30m sweep of round numbers / any level, HTF bearish, 3R", but it needs the Delta DB rerun with longer 30m history (several months, including an up-trend) before any paper test.
+
+## Sweep + confluence (VWAP, volume profile, EMA, Ichimoku), added 30 Nov 03:45 IST
+Script `backend/app/delta_lab/sweep_confluence.py`. Levels round / prev-day H/L / all, N 1 or 3, volume 1.5x, 2R or 3R, HTF rule H1, 9 filters, on 1h (2 yrs), 30m and 15m (60 days). 306 versions.
+
+Median net bps per trade (train / val / final week):
+| Filter | 1h | 30m | 15m |
+|---|---|---|---|
+| none | -2 / -17 / +73 | +3 / +26 / +5 | -5 / -5 / -27 |
+| VWAP fade (short above VWAP) | -7 / -13 / +105 | +4 / +28 / 0 | -6 / -1 / -19 |
+| VWAP trend | +13 / -31 / +22 | -2 / +35 / +10 | -21 / -22 / -33 |
+| Volume-profile level (POC/VAH/VAL) | -1 / -6 / -101 | -2 / +51 / -38 | -19 / -8 / -36 |
+| Volume-profile outside value area | -3 / -17 / +95 | **+14 / +31 / +23** | +5 / +9 / -23 |
+| EMA50 trend | -21 / -12 / -165 | -68 / -25 / +60 | -42 / -93 / -67 |
+| EMA20 stretch > 1.5 ATR | -7 / -14 / +186 | **+9 / +44 / +7** | -5 / +1 / -15 |
+| Ichimoku trend | +14 / -31 / -123 | +16 / -114 / -47 | -48 / -165 / -119 |
+| Ichimoku cloud rejection | -32 / -9 / -183 | -30 / +42 / -38 | -21 / -66 / -53 |
+
+- **1h: no version passes** (0 of 102 positive in train, val and final week with 30+ trades each). On 2 years, every filter loses in validation.
+- **30m: 11 pass, 15m: 5 pass**, best = 30m "all levels, N3, outside prior-day value area, 3R" (train +10, val +56 CI +28..+87, final +70 bps) and 30m "round, N3, EMA20 stretch, 3R" (+38 / +46 / +78). Volume-profile-outside and EMA-stretch filters genuinely improve the plain sweep on 30m.
+- **Same caveats:** all 60 days are one BTC downtrend (-29%); ~80-85% of trades are shorts and longs lose; deflated Sharpe 0.0 after ~1,150 versions in this report; Yahoo spot data, not Delta. Treat the 30m/15m passes as paper candidates only.
