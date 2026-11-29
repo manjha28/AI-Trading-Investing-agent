@@ -20,7 +20,8 @@ Costs:  taker 0.05% + 18% GST per side (5.9 bps), slippage 1 bp entry / 2 bps st
         funding 1 bp per 8h crossed, always charged. Same-bar stop+target = stop.
 Splits: 1h  train < 2026-04-01, validation 2026-04-01..2026-11-21, final week 2026-11-22..29
         15m train first 60%, validation rest up to the final week, final week = last 7 days.
-Data:   --source DIR with DIR/<COIN>_<tf>.pkl (t, o, h, l, c, v). The cloud run used Yahoo spot candles as a proxy because the
+Data:   --source db reads Delta candles Nexus already stored in crypto_candles (run where DATABASE_URL points at prod).
+        --source DIR with DIR/<COIN>_<tf>.pkl (t, o, h, l, c, v). The cloud run used Yahoo spot candles as a proxy because the
         cloud cannot reach the Delta API; rerun on Delta candles with --source delta (resamples diagnostics/delta_lab_data/<SYM>_last_1m.pkl).
 """
 from __future__ import annotations
@@ -42,7 +43,27 @@ MIN_RISK, MAX_BARS = 0.0025, 48
 
 
 def load(source: str, coin: str, tf: str) -> pd.DataFrame:
-    if source == "delta":
+    if source == "db":                       # Delta candles already stored by Nexus in crypto_candles (needs DATABASE_URL)
+        from sqlalchemy import text
+        from app.db import engine
+        mins = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240}
+        d = None
+        for res in [tf] + [r for r in ("15m", "5m", "1m") if mins[r] < mins[tf]]:   # prefer native tf, else resample finer
+            q = text("select open_time t, open o, high h, low l, close c, volume v from crypto_candles "
+                     "where symbol = :s and resolution = :r order by open_time")
+            d = pd.read_sql(q, engine, params={"s": f"{coin}USD", "r": res})
+            if len(d) > 500:
+                break
+        if d is None or len(d) <= 500:
+            raise FileNotFoundError(f"{coin}USD {tf} not in crypto_candles")
+        d["t"] = pd.to_datetime(d["t"], utc=True)
+        d = d.set_index("t").sort_index().astype(float)
+        if res != tf:
+            r = d.resample(tf.replace("m", "min"), label="left", closed="left")
+            d = pd.DataFrame({"o": r["o"].first(), "h": r["h"].max(), "l": r["l"].min(), "c": r["c"].last(), "v": r["v"].sum()}).dropna()
+        d = d.reset_index()
+        d = d.drop_duplicates("t").set_index("t").sort_index()
+    elif source == "delta":
         from .data import load as dl
         d = dl(f"{coin}USD_last_1m").rename(columns={"open": "o", "high": "h", "low": "l", "close": "c", "volume": "v"})
         d["t"] = pd.to_datetime(d["time"], unit="s", utc=True)
@@ -229,11 +250,9 @@ def dsr(sr: float, n: int, trials_sr: np.ndarray, skew: float = 0.0, kurt: float
 def split(tf: str, t: pd.Series) -> pd.Series:
     end = t.max()
     fw = end - pd.Timedelta("7D")
-    if tf == "1h":
-        cut = pd.Timestamp("2026-04-01", tz="UTC")
-    else:
-        start = t.min()
-        cut = start + (fw - start) * 0.6
+    cut = pd.Timestamp("2026-04-01", tz="UTC")
+    if not (tf == "1h" and t.min() < cut - pd.Timedelta("180D")):   # short history: proportional split
+        cut = t.min() + (fw - t.min()) * 0.6
     return pd.Series(np.where(t >= fw, "final", np.where(t >= cut, "val", "train")), index=t.index)
 
 
