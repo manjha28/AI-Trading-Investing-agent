@@ -20,7 +20,7 @@ Shorthand used below (on the VM):
        0 21 * * *  /opt/nexus/repo/deploy/vm/backup.sh >> /opt/nexus/backups/backup.log 2>&1
 
 ## Deploy
-From the Codespace, after pushing: `deploy/vm/deploy.sh <name>.duckdns.org [branch]`.
+From the Codespace, after pushing: `NEXUS_VM=nexus@<VM address> deploy/vm/deploy.sh <name>.duckdns.org [branch]` (SSH key `~/.ssh/nexus_vm`, or `NEXUS_KEY`).
 
 ## Backup and restore
 `backup.sh` keeps 7 daily and 4 weekly dumps plus 2 weekly lab tars, and copies them to R2 once `~/.config/rclone/rclone.conf` exists (see

@@ -3,7 +3,7 @@
 set -euo pipefail
 host=${1:?usage: deploy.sh <name>.duckdns.org [branch]}
 branch=${2:-deploy/vm}
-vm=${NEXUS_VM:-nexus@34.14.221.23}
+vm=${NEXUS_VM:?set NEXUS_VM=user@address}
 key=${NEXUS_KEY:-$HOME/.ssh/nexus_vm}
 ssh -i "$key" "$vm" "bash -s -- '$branch'" <<'REMOTE'
 set -euo pipefail
