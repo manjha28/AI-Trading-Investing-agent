@@ -56,3 +56,27 @@ Same rules, costs and 30 coins. Yahoo proxy data: 1m and 3m (built from 1m) cove
 - On 1m to 5m a sweep has **no edge even before costs** (gross about 0 bps), so every version loses roughly the cost of a round trip.
 - Not one version is positive in training on any of these timeframes. One 3m prev-day-high/low version shows positive in all three periods, but on fewer than 30 trades per period, which is noise.
 - Results: `reports/liquidity_sweep_lowtf_yahoo_proxy.json` (0.25%) and `reports/liquidity_sweep_lowtf_r10_yahoo_proxy.json` (0.10%). Rerun on Delta DB candles: `--source db --tfs 1m,3m,5m` (add `--min-risk 0.001` for the tight-stop run).
+
+## 30m (added 30 Nov 03:40 IST)
+30m bars built from the 60 days of Yahoo 15m data (2 Oct to 29 Nov 2026); HTF filter uses 4h EMA50. 120 versions, all with 30+ trades in each period.
+
+| Min stop | Train + | Val + | Final + | All three + | Median net train / val / final | Median gross |
+|---|---|---|---|---|---|---|
+| 0.25% | 24 | 115 | 60 | 3 | -12.3 / +12.8 / -3.6 | +15.3 |
+| 0.10% | 19 | 113 | 59 | 1 | -13.1 / +10.9 / -3.4 | +13.9 |
+
+Versions positive in all three (0.25% stop):
+| Version | Train (n, bps) | Val (n, bps, 95% CI) | Final week (n, bps) | Longs / shorts |
+|---|---|---|---|---|
+| round numbers, N3, vol 1.5x, 3R | 357, +8.3 | 180, +29.3 (-4.7..+67.0) | 112, +62.2 | -18.8 (103) / +31.4 (546) |
+| all levels, N3, vol 1.5x, 3R | 892, +0.9 | 427, +32.3 (+11.4..+53.2) | 258, +34.6 | -6.8 (210) / +18.2 (1,367) |
+| round numbers, N3, no vol, 3R | 511, +0.3 | 288, +24.0 (+0.2..+49.5) | 148, +40.9 | -34.3 (144) / +22.5 (803) |
+
+**Why this is not an edge yet:**
+- BTC fell about 29% over these 60 days (83.4k to 59.3k). The project rule blocks longs in a bearish HTF, so these versions are ~85% shorts and ride the downtrend. 115 of 120 versions turn positive in validation at once, which points to the market, not the rule.
+- Train is flat (+0.3 to +8 bps). The profit is all in val and final week, the falling part.
+- The same three rules on 1h over 2 years **lose** in validation (-12 to -21 bps, thousands of trades); on 15m round-number version also loses in val (-11).
+- Deflated Sharpe 0.0 after ~840 versions tried across all timeframes in this report.
+- Longs lose in every version. Shorts after a swept high in a bearish HTF is the only consistent side, and it was already near breakeven on 2 years of 1h.
+
+**Verdict for 30m:** a regime effect. The narrow lead worth watching is "short-only 30m sweep of round numbers / any level, HTF bearish, 3R", but it needs the Delta DB rerun with longer 30m history (several months, including an up-trend) before any paper test.

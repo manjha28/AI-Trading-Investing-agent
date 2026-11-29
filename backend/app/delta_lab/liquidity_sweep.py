@@ -77,7 +77,7 @@ def load(source: str, coin: str, tf: str) -> pd.DataFrame:
     tr = np.maximum(d.h - d.l, np.maximum((d.h - d.c.shift()).abs(), (d.l - d.c.shift()).abs()))
     d["atr"] = tr.rolling(14).mean()
     d["vma"] = d.v.rolling(20).mean().shift(1)
-    htf = "4h" if tf == "1h" else "1h"
+    htf = "4h" if tf in ("1h", "30m") else "1h"
     hc = d.c.resample(htf, label="left", closed="left").last().dropna()
     bias = np.sign(hc - hc.ewm(span=50, adjust=False).mean())
     bias.index = bias.index + pd.Timedelta(htf)                 # usable once the HTF bar has closed
