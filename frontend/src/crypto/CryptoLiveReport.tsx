@@ -10,7 +10,7 @@ type OpenOrder = { id: number; symbol: string; side: string; size: string; type:
 type Report = { wallet?: { total: string; available: string; margin_in_use: string; unrealised_pnl: string | null }; positions?: Position[]; open_orders?: OpenOrder[];
   realized_pnl?: { today: string; all_time: string; all_time_note: string }; orders?: Order[]; synced_at: string | null; stale: boolean; error: string | null; disclaimer: string };
 
-const REFRESH_MS = 15_000;     // never overlaps: a refresh only starts once the previous one has answered
+const REFRESH_MS = 2_000;      // near real time; never overlaps: a refresh only starts once the previous one has answered
 const usd = (v: string | null | undefined, digits = 4) => (v == null || Number.isNaN(Number(v)) ? '—' : `${Number(v) < 0 ? '-' : ''}$${Math.abs(Number(v)).toFixed(digits)}`);
 const num = (v: string | null | undefined) => (v == null || Number.isNaN(Number(v)) ? '—' : Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }));
 const when = (iso?: string | null) => formatIST(iso);
@@ -28,7 +28,9 @@ export function CryptoLiveReport() {
   useEffect(() => {
     void load();
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, REFRESH_MS);
-    return () => window.clearInterval(timer);
+    const onShow = () => { if (document.visibilityState === 'visible') void load(); };      // back on the tab: refresh at once
+    document.addEventListener('visibilitychange', onShow);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', onShow); };
   }, [load]);
   const stale = error !== null || report?.stale === true;
   const w = report?.wallet;
@@ -51,7 +53,7 @@ export function CryptoLiveReport() {
           <div><dt>Realised all-time</dt><dd>{usd(report?.realized_pnl?.all_time)}</dd></div>
         </dl>
       )}
-      {report && <p className="crypto-sub">Last synced {when(report.synced_at)}; refreshes every few seconds while this page is open. {report.realized_pnl?.all_time_note}</p>}
+      {report && <p className="crypto-sub">Last synced {when(report.synced_at)}; updates every 2 seconds while this page is open. {report.realized_pnl?.all_time_note}</p>}
       {report && <>
       <h4>Open positions</h4>
       {report?.positions?.length ? (

@@ -16,8 +16,10 @@ from app.delta_execution.client import DeltaOrderClient, ExecutionBlocked
 from app.delta_execution.service import REALIZED_TYPES, day_start_utc
 from app.models.crypto_delta import DeltaLiveOrder, DeltaLiveOutcome
 
-CACHE_SECONDS = 10.0
+CACHE_SECONDS = 1.5                  # wallet, positions and open orders: fresh on every 2-second page refresh, shared between open tabs
+HISTORY_SECONDS = 60.0              # the wallet history and order outcomes are many pages: re-read once a minute, or at once when a position or order changes
 _cache: dict[str, Any] = {"at": 0.0, "data": None}
+_history: dict[str, Any] = {"at": 0.0, "key": None, "txns": None}
 
 
 def _get(client: DeltaOrderClient, path: str, query: str = "") -> list[dict[str, Any]] | None:
@@ -95,10 +97,10 @@ def sync_outcomes(db: Session, user_id: UUID, client: DeltaOrderClient, *, now: 
     return counts
 
 
-def wallet_snapshot(client: DeltaOrderClient, now: datetime) -> dict[str, Any]:
+def wallet_snapshot(client: DeltaOrderClient, now: datetime, history: dict[str, Any] | None = None) -> dict[str, Any]:
     """Wallet, open positions, open orders, today's and all-time realised P&L straight from Delta. Raises on any unreadable core piece so the caller can mark it stale."""
     got = _parallel(balances=lambda: _get(client, "/v2/wallet/balances"), positions=lambda: _get(client, "/v2/positions/margined"),
-                    open_orders=lambda: _get(client, "/v2/orders", "?state=open&page_size=50"), txns=lambda: _pages(client, "/v2/wallet/transactions", "?page_size=100", pages=20))
+                    open_orders=lambda: _get(client, "/v2/orders", "?state=open&page_size=50"))
     balances = got["balances"]
     if balances is None:
         reply = client._request("GET", "/v2/wallet/balances")   # ask once more to say WHY: Delta's own error code, never the key or signature
@@ -108,7 +110,17 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime) -> dict[str, Any]:
     usd = next((b for b in balances if str(b.get("asset_symbol")).upper() == "USD"), None)
     if usd is None:
         raise RuntimeError("no USD wallet")
-    positions, open_orders, txns = got["positions"] or [], got["open_orders"] or [], got["txns"] or []
+    positions, open_orders = got["positions"] or [], got["open_orders"] or []
+    # what makes the history out of date: a position opened, closed or resized, an order appeared or went, or a new day
+    key = (day_start_utc(now), tuple(sorted((str(p.get("product_id")), str(p.get("size"))) for p in positions)), tuple(sorted(str(o.get("id")) for o in open_orders)))
+    reuse = history is not None and history.get("txns") is not None and history.get("key") == key and time.monotonic() - history.get("at", 0.0) < HISTORY_SECONDS
+    if reuse:
+        txns, refreshed = history["txns"], False
+    else:
+        read = _pages(client, "/v2/wallet/transactions", "?page_size=100", pages=20)
+        if read is not None and history is not None:
+            history.update(at=time.monotonic(), key=key, txns=read)
+        txns, refreshed = read if read is not None else (history or {}).get("txns") or [], True
     start = day_start_utc(now)
     today = all_time = Decimal(0)
     for t in txns:
@@ -120,6 +132,7 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime) -> dict[str, Any]:
                 today += amount
     unrealised = sum((Decimal(str(p.get("unrealized_pnl") or 0)) for p in positions), Decimal(0))
     return {
+        "history_refreshed": refreshed,
         "wallet": {"total": usd.get("balance"), "available": usd.get("available_balance"), "margin_in_use": str(Decimal(str(usd.get("position_margin") or 0)) + Decimal(str(usd.get("order_margin") or 0))),
                    "unrealised_pnl": _money(unrealised), "net_equity": None},
         "positions": [{"symbol": p.get("product_symbol"), "size": p.get("size"), "entry_price": p.get("entry_price"), "mark_price": p.get("mark_price"),
@@ -137,11 +150,14 @@ def report(db: Session, user_id: UUID, client_factory=DeltaOrderClient, *, now: 
         return _cache["data"]
     try:
         client = client_factory()
-        snap = wallet_snapshot(client, now)
-        try:
-            sync_outcomes(db, user_id, client, now=now)
-        except Exception:  # noqa: BLE001 - outcome sync problems must not hide the wallet
-            db.rollback()
+        if force or _history.get("user_id") != str(user_id):
+            _history.update(at=0.0, key=None, txns=None, user_id=str(user_id))
+        snap = wallet_snapshot(client, now, _history)
+        if snap.pop("history_refreshed"):
+            try:
+                sync_outcomes(db, user_id, client, now=now)
+            except Exception:  # noqa: BLE001 - outcome sync problems must not hide the wallet
+                db.rollback()
         data = {**snap, "user_id": str(user_id), "synced_at": now.isoformat(), "stale": False, "error": None}
     except (ExecutionBlocked, RuntimeError, ValueError) as error:
         last = dict(_cache["data"] or {})
