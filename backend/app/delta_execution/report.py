@@ -140,7 +140,14 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime, history: dict[str, 
             if when and (oldest is None or when < oldest):
                 oldest = when
     unrealised = sum((Decimal(str(p.get("unrealized_pnl") or 0)) for p in positions), Decimal(0))
+    legs: dict[str, set] = {}
+    for o in open_orders:
+        if o.get("reduce_only"):
+            legs.setdefault(str(o.get("product_id")), set()).add(o.get("stop_order_type"))
+    unprotected = [{"symbol": p.get("product_symbol"), "missing": [name for kind, name in (("stop_loss_order", "stop"), ("take_profit_order", "target")) if kind not in legs.get(str(p.get("product_id")), set())]}
+                   for p in positions if Decimal(str(p.get("size") or 0)) != 0]
     return {
+        "unprotected": [u for u in unprotected if u["missing"]] if got["open_orders"] is not None else [],
         "history_refreshed": refreshed,
         "wallet": {"total": usd.get("balance"), "available": usd.get("available_balance"), "margin_in_use": str(Decimal(str(usd.get("position_margin") or 0)) + Decimal(str(usd.get("order_margin") or 0))),
                    "unrealised_pnl": _money(unrealised), "net_equity": None},

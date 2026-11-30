@@ -249,12 +249,12 @@ def run_once(db: Session, ft: CryptoForwardTest, now: datetime | None = None, *,
     return snapshot
 
 
-def due(ft: CryptoForwardTest, now: datetime) -> bool:
-    """A decision only changes when a candle closes, so run once per candle (15 s after the close)."""
+def due(ft: CryptoForwardTest, now: datetime, delay: int = 15) -> bool:
+    """A decision only changes when a candle closes, so run once per candle (`delay` seconds after the close)."""
     if ft.status != "active":
         return False
     seconds = RESOLUTION_SECONDS[ft.resolution]
-    boundary = datetime.fromtimestamp((int(now.timestamp()) // seconds) * seconds, tz=timezone.utc) + timedelta(seconds=15)
+    boundary = datetime.fromtimestamp((int(now.timestamp()) // seconds) * seconds, tz=timezone.utc) + timedelta(seconds=delay)
     last = _utc(ft.last_run_at) if ft.last_run_at else None
     return now >= boundary and (last is None or last < boundary)
 
@@ -263,7 +263,7 @@ def run_pass(db: Session, now: datetime | None = None) -> dict[str, int]:
     now = now or datetime.now(timezone.utc)
     ran = failed = 0
     for ft in list(db.scalars(select(CryptoForwardTest).where(CryptoForwardTest.status == "active"))):
-        if due(ft, now):
+        if not ft.execute_live and due(ft, now):      # live tests are run by delta_execution.live_loop, seconds after the close
             ran += 1
             failed += bool(run_once(db, ft, now).get("error"))
     return {"ran": ran, "failed": failed}

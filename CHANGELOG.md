@@ -307,3 +307,4 @@
 - 2026-11-30: Dhan login failures now log Dhan's own error code and message (no tokens).
 - 2026-11-30: Delta live report updates every 2 seconds (balance, positions, orders, unrealised P&L); history re-read once a minute or when a position or order changes.
 - 30 Nov 2026: Delta live report: "Realised today" is now the Indian day (was UTC), and the whole-account total says which date Delta's records start from.
+- 30 Nov 2026: Delta order punching: price re-checked at the moment of sending; a filled position without stop and target is closed reduce-only; Live tests run by their own loop seconds after the candle close; report warns on any unprotected position and shows Delta's actual stop/target.

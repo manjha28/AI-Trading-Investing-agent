@@ -8,7 +8,7 @@ type Order = { id: string; time: string; symbol: string; side: string; contracts
 type Position = { symbol: string; size: string; entry_price: string | null; mark_price: string | null; liquidation_price: string | null; unrealised_pnl: string | null; margin: string | null };
 type OpenOrder = { id: number; symbol: string; side: string; size: string; type: string; limit_price: string | null; stop_price: string | null; stop_type: string | null };
 type Report = { wallet?: { total: string; available: string; margin_in_use: string; unrealised_pnl: string | null }; positions?: Position[]; open_orders?: OpenOrder[];
-  realized_pnl?: { today: string; all_time: string; since?: string | null; all_time_note: string }; orders?: Order[]; synced_at: string | null; stale: boolean; error: string | null; disclaimer: string };
+  realized_pnl?: { today: string; all_time: string; since?: string | null; all_time_note: string }; orders?: Order[]; unprotected?: { symbol: string; missing: string[] }[]; synced_at: string | null; stale: boolean; error: string | null; disclaimer: string };
 
 const REFRESH_MS = 2_000;      // near real time; never overlaps: a refresh only starts once the previous one has answered
 const usd = (v: string | null | undefined, digits = 4) => (v == null || Number.isNaN(Number(v)) ? '—' : `${Number(v) < 0 ? '-' : ''}$${Math.abs(Number(v)).toFixed(digits)}`);
@@ -38,6 +38,7 @@ export function CryptoLiveReport() {
     <section className="crypto-live-report" aria-label="Live execution report">
       <h3>Live execution report <span className="chip">Real money · read only</span></h3>
       {stale && <p role="alert" className="crypto-error">Stale: {error ?? report?.error ?? 'Delta could not be read'}. Showing the last copy from {when(report?.synced_at ?? null)}.</p>}
+      {report?.unprotected?.map((u) => <p key={u.symbol} role="alert" className="crypto-error">NOT PROTECTED: {u.symbol} has an open position with no {u.missing.join(' or ')} order on Delta. Close it or add one on Delta now.</p>)}
       {!report && !error && <p className="crypto-sub" role="status" aria-busy="true">Loading from Delta… (positions, orders and outcomes appear once Delta has answered)</p>}
       {w && (
         <dl className="crypto-lead" aria-label="Balance and today">
@@ -59,8 +60,8 @@ export function CryptoLiveReport() {
       {report?.positions?.length ? (
         <table className="crypto-table"><thead><tr><th>Symbol</th><th>Size</th><th>Entry</th><th>Mark</th><th>Liquidation</th><th>Stop</th><th>Target</th><th>Unrealised P&amp;L</th></tr></thead>
           <tbody>{report.positions.map((p) => {
-            const mine = (report.orders ?? []).find((o) => o.symbol === p.symbol && o.outcome === 'still_open');
-            return <tr key={p.symbol}><td>{p.symbol}</td><td>{p.size}</td><td>{num(p.entry_price)}</td><td>{num(p.mark_price)}</td><td>{num(p.liquidation_price)}</td><td>{num(mine?.stop_price)}</td><td>{num(mine?.target_price)}</td><td>{usd(p.unrealised_pnl)}</td></tr>;
+            const leg = (type: string) => (report.open_orders ?? []).find((o) => o.symbol === p.symbol && o.stop_type === type)?.stop_price;   // what Delta actually holds, not what the app intended
+            return <tr key={p.symbol}><td>{p.symbol}</td><td>{p.size}</td><td>{num(p.entry_price)}</td><td>{num(p.mark_price)}</td><td>{num(p.liquidation_price)}</td><td>{num(leg('stop_loss_order'))}</td><td>{num(leg('take_profit_order'))}</td><td>{usd(p.unrealised_pnl)}</td></tr>;
           })}</tbody></table>
       ) : <p className="crypto-sub">No open positions.</p>}
       <h4>Open orders</h4>
@@ -73,7 +74,7 @@ export function CryptoLiveReport() {
         <table className="crypto-table"><thead><tr><th>Placed</th><th>Order</th><th>Entry</th><th>Stop / target</th><th>Outcome</th><th>Exit</th><th>Realised</th><th>Fees incl. GST</th><th>Funding</th><th>Net</th></tr></thead>
           <tbody>{report.orders.map((o) => (
             <tr key={o.id}><td>{when(o.time)}</td><td>{o.side} {o.contracts} {o.symbol} · {o.leverage}x</td><td>{num(o.entry_price)}</td><td>{num(o.stop_price)} / {num(o.target_price)}</td>
-              <td>{o.status === 'rejected' || o.status === 'error' ? `Rejected: ${o.block_reason ?? '—'}` : o.outcome_label}</td><td>{o.exit_price ? `${num(o.exit_price)} · ${when(o.exit_at)}` : '—'}</td>
+              <td>{o.status === 'rejected' || o.status === 'error' ? `Rejected: ${o.block_reason ?? '—'}` : o.block_reason ? `${o.outcome_label}. ${o.block_reason}` : o.outcome_label}</td><td>{o.exit_price ? `${num(o.exit_price)} · ${when(o.exit_at)}` : '—'}</td>
               <td>{usd(o.realized_pnl)}</td><td>{usd(o.fees)}</td><td>{usd(o.funding)}</td><td>{usd(o.net_pnl)}</td></tr>))}</tbody></table>
       ) : <p className="crypto-sub">No live orders yet.</p>}
       </>}

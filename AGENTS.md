@@ -89,6 +89,12 @@ build and maintain exactly this, and nothing wider:
   this app did not open, or with no known stop, fails closed. Scanner kill switch: Live off first, then that scanner's
   unfilled orders are cancelled. "Close all": reduce-only market orders, only for positions on contracts that scanner
   traded, at most 1 contract each.
+- Owner approval, 2026-11-30 (after a 5 EMA short filled past its stop and Delta dropped the bracket; the owner wrote "yes, fix
+  that order punching. That is why we need o latency in order punching"): (1) an order is refused unless Delta's last traded
+  price at the moment of sending is still between the stop and the target; (2) if a filled position of this app is not holding
+  both its stop and target on Delta, the app closes it with a reduce-only market order (at most 1 contract; only until the
+  position has once been seen protected; an unreadable Delta never triggers a close); (3) Live tests and scanners are run by
+  their own loop within seconds of the candle close.
 - Tests, CI and development NEVER reach a Delta order endpoint (the client refuses under pytest/CI and is
   exercised only against a mocked transport). Agents must not place a real order.
 - Every intent, decision, order request, broker response and fill is written to the append-only audit trail

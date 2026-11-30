@@ -110,11 +110,11 @@ def run_once(db: Session, sc: DeltaScanner, now: datetime | None = None, *, tran
     return snap
 
 
-def due(sc: DeltaScanner, now: datetime) -> bool:
+def due(sc: DeltaScanner, now: datetime, delay: int = 30) -> bool:
     if sc.status != "active":
         return False
     seconds = RESOLUTION_SECONDS[sc.resolution]
-    boundary = datetime.fromtimestamp((int(now.timestamp()) // seconds) * seconds, tz=timezone.utc) + timedelta(seconds=30)
+    boundary = datetime.fromtimestamp((int(now.timestamp()) // seconds) * seconds, tz=timezone.utc) + timedelta(seconds=delay)
     last = _utc(sc.last_run_at) if sc.last_run_at else None
     return now >= boundary and (last is None or last < boundary)
 
@@ -124,7 +124,7 @@ def run_pass(db: Session, now: datetime | None = None) -> dict[str, int]:
     now = now or datetime.now(timezone.utc)
     ran = 0
     for sc in list(db.scalars(select(DeltaScanner).where(DeltaScanner.status == "active"))):
-        if due(sc, now):
+        if not sc.execute_live and due(sc, now):      # live scanners are run by delta_execution.live_loop
             ran += 1
             run_once(db, sc, now)
     return {"ran": ran}

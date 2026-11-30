@@ -211,6 +211,8 @@ async def lifespan(_app: FastAPI):
         _leader(mcx_open_check_loop, 'mcx_open_check')
     if settings.forward_test_enabled and run_background:
         forward_task = _leader(forward_test_loop, 'forward_tests')
+        from app.delta_execution.live_loop import delta_live_loop
+        _leader(delta_live_loop, 'delta_live')                        # Live crypto tests and scanners act seconds after the candle close
     if fundamentals_feed.feed_configured() and run_background:
         fundamentals_task = _leader(fundamentals_feed.fundamentals_collection_loop, 'fundamentals')
     if run_background:
