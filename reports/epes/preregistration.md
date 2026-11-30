@@ -57,3 +57,23 @@ For every entry, over 7 days of price path regardless of stop: average and maxim
 
 ## Known limits
 Few extreme pumps in under two years; the holdout months were seen in earlier pump studies; delisted coverage is limited to what Delta lists; last price stands in for mark price.
+
+## Amendment v2, 2026-11-30 04:53 UTC (after review, before any code or result)
+No threshold, score weight, entry rule or validation requirement is changed. Where this differs from the text above, this applies.
+
+### 1. Open interest, decomposed
+- Delta serves open interest in **coins** (verified against its ticker for BTC, SOL, EVAA). Q = coin OI, P = hourly close, U = Q x P.
+- For each signal, relative to the hour of U's high since 24h before the event: ln(U/U0) = ln(Q/Q0) + ln(P/P0). Reported separately per trade: coin OI change, USD OI change, and the price contribution ln(P/P0).
+- Scoring: the first 10 points stay "coin OI at least 10% below its event high". The 10 points for USD OI at least 10% below its high are awarded **only when the coin condition is also met**. A fall in USD OI caused by price alone earns nothing. The component's weight stays 20; the USD points confirm and are not independent evidence.
+- The 6-hour "OI up 5% or more" no-trade condition uses coin OI.
+
+### 2. Random benchmark, clustered by event
+- The 20 random entries of one pump event are one cluster, not 20 observations. Each event's random entries are averaged to one number; the strategy is compared with its own event's number (paired difference, one per event).
+- Uncertainty: cluster bootstrap, resampling whole events, 10,000 draws; a 90% interval and one-sided p are reported. As a sensitivity, events on the same calendar day (UTC) are resampled together, since pumps cluster in time.
+- "Beats random" in the pass rule keeps its meaning (the mean paired difference is above zero in train and validation); the interval is reported beside it. The random share in the squeeze verdict is the mean of per-event shares.
+
+### 3. P4, exact formula
+P4 holds at hour t when (C[t] - C[t-24]) / ATR14[t-24] >= 12, and the same relative-volume condition holds. C is the hourly close. ATR14[t-24] is the simple mean of the true range of the 14 hourly bars ending at t-24, in price units: TR = max(H - L, |H - previous C|, |L - previous C|). It is the absolute ATR, not ATR divided by price, and only upward moves count.
+
+### 4. Adverse moves
+For every entry, the share of shorts that see price rise at least 10%, 20%, 30% and 50% above entry, both (a) at any time in the 7-day window and (b) before first falling 1R. Reported with MAE (average and maximum) and time to MAE, by liquidity group, for the strategy and for random entries. The squeeze verdict still uses the 20% measure.

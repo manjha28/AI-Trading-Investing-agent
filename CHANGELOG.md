@@ -305,6 +305,12 @@
 - 2026-11-27: research only: spot price/volume features for NIFTY/BANKNIFTY/SENSEX do not predict beyond costs out of sample (app/equity_lab/spot_*.py, reports/2026-11-27-spot-driven-option-strategy.md); no paper test, nothing deployed.
 - 2026-11-29: VM deployment stack (deploy/vm: compose, Caddy, backup, deploy scripts) and SCHEDULER_DISABLED (default off); no cutover, Fly unchanged.
 - 2026-11-30: Dhan login failures now log Dhan's own error code and message (no tokens).
+- 2026-11-27: research only: index scalp rule backtested on Delta BTC/ETH options (app/delta_lab/option_scalp.py); not profitable after costs.
+- 2026-11-27: research only: literature shortlist (reports/literature_shortlist.md); no variant passes; nothing deployed.
+- 2026-11-27: research only: last week's strategies re-run with limit-order fills and costs (reports/limit_order_rerun.md); nothing passes; nothing deployed.
+- 2026-11-29: research only: intraday short straddle on NIFTY/SENSEX, strikes within ±4 only (partial download), reports/2026-11-26-short-straddle.md; no variant passes; nothing deployed.
+- 2026-11-30: research only: 9 EMA + VWAP retest with 3/5/7/9 EMA (reports/2026-11-30-ema-vwap-lengths.md); none works after costs; nothing added to live.
+- 2026-11-30: production moved to the GCP VM (https://finbyte-nexus.duckdns.org); Fly.io apps, volume, IPs and Managed Postgres permanently deleted on the owner's instruction (reports/2026-11-30-vm-setup.md).
 - 2026-11-30: Delta live report updates every 2 seconds (balance, positions, orders, unrealised P&L); history re-read once a minute or when a position or order changes.
 - 30 Nov 2026: Delta live report: "Realised today" is now the Indian day (was UTC), and the whole-account total says which date Delta's records start from.
 - 30 Nov 2026: Delta order punching: price re-checked at the moment of sending; a filled position without stop and target is closed reduce-only; Live tests run by their own loop seconds after the candle close; report warns on any unprotected position and shows Delta's actual stop/target.
