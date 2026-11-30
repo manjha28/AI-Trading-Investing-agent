@@ -316,3 +316,4 @@
 - 30 Nov 2026: Test one strategy is laid out like the crypto Strategy Lab (setup, opened result, previous backtests with open and delete); the list no longer loads whole results.
 - 30 Nov 2026: Alpha Discovery Lab stages 1-4 (research only): sources, strategy catalogue and frozen design; nothing tested.
 - 30 Nov 2026: EPES research design frozen (two score versions); not run.
+- 2026-11-30: Delta stop-entry fix: no bracket fields on the waiting order; stop and target added to the position after the fill, read back, else closed; passed triggers skipped; untriggered orders read with states=open,pending.

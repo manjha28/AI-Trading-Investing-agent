@@ -1,7 +1,7 @@
 """The fast path for Live tests and scanners: act within seconds of a candle close, not on the once-a-minute general pass.
 
 Every second: any Live test or scanner whose candle closed CLOSE_DELAY seconds ago is run (after waiting briefly for Delta to publish that candle).
-Every few seconds: live orders not yet seen holding their stop and target are checked. Placing and closing stay in delta_execution.service."""
+Every second: waiting stop entries. Every few seconds: live orders not yet seen holding their stop and target are checked. Placing and closing stay in delta_execution.service."""
 from __future__ import annotations
 
 import asyncio
@@ -62,7 +62,9 @@ def _tick(protect: bool) -> None:
     with Session(engine) as db:
         run_live_pass(db)
         if protect:
-            live.protection_pass(db)
+            live.protection_pass(db)            # includes the waiting entries
+        else:
+            live.watch_resting(db)              # a filled stop entry must get its stop within a second or two; no Delta call when nothing waits
 
 
 async def delta_live_loop() -> None:

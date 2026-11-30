@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.crypto_delta.candles import RESOLUTION_SECONDS, Candle
 from app.crypto_delta.forward import Spec
 from app.delta_execution import policy
-from app.delta_execution.client import BrokerReply, DeltaOrderClient, ExecutionBlocked
+from app.delta_execution.client import BrokerReply, DeltaOrderClient, ExecutionBlocked, round_tick
 from app.delta_execution.guardrails import Decision, LiveContext, OpenPosition, evaluate
 from app.delta_execution.intent import DeltaOrderIntent, client_order_id
 from app.models.crypto_delta import CryptoForwardTest, DeltaLiveOrder, DeltaLiveState
@@ -35,6 +35,9 @@ VENUE = "delta_exchange_india"
 _ORDER_LOCK = threading.Lock()          # the fast live loop and a manual "run now" must never send the same signal twice
 PROTECT_TRIES = 6                       # reads, one second apart, right after sending
 PROTECT_MISSING_BEFORE_CLOSE = 3        # consecutive reads of a filled position without both stop and target before it is closed
+STOP_ENTRY_MISSING_BEFORE_CLOSE = 5     # a stop entry gets its stop and target AFTER the fill: about five seconds to read them back
+BRACKET_ATTEMPTS = 3                    # Delta may not show the new position for a moment
+ACTIVE_ORDERS = "?states=open,pending&page_size=50"     # untriggered stops (a waiting entry, a position's stop and target) are "pending", not "open"
 _sleep = time.sleep
 STRATEGY_KEY = "five_ema_alert"
 
@@ -168,7 +171,7 @@ def price_moved(client: DeltaOrderClient, intent: DeltaOrderIntent) -> str | Non
 def protection_state(client: DeltaOrderClient, row: DeltaLiveOrder) -> tuple[str, int]:
     """What Delta holds for this order's position now: ('protected'|'unprotected'|'unfilled'|'gone'|'unknown', signed position size)."""
     positions = client._request("GET", "/v2/positions/margined")
-    orders = client._request("GET", "/v2/orders", query="?state=open&page_size=50")
+    orders = client._request("GET", "/v2/orders", query=ACTIVE_ORDERS)
     entry = client.get_order(row.delta_order_id or "0")
     pos, opn, ent = positions.body.get("result"), orders.body.get("result"), entry.body.get("result")
     if not (positions.ok and orders.ok and entry.ok and isinstance(pos, list) and isinstance(opn, list) and isinstance(ent, dict)):
@@ -182,7 +185,8 @@ def protection_state(client: DeltaOrderClient, row: DeltaLiveOrder) -> tuple[str
     return ("protected" if {"stop_loss_order", "take_profit_order"} <= legs else "unprotected"), size
 
 
-def confirm_protection(db: Session, row: DeltaLiveOrder, client_factory: ClientFactory = DeltaOrderClient, *, tries: int | None = None) -> str:
+def confirm_protection(db: Session, row: DeltaLiveOrder, client_factory: ClientFactory = DeltaOrderClient, *, tries: int | None = None,
+                       limit: int = PROTECT_MISSING_BEFORE_CLOSE, why: str = "Filled without a stop and target on Delta") -> str:
     """Owner approval 30 Nov 2026: if a filled position of this app has no stop or no target on Delta, close it at once (reduce-only market).
     Acts only until the position has once been seen protected; an unreadable Delta never triggers a close."""
     missing, state, size = 0, "unknown", 0
@@ -193,12 +197,12 @@ def confirm_protection(db: Session, row: DeltaLiveOrder, client_factory: ClientF
                 _sleep(1)
             state, size = protection_state(client, row)
             missing = missing + 1 if state == "unprotected" else 0
-            if state in ("protected", "gone") or missing >= PROTECT_MISSING_BEFORE_CLOSE:
+            if state in ("protected", "gone") or missing >= limit:
                 break
-        if missing >= PROTECT_MISSING_BEFORE_CLOSE:
+        if missing >= limit:
             reply = client.close_position(int(row.product_id), size)
             state = "closed_unprotected" if reply.ok else "close_failed"
-            row.block_reason = ("Filled without a stop and target on Delta: the app closed the position" if reply.ok else
+            row.block_reason = (f"{why}: the app closed the position" if reply.ok else
                                 "UNPROTECTED POSITION and closing it failed, close it on Delta now. " + rejection_reason(reply, "close"))[:300]
             audit(db, row.user_id, "broker_reply", uuid4(), row.client_order_id, row.symbol,
                   {"event": "close unprotected position (reduce-only market)", "ok": reply.ok, "http_status": reply.status_code, "response": reply.body}, _now())
@@ -211,6 +215,50 @@ def confirm_protection(db: Session, row: DeltaLiveOrder, client_factory: ClientF
     row.updated_at = _now()
     db.commit()
     return state
+
+
+def protect_filled(db: Session, row: DeltaLiveOrder, client_factory: ClientFactory = DeltaOrderClient) -> str:
+    """A filled order's protection. A stop entry carries no bracket, so first add the stop and target to the position (once), then read them back from Delta;
+    if they are not there in about five seconds the position is closed and the trade record says why. Other orders are only read back."""
+    if not (row.request or {}).get("stop_order_type"):
+        return confirm_protection(db, row, client_factory)
+    with _ORDER_LOCK:
+        db.refresh(row)
+        bracket = (row.response or {}).get("bracket")
+        if bracket is None:
+            bracket = _add_bracket(db, row, client_factory)
+            if bracket is None:
+                return "pending"                                # nothing was sent: the protection pass tries again
+            row.response = {**(row.response or {}), "bracket": bracket}
+            db.commit()
+    limit = STOP_ENTRY_MISSING_BEFORE_CLOSE if bracket["ok"] else 2
+    why = "Filled, but the stop and target did not appear on Delta" if bracket["ok"] else f"Filled, but Delta refused the stop and target ({bracket['error']})"
+    return confirm_protection(db, row, client_factory, tries=limit + 2, limit=limit, why=why[:200])
+
+
+def _add_bracket(db: Session, row: DeltaLiveOrder, client_factory: ClientFactory) -> dict[str, Any] | None:
+    try:
+        client = client_factory()
+        state, _size = protection_state(client, row)
+        if state in ("unknown", "unfilled"):
+            return None
+        if state in ("gone", "protected"):
+            return {"ok": True, "error": None, "note": f"nothing sent: position {state}"}
+        tick = Decimal(str((row.request or {}).get("tick") or 0)) or None
+        for attempt in range(BRACKET_ATTEMPTS):
+            if attempt:
+                _sleep(1)
+            reply = client.add_position_bracket(int(row.product_id), Decimal(row.stop_price), Decimal(row.target_price), tick)
+            if reply.ok:
+                break
+        audit(db, row.user_id, "broker_reply", uuid4(), row.client_order_id, row.symbol,
+              {"event": "add stop and target to the position", "ok": reply.ok, "http_status": reply.status_code, "response": reply.body}, _now())
+        return {"ok": reply.ok, "error": None if reply.ok else (reply.error or "refused"), "http_status": reply.status_code}
+    except ExecutionBlocked as error:
+        return {"ok": False, "error": str(error)[:150]}
+    except Exception as error:  # noqa: BLE001 - tried again by the protection pass
+        logger.warning("delta_add_bracket_failed error_class=%s", type(error).__name__)
+        return None
 
 
 # ── resting stop entry (owner approval 30 Nov 2026) ──
@@ -287,7 +335,7 @@ def sync_resting(db: Session, ft: CryptoForwardTest, spec: Spec, alerts: dict[st
         if filled is None:
             filled_or_new = _replace_resting(db, ft, spec, alerts, candles, now, client_factory, client, still)
     if filled is not None:
-        confirm_protection(db, filled, client_factory)
+        protect_filled(db, filled, client_factory)
         return filled
     return filled_or_new
 
@@ -351,14 +399,21 @@ def _replace_resting(db: Session, ft: CryptoForwardTest, spec: Spec, alerts: dic
         if not lev.ok:
             row.block_reason = rejection_reason(lev, f"leverage change to {intent.leverage}x")[:300]
         else:
-            sent = client.place_stop_entry(intent, cid, spec.tick_size)
-            row.request = client.build_stop_entry(intent, cid, spec.tick_size)
-            row.response = {"http_status": sent.status_code, "body": sent.body, "error": sent.error}
-            row.delta_order_id = sent.order_id
-            if sent.ok and sent.order_id:
-                row.status, row.response = "resting", {**row.response, "protection": "pending"}
+            if (passed := trigger_passed(client, intent, spec.tick_size)) is not None:
+                row.status, row.block_reason = "blocked", passed[:300]              # skipped: never chased with a market order
+                logger.info("delta_stop_entry_skipped symbol=%s reason=%s", intent.symbol, passed)
             else:
-                row.block_reason = rejection_reason(sent)[:300]
+                sent = client.place_stop_entry(intent, cid, spec.tick_size)
+                row.request = client.build_stop_entry(intent, cid, spec.tick_size)
+                row.response = {"http_status": sent.status_code, "body": sent.body, "error": sent.error}
+                row.delta_order_id = sent.order_id
+                if sent.ok and sent.order_id:
+                    row.status, row.response = "resting", {**row.response, "protection": "pending"}
+                    row.request = {**row.request, "tick": str(spec.tick_size)} if spec.tick_size else row.request
+                elif sent.error == "immediate_execution_stop_order":
+                    row.status, row.block_reason = "blocked", f"trigger already passed: Delta refused the stop entry at {intent.reference_price} as immediately executable"
+                else:
+                    row.block_reason = rejection_reason(sent)[:300]
     except ExecutionBlocked as error:
         row.status, row.block_reason = "blocked", str(error)[:300]
     except Exception as error:  # noqa: BLE001 - recorded, never raised into the scheduler
@@ -368,16 +423,34 @@ def _replace_resting(db: Session, ft: CryptoForwardTest, spec: Spec, alerts: dic
     return row
 
 
+def trigger_passed(client: DeltaOrderClient, intent: DeltaOrderIntent, tick: Decimal | None) -> str | None:
+    """Read the last traded price (the price Delta triggers on) immediately before sending. A buy trigger must still be above it, a sell trigger below."""
+    reply = client.ticker(intent.symbol)
+    try:
+        price = Decimal(str(reply.body["result"]["close"])) if reply.ok else None
+    except (KeyError, TypeError, ArithmeticError):
+        price = None
+    if price is None or not price > 0:
+        return "live_price: the current price could not be read from Delta just before sending"
+    level = round_tick(intent.reference_price, tick)
+    if (price >= level) if intent.side == "buy" else (price <= level):
+        return f"trigger already passed: price is {price} at the moment of sending, the {intent.side} trigger is {level}"
+    return None
+
+
 def watch_resting(db: Session, client_factory: ClientFactory = DeltaOrderClient) -> None:
-    """Every few seconds: a waiting entry that filled gets its protection confirmed; one that must no longer wait (disarmed, switched off) is cancelled."""
+    """Every second: a waiting entry that filled gets its stop and target added at once; one that must no longer wait (disarmed, switched off) is cancelled."""
     for row in list(db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.status == "resting"))):
         try:
+            filled = False
             with _ORDER_LOCK:
                 db.refresh(row)
                 if row.status != "resting":
                     continue
                 client = client_factory()
-                if settle_resting(db, row, client) == "resting":
+                state_now = settle_resting(db, row, client)
+                filled = state_now == "filled"
+                if state_now == "resting":
                     ft = db.get(CryptoForwardTest, row.forward_test_id) if row.forward_test_id else None
                     if ft is not None:
                         db.refresh(ft)
@@ -385,6 +458,8 @@ def watch_resting(db: Session, client_factory: ClientFactory = DeltaOrderClient)
                     db.refresh(state)
                     if ft is None or not ft.execute_live or ft.status != "active" or not state.armed or not policy.deployment_enabled():
                         withdraw(db, row, client, "disarmed, switched off or the test is gone")
+            if filled:
+                protect_filled(db, row, client_factory)         # outside the lock: it takes it again
         except Exception as error:  # noqa: BLE001 - tried again on the next pass
             db.rollback()
             logger.warning("delta_resting_watch_failed error_class=%s", type(error).__name__)
@@ -396,7 +471,7 @@ def protection_pass(db: Session, client_factory: ClientFactory = DeltaOrderClien
     rows = [r for r in db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.status == "placed", DeltaLiveOrder.updated_at >= _now() - timedelta(days=1)))   # updated: an entry may have waited long before filling
             if (r.response or {}).get("protection") == "pending"]
     for row in rows:
-        confirm_protection(db, row, client_factory)
+        protect_filled(db, row, client_factory)
     return len(rows)
 
 
@@ -421,7 +496,7 @@ def read_open_state(client_factory: ClientFactory, product_id: int) -> tuple[int
     try:
         client = client_factory()
         positions = client._request("GET", "/v2/positions/margined")
-        orders = client._request("GET", "/v2/orders", query="?state=open&page_size=50")
+        orders = client._request("GET", "/v2/orders", query=ACTIVE_ORDERS)
     except (ExecutionBlocked, ValueError):
         return None, None
     pos, opn = positions.body.get("result") if positions.ok else None, orders.body.get("result") if orders.ok else None

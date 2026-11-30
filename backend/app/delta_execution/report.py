@@ -72,7 +72,7 @@ def sync_outcomes(db: Session, user_id: UUID, client: DeltaOrderClient, *, now: 
         return counts                                   # every order already has a final outcome: nothing to ask Delta
     got = _parallel(orders=lambda: _pages(client, "/v2/orders/history", "?page_size=100"), fills=lambda: _pages(client, "/v2/fills", "?page_size=100"),
                     txns=lambda: _pages(client, "/v2/wallet/transactions", "?page_size=100"), positions=lambda: _get(client, "/v2/positions/margined"),
-                    open_orders=lambda: _get(client, "/v2/orders", "?state=open&page_size=50"))
+                    open_orders=lambda: _get(client, "/v2/orders", "?states=open,pending&page_size=50"))
     orders, fills, txns, positions = got["orders"], got["fills"], got["txns"], got["positions"]
     if orders is None or fills is None or txns is None:
         return counts
@@ -106,7 +106,7 @@ def sync_outcomes(db: Session, user_id: UUID, client: DeltaOrderClient, *, now: 
 def wallet_snapshot(client: DeltaOrderClient, now: datetime, history: dict[str, Any] | None = None) -> dict[str, Any]:
     """Wallet, open positions, open orders, today's and all-time realised P&L straight from Delta. Raises on any unreadable core piece so the caller can mark it stale."""
     got = _parallel(balances=lambda: _get(client, "/v2/wallet/balances"), positions=lambda: _get(client, "/v2/positions/margined"),
-                    open_orders=lambda: _get(client, "/v2/orders", "?state=open&page_size=50"))
+                    open_orders=lambda: _get(client, "/v2/orders", "?states=open,pending&page_size=50"))
     balances = got["balances"]
     if balances is None:
         reply = client._request("GET", "/v2/wallet/balances")   # ask once more to say WHY: Delta's own error code, never the key or signature
@@ -193,15 +193,15 @@ def report(db: Session, user_id: UUID, client_factory=DeltaOrderClient, *, now: 
 def _order_view(o: DeltaLiveOrder, out: DeltaLiveOutcome | None) -> dict[str, Any]:
     if out is None and o.status in ("rejected", "error"):          # Delta refused it: there is no position and no money moved, so it is not "unknown"
         return {"id": str(o.id), "time": o.created_at.isoformat(), "symbol": o.symbol, "side": o.side, "contracts": o.contracts, "leverage": o.leverage, "status": o.status,
-                "entry_price": None, "stop_price": _money(o.stop_price), "target_price": _money(o.target_price), "block_reason": o.block_reason, "outcome": "rejected",
+                "entry_price": None, "protection": None, "stop_price": _money(o.stop_price), "target_price": _money(o.target_price), "block_reason": o.block_reason, "outcome": "rejected",
                 "outcome_label": lifecycle.LABELS["rejected"], "exit_at": None, "exit_price": None, "realized_pnl": None, "fees": None, "funding": None, "net_pnl": None}
     if o.status == "resting":                                       # waiting on Delta for the price to cross its level: nothing has traded yet
         return {"id": str(o.id), "time": o.created_at.isoformat(), "symbol": o.symbol, "side": o.side, "contracts": o.contracts, "leverage": o.leverage, "status": o.status,
-                "entry_price": _money(o.reference_price), "stop_price": _money(o.stop_price), "target_price": _money(o.target_price), "block_reason": None, "outcome": "waiting",
+                "entry_price": _money(o.reference_price), "protection": "waiting", "stop_price": _money(o.stop_price), "target_price": _money(o.target_price), "block_reason": None, "outcome": "waiting",
                 "outcome_label": lifecycle.LABELS["waiting"], "exit_at": None, "exit_price": None, "realized_pnl": None, "fees": None, "funding": None, "net_pnl": None}
     return {
         "id": str(o.id), "time": o.created_at.isoformat(), "symbol": o.symbol, "side": o.side, "contracts": o.contracts, "leverage": o.leverage, "status": o.status,
-        "entry_price": _money(out.entry_price if out and out.entry_price is not None else o.entry_price), "stop_price": _money(o.stop_price), "target_price": _money(o.target_price),
+        "entry_price": _money(out.entry_price if out and out.entry_price is not None else o.entry_price), "protection": (o.response or {}).get("protection"), "stop_price": _money(o.stop_price), "target_price": _money(o.target_price),
         "block_reason": o.block_reason, "outcome": out.outcome if out else "unknown", "outcome_label": lifecycle.LABELS.get(out.outcome if out else "unknown"),
         "exit_at": out.exit_at.isoformat() if out and out.exit_at else None, "exit_price": _money(out.exit_price) if out else None, "realized_pnl": _money(out.realized_pnl) if out else None,
         "fees": _money(out.fees) if out else None, "funding": _money(out.funding) if out else None, "net_pnl": _money(out.net_pnl) if out else None,

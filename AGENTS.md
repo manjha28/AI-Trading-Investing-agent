@@ -100,6 +100,11 @@ build and maintain exactly this, and nothing wider:
   level, with stop and target attached, same gate and 1-contract cap. It is replaced when the alert changes and cancelled when a
   position opens, a daily cap is reached, the test is switched off or live is disarmed. Guard-rails are judged when it is
   placed; Delta triggers it without asking the app.
+- Owner brief, 30 Nov 2026 (supersedes "with stop and target attached" above): Delta silently drops bracket fields on a stop
+  order, so the waiting entry is sent without them; on fill the app adds the stop and target to the position (Delta's
+  `POST /v2/orders/bracket`), reads them back, and closes the position (reduce-only market) if they are not there within
+  about 5 seconds. A trigger already passed at the moment of sending is skipped, never chased. Live was disarmed for this
+  fix; only the owner re-arms, and one real 1-contract check needs the owner's yes at that time.
 - Tests, CI and development NEVER reach a Delta order endpoint (the client refuses under pytest/CI and is
   exercised only against a mocked transport). Agents must not place a real order.
 - Every intent, decision, order request, broker response and fill is written to the append-only audit trail

@@ -112,14 +112,25 @@ class DeltaOrderClient:
 
     @classmethod
     def build_stop_entry(cls, intent: DeltaOrderIntent, client_order_id: str, tick: Decimal | None) -> dict[str, Any]:
-        """The same bracket entry, resting on Delta until the last traded price crosses the signal level (`reference_price`)."""
-        return {**cls.build_entry(intent, client_order_id, tick), "stop_order_type": "stop_loss_order", "stop_price": _plain(round_tick(intent.reference_price, tick)),
+        """The entry alone, resting on Delta until the last traded price crosses the signal level (`reference_price`). NO bracket fields: Delta accepts them on a
+        stop order and silently drops them (30 Nov 2026). The stop and target are added to the position after the fill (`add_position_bracket`)."""
+        entry = {k: v for k, v in cls.build_entry(intent, client_order_id, tick).items() if not k.startswith("bracket_")}
+        return {**entry, "stop_order_type": "stop_loss_order", "stop_price": _plain(round_tick(intent.reference_price, tick)),
                 "stop_trigger_method": "last_traded_price", "reduce_only": False}
 
     def place_stop_entry(self, intent: DeltaOrderIntent, client_order_id: str, tick: Decimal | None) -> BrokerReply:
         if intent.contracts > policy.MAX_CONTRACTS or intent.leverage > policy.LEVERAGE_CAP or intent.strategy_key not in policy.ALLOWED_STRATEGY_KEYS:
             raise ExecutionBlocked("intent violates the hard live-execution limits")
         return self._request("POST", "/v2/orders", self.build_stop_entry(intent, client_order_id, tick))
+
+    def add_position_bracket(self, product_id: int, stop: Decimal, target: Decimal, tick: Decimal | None) -> BrokerReply:
+        """Stop and target for an OPEN position (Delta's POST /v2/orders/bracket). Both are market orders that can only close it; Delta cancels one when
+        the other fills. No size is sent: Delta applies it to the whole position."""
+        if not (stop > 0 and target > 0 and stop != target):
+            raise ExecutionBlocked("a stop and a target are both required")
+        return self._request("POST", "/v2/orders/bracket", {
+            "product_id": product_id, "stop_loss_order": {"order_type": "market_order", "stop_price": _plain(round_tick(stop, tick))},
+            "take_profit_order": {"order_type": "market_order", "stop_price": _plain(round_tick(target, tick))}, "bracket_stop_trigger_method": "last_traded_price"})
 
     def close_position(self, product_id: int, size: int) -> BrokerReply:
         """Reduce-only market order that flattens a position of `size` (positive long, negative short). It can never open or add to a position."""
