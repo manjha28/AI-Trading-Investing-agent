@@ -126,7 +126,7 @@ def reconcile_now(active_session: UserSession = Depends(require_verified_session
 @router.get("/orders")
 def live_orders(limit: int = Query(default=50, ge=1, le=200), active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     all_rows = db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.user_id == active_session.user_id).order_by(DeltaLiveOrder.created_at.desc()).limit(limit)).all()
-    rows = [r for r in all_rows if r.status != "blocked"]                 # the ledger lists orders that were SENT to Delta (a broker rejection is a real order)
+    rows = [r for r in all_rows if r.status not in ("blocked", "withdrawn")]                 # the ledger lists orders that were SENT to Delta (a broker rejection is a real order)
     blocked = [r for r in all_rows if r.status == "blocked"]
     return {"blocked_attempts": [{"id": str(r.id), "created_at": r.created_at.isoformat(), "symbol": r.symbol, "side": r.side, "contracts": r.contracts, "block_reason": r.block_reason} for r in blocked], "orders": [{"id": str(r.id), "created_at": r.created_at.isoformat(), "symbol": r.symbol, "side": r.side, "contracts": r.contracts, "leverage": r.leverage,
                         "status": r.status, "block_reason": r.block_reason, "reference_price": str(r.reference_price), "stop_price": str(r.stop_price) if r.stop_price else None,

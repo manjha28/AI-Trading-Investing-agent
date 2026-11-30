@@ -184,7 +184,7 @@ def report(db: Session, user_id: UUID, client_factory=DeltaOrderClient, *, now: 
         return data                              # not cached: the next call tries again
     outcomes = db.scalars(select(DeltaLiveOutcome).where(DeltaLiveOutcome.user_id == user_id)).all()
     by_order = {o.order_id: o for o in outcomes}
-    orders = db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.user_id == user_id, DeltaLiveOrder.status != "blocked").order_by(DeltaLiveOrder.created_at.desc()).limit(50)).all()
+    orders = db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.user_id == user_id, DeltaLiveOrder.status.not_in(("blocked", "withdrawn"))).order_by(DeltaLiveOrder.created_at.desc()).limit(50)).all()
     data["orders"] = [_order_view(o, by_order.get(o.id)) for o in orders]
     _cache.update(at=time.monotonic(), data=data)
     return data
@@ -195,6 +195,10 @@ def _order_view(o: DeltaLiveOrder, out: DeltaLiveOutcome | None) -> dict[str, An
         return {"id": str(o.id), "time": o.created_at.isoformat(), "symbol": o.symbol, "side": o.side, "contracts": o.contracts, "leverage": o.leverage, "status": o.status,
                 "entry_price": None, "stop_price": _money(o.stop_price), "target_price": _money(o.target_price), "block_reason": o.block_reason, "outcome": "rejected",
                 "outcome_label": lifecycle.LABELS["rejected"], "exit_at": None, "exit_price": None, "realized_pnl": None, "fees": None, "funding": None, "net_pnl": None}
+    if o.status == "resting":                                       # waiting on Delta for the price to cross its level: nothing has traded yet
+        return {"id": str(o.id), "time": o.created_at.isoformat(), "symbol": o.symbol, "side": o.side, "contracts": o.contracts, "leverage": o.leverage, "status": o.status,
+                "entry_price": _money(o.reference_price), "stop_price": _money(o.stop_price), "target_price": _money(o.target_price), "block_reason": None, "outcome": "waiting",
+                "outcome_label": lifecycle.LABELS["waiting"], "exit_at": None, "exit_price": None, "realized_pnl": None, "fees": None, "funding": None, "net_pnl": None}
     return {
         "id": str(o.id), "time": o.created_at.isoformat(), "symbol": o.symbol, "side": o.side, "contracts": o.contracts, "leverage": o.leverage, "status": o.status,
         "entry_price": _money(out.entry_price if out and out.entry_price is not None else o.entry_price), "stop_price": _money(o.stop_price), "target_price": _money(o.target_price),

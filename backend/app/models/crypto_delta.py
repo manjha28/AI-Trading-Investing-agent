@@ -113,7 +113,7 @@ class DeltaLiveOrder(Base):
     target_price: Mapped[Decimal | None] = mapped_column(Numeric(28, 10))
     client_order_id: Mapped[str] = mapped_column(String(30), nullable=False)
     delta_order_id: Mapped[str | None] = mapped_column(String(40))
-    status: Mapped[str] = mapped_column(String(24), nullable=False)   # blocked | placed | rejected | filled | closed | cancelled | error
+    status: Mapped[str] = mapped_column(String(24), nullable=False)   # blocked | resting | withdrawn | placed | rejected | filled | closed | cancelled | error
     block_reason: Mapped[str | None] = mapped_column(String(300))
     entry_price: Mapped[Decimal | None] = mapped_column(Numeric(28, 10))
     request: Mapped[dict | None] = mapped_column(JSON_DOCUMENT)       # what was sent (no credentials)

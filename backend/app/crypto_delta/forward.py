@@ -189,7 +189,7 @@ def replay(candles: list[Candle], symbol: str, params: FiveEmaParams, spec: Spec
         open_positions.append({"symbol": symbol, "side": pos["side"], "contracts": contracts, "entry_time": pos["entry_time"].isoformat(), "entry_fill": str(pos["entry_fill"]),
                                "stop_initial": str(pos["stop"]), "target": str(pos["target"]), "mark": str(last.close),
                                "unrealised_gross": str((last.close - pos["entry_raw"]) * units * sign)})
-    return {"trades": closed, "open_positions": open_positions, "entries": entries}
+    return {"trades": closed, "open_positions": open_positions, "entries": entries, "alerts": {"sell": sell, "buy": buy}}   # alerts: still waiting to be crossed
 
 
 def summarise(trades: list[dict[str, Any]]) -> dict[str, Any]:
@@ -233,7 +233,7 @@ def run_once(db: Session, ft: CryptoForwardTest, now: datetime | None = None, *,
                         assumptions={"taker_fee_rate": str(spec.taker_fee), "contract_value": str(spec.contract_value), "fees": "taker fee on entry and exit, GST and funding not modelled",
                                      "fills": "stop-order entry at the alert level (gap fills at the open); stop wins a same-bar tie"})
         ft.last_error = None
-        live_entries = (result["entries"], spec, candles)
+        live_entries = (result["alerts"], spec, candles)
     except (CandleDataError, httpx.HTTPError) as error:
         ft.last_error = str(error)[:400] or "Delta data unavailable."
         old = ft.snapshot or {}
@@ -243,7 +243,7 @@ def run_once(db: Session, ft: CryptoForwardTest, now: datetime | None = None, *,
     if live_entries is not None and ft.execute_live:      # layer 3 of 3; the service still needs the deployment flag and the owner's arming
         from app.delta_execution import service as live
         try:
-            live.maybe_place(db, ft, live_entries[1], live_entries[0], live_entries[2], now)
+            live.sync_resting(db, ft, live_entries[1], live_entries[0], live_entries[2], now)
         except Exception:  # noqa: BLE001 - recorded in the audit trail by the service; never raised into the scheduler
             db.rollback()
     return snapshot

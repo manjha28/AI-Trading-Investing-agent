@@ -95,6 +95,11 @@ build and maintain exactly this, and nothing wider:
   both its stop and target on Delta, the app closes it with a reduce-only market order (at most 1 contract; only until the
   position has once been seen protected; an unreadable Delta never triggers a close); (3) Live tests and scanners are run by
   their own loop within seconds of the candle close.
+- Owner approval, 2026-11-30 (resting stop entry; offered as the recommendation, the owner wrote "do as per your
+  recommendation"): the Live forward test (not scanners) keeps at most ONE stop-entry order waiting on Delta at the newest alert
+  level, with stop and target attached, same gate and 1-contract cap. It is replaced when the alert changes and cancelled when a
+  position opens, a daily cap is reached, the test is switched off or live is disarmed. Guard-rails are judged when it is
+  placed; Delta triggers it without asking the app.
 - Tests, CI and development NEVER reach a Delta order endpoint (the client refuses under pytest/CI and is
   exercised only against a mocked transport). Agents must not place a real order.
 - Every intent, decision, order request, broker response and fill is written to the append-only audit trail

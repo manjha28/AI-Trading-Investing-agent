@@ -12,7 +12,7 @@ from typing import Any
 BRACKET_WINDOW = timedelta(seconds=10)
 OUTCOMES = ("target_hit", "stop_hit", "closed_manually", "liquidated", "still_open", "cancelled", "unknown")
 LABELS = {"target_hit": "Target hit", "stop_hit": "Stop hit", "closed_manually": "Closed manually", "liquidated": "Liquidated", "still_open": "Still open",
-          "cancelled": "Cancelled", "rejected": "Rejected by Delta (never filled)", "unknown": "Unknown"}
+          "cancelled": "Cancelled", "rejected": "Rejected by Delta (never filled)", "unknown": "Unknown", "waiting": "Waiting to trigger"}
 
 
 def _ts(value: Any) -> datetime | None:
@@ -41,8 +41,9 @@ def classify(client_order_id: str, orders: list[dict[str, Any]], fills: list[dic
     size = sum(Decimal(str(f["size"])) for f in entry_fills)
     entry_price = sum(Decimal(str(f["price"])) * Decimal(str(f["size"])) for f in entry_fills) / size
     created = _ts(entry.get("created_at")) or entry_at
+    since = max(created, entry_at - timedelta(seconds=2))          # a stop entry is created long before it fills; its legs appear at the fill
     legs = [o for o in orders if o.get("bracket_order") and o.get("reduce_only") and o.get("product_id") == entry.get("product_id")
-            and (_ts(o.get("created_at")) or created) - created <= BRACKET_WINDOW and (_ts(o.get("created_at")) or created) >= created]
+            and since <= (_ts(o.get("created_at")) or since) <= entry_at + BRACKET_WINDOW]
     hit = next((o for o in legs if str(o.get("state")) == "closed" and o.get("average_fill_price")), None)
     close_fills: list[dict[str, Any]] = []
     outcome, exit_order_id = "still_open", None

@@ -213,9 +213,187 @@ def confirm_protection(db: Session, row: DeltaLiveOrder, client_factory: ClientF
     return state
 
 
+# ── resting stop entry (owner approval 30 Nov 2026) ──
+def settle_resting(db: Session, row: DeltaLiveOrder, client: DeltaOrderClient) -> str:
+    """What Delta says about a waiting entry: 'resting' | 'filled' (now a placed order whose protection must be confirmed) | 'gone' | 'unknown'."""
+    reply = client.get_order(row.delta_order_id or "0")
+    got = reply.body.get("result") if reply.ok else None
+    if not isinstance(got, dict):
+        return "unknown"
+    if str(got.get("unfilled_size")) != str(got.get("size")):
+        row.status, row.updated_at = "placed", _now()
+        db.commit()
+        return "filled"
+    if str(got.get("state")).lower() in ("cancelled", "closed"):
+        row.status, row.updated_at = "withdrawn", _now()
+        db.commit()
+        return "gone"
+    return "resting"
+
+
+def withdraw(db: Session, row: DeltaLiveOrder, client: DeltaOrderClient, why: str) -> bool:
+    """Cancel a waiting entry. False (and the row stays 'resting') if Delta did not confirm, so nothing new is placed on top of it."""
+    reply = client.cancel_order(row.delta_order_id or "0", row.product_id)
+    audit(db, row.user_id, "broker_reply", uuid4(), row.client_order_id, row.symbol, {"event": "cancel waiting entry", "why": why, "ok": reply.ok, "response": reply.body}, _now())
+    if reply.ok:
+        row.status, row.updated_at = "withdrawn", _now()
+    db.commit()
+    return reply.ok
+
+
+def resting_intent(ft: Source, spec: Spec, alerts: dict[str, Any], price: Decimal) -> DeltaOrderIntent | None:
+    """The entry that should be waiting now: the newest alert candle whose level the price has not crossed yet. Same levels as the paper test."""
+    params = ft.params or {}
+    rr, buf, direction = Decimal(str(params.get("rr", 3))), Decimal(str(params.get("stop_buffer_pct", 0))) / 100, int(params.get("direction", -1))
+    found = []
+    for side, alert in alerts.items():
+        if alert is None or (side == "sell" and direction > 0) or (side == "buy" and direction < 0):
+            continue
+        level, extreme, alert_time = alert
+        stop = extreme * (1 + buf) if side == "sell" else extreme * (1 - buf)
+        waiting = level < price < stop if side == "sell" else stop < price < level
+        if waiting:
+            found.append((alert_time, side, level, stop, level - rr * (stop - level) if side == "sell" else level + rr * (level - stop)))
+    if not found or spec.product_id is None:
+        return None
+    alert_time, side, level, stop, target = max(found, key=lambda x: x[0])
+    try:
+        return DeltaOrderIntent(symbol=ft.symbol, product_id=spec.product_id, side=side, contracts=1, leverage=policy.effective_leverage(spec.initial_margin_pct) or 1,
+                                strategy_key=STRATEGY_KEY, signal_id=f"{ft.id}:{alert_time.isoformat()}:{side}:stop", signal_time=alert_time,
+                                reference_price=level, stop_price=stop, target_price=target)
+    except ValidationError:
+        return None
+
+
+def sync_resting(db: Session, ft: CryptoForwardTest, spec: Spec, alerts: dict[str, Any], candles: list[Candle], now: datetime,
+                 client_factory: ClientFactory = DeltaOrderClient) -> DeltaLiveOrder | None:
+    """After a candle close: make the ONE waiting entry on Delta match the strategy's current alert (keep, replace or withdraw it)."""
+    db.refresh(ft)
+    waiting = list(db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.forward_test_id == ft.id, DeltaLiveOrder.status == "resting")))
+    if not waiting and (not ft.execute_live or not candles):
+        return None                                     # a paper test never builds the order client
+    filled: DeltaLiveOrder | None = None
+    with _ORDER_LOCK:
+        client = client_factory()
+        still = []
+        for row in waiting:
+            state = settle_resting(db, row, client)
+            if state == "unknown":
+                return None
+            if state == "filled":
+                filled = row
+            elif state == "resting":
+                still.append(row)
+        if filled is None:
+            filled_or_new = _replace_resting(db, ft, spec, alerts, candles, now, client_factory, client, still)
+    if filled is not None:
+        confirm_protection(db, filled, client_factory)
+        return filled
+    return filled_or_new
+
+
+def _replace_resting(db: Session, ft: CryptoForwardTest, spec: Spec, alerts: dict[str, Any], candles: list[Candle], now: datetime,
+                     client_factory: ClientFactory, client: DeltaOrderClient, still: list[DeltaLiveOrder]) -> DeltaLiveOrder | None:
+    def drop(why: str) -> bool:
+        return all([withdraw(db, row, client, why) for row in still])
+
+    if not ft.execute_live or ft.status != "active" or not candles:
+        drop("the test is no longer live")
+        return None
+    reply = client.ticker(ft.symbol)
+    positions = client._request("GET", "/v2/positions/margined")
+    try:
+        price = Decimal(str(reply.body["result"]["close"]))
+        held = any(str(p.get("product_id")) == str(spec.product_id) and Decimal(str(p.get("size") or 0)) != 0 for p in positions.body["result"])
+    except (KeyError, TypeError, ArithmeticError):
+        return None                                     # Delta unreadable: change nothing
+    intent = None if held else resting_intent(ft, spec, alerts, price)
+    if intent is None:
+        drop("a position is already open" if held else "no alert level is waiting to be crossed")
+        return None
+    now = max(now, _now())
+    user_id, cid = ft.user_id, client_order_id(intent, ft.user_id)
+    state = get_state(db, user_id)
+    if any(row.client_order_id == cid for row in still):
+        realized = read_realized_today(client_factory, now)
+        today = db.scalar(select(func.count()).select_from(DeltaLiveOrder).where(DeltaLiveOrder.user_id == user_id, DeltaLiveOrder.created_at >= day_start_utc(now),
+                                                                                  DeltaLiveOrder.status.in_(("placed", "filled", "closed"))))
+        if not state.armed or not policy.deployment_enabled() or realized is None or realized <= -state.max_daily_loss_usd or today >= state.max_trades_per_day:
+            drop("not armed, or a daily cap is reached")
+        return None
+    if not drop("the alert level changed"):
+        return None
+    if db.scalar(select(DeltaLiveOrder).where(DeltaLiveOrder.client_order_id == cid)) is not None:
+        return None                                     # this alert was already sent once
+    close_time = candles[-1].open_time + timedelta(seconds=RESOLUTION_SECONDS[ft.resolution])
+    ctx = build_context(db, user_id, ft, spec, cid, now=now, last_close=close_time, last_price=price)
+    _available, wallet = read_balances(client_factory)
+    realized = read_realized_today(client_factory, now)
+    open_positions, product_busy = read_open_state(client_factory, intent.product_id)
+    if open_positions is not None:
+        ctx = replace(ctx, open_positions=open_positions, contract_has_open_order=bool(product_busy))
+    if ctx.open_positions > 0:
+        ctx = replace(ctx, other_positions=read_other_positions(db, user_id, client_factory, intent.product_id))
+    ctx = replace(ctx, wallet_balance_usd=wallet, realized_pnl_today=realized or Decimal(0), realized_pnl_known=realized is not None)
+    decision = evaluate(intent, ctx)
+    correlation = uuid4()
+    audit(db, user_id, "intent", correlation, cid, intent.symbol, intent.canonical(), now)
+    audit(db, user_id, "decision", correlation, cid, intent.symbol, decision.as_dict(), now)
+    if not decision.allowed:
+        db.commit()                                     # no ledger row: the same alert is judged again at the next close
+        return None
+    row = DeltaLiveOrder(user_id=user_id, forward_test_id=ft.id, strategy_key=intent.strategy_key, symbol=intent.symbol, product_id=intent.product_id, side=intent.side,
+                         contracts=intent.contracts, leverage=intent.leverage, signal_time=intent.signal_time, reference_price=intent.reference_price,
+                         stop_price=intent.stop_price, target_price=intent.target_price, client_order_id=cid, status="rejected", created_at=now, updated_at=now)
+    db.add(row)
+    try:
+        lev = client.set_leverage(intent.product_id, intent.leverage)
+        if not lev.ok:
+            row.block_reason = rejection_reason(lev, f"leverage change to {intent.leverage}x")[:300]
+        else:
+            sent = client.place_stop_entry(intent, cid, spec.tick_size)
+            row.request = client.build_stop_entry(intent, cid, spec.tick_size)
+            row.response = {"http_status": sent.status_code, "body": sent.body, "error": sent.error}
+            row.delta_order_id = sent.order_id
+            if sent.ok and sent.order_id:
+                row.status, row.response = "resting", {**row.response, "protection": "pending"}
+            else:
+                row.block_reason = rejection_reason(sent)[:300]
+    except ExecutionBlocked as error:
+        row.status, row.block_reason = "blocked", str(error)[:300]
+    except Exception as error:  # noqa: BLE001 - recorded, never raised into the scheduler
+        row.status, row.block_reason = "error", f"{type(error).__name__}"[:300]
+    audit(db, user_id, "broker_reply", correlation, cid, intent.symbol, {"status": row.status, "order_id": row.delta_order_id, "response": row.response, "reason": row.block_reason}, now)
+    db.commit()
+    return row
+
+
+def watch_resting(db: Session, client_factory: ClientFactory = DeltaOrderClient) -> None:
+    """Every few seconds: a waiting entry that filled gets its protection confirmed; one that must no longer wait (disarmed, switched off) is cancelled."""
+    for row in list(db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.status == "resting"))):
+        try:
+            with _ORDER_LOCK:
+                db.refresh(row)
+                if row.status != "resting":
+                    continue
+                client = client_factory()
+                if settle_resting(db, row, client) == "resting":
+                    ft = db.get(CryptoForwardTest, row.forward_test_id) if row.forward_test_id else None
+                    if ft is not None:
+                        db.refresh(ft)
+                    state = get_state(db, row.user_id)
+                    db.refresh(state)
+                    if ft is None or not ft.execute_live or ft.status != "active" or not state.armed or not policy.deployment_enabled():
+                        withdraw(db, row, client, "disarmed, switched off or the test is gone")
+        except Exception as error:  # noqa: BLE001 - tried again on the next pass
+            db.rollback()
+            logger.warning("delta_resting_watch_failed error_class=%s", type(error).__name__)
+
+
 def protection_pass(db: Session, client_factory: ClientFactory = DeltaOrderClient) -> int:
     """Keep checking orders not yet seen protected (an entry that had not filled, a failed close, an unreadable Delta)."""
-    rows = [r for r in db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.status == "placed", DeltaLiveOrder.created_at >= _now() - timedelta(days=1)))
+    watch_resting(db, client_factory)
+    rows = [r for r in db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.status == "placed", DeltaLiveOrder.updated_at >= _now() - timedelta(days=1)))   # updated: an entry may have waited long before filling
             if (r.response or {}).get("protection") == "pending"]
     for row in rows:
         confirm_protection(db, row, client_factory)
@@ -486,19 +664,24 @@ def reconcile(db: Session, user_id: UUID, client_factory: ClientFactory = DeltaO
     return counts
 
 
-def disarm(db: Session, user_id: UUID, *, now: datetime | None = None) -> DeltaLiveState:
+def disarm(db: Session, user_id: UUID, *, now: datetime | None = None, client_factory: ClientFactory = DeltaOrderClient) -> DeltaLiveState:
     now = now or _now()
     state = get_state(db, user_id)
     state.armed, state.disarmed_at, state.updated_at = False, now, now
     audit(db, user_id, "decision", uuid4(), "disarm", "-", {"event": "Delta live execution disarmed"}, now)
     db.commit()
+    for row in list(db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.user_id == user_id, DeltaLiveOrder.status == "resting"))):
+        try:
+            withdraw(db, row, client_factory(), "disarm")      # a waiting entry must not trigger after disarming; the protection pass retries a failure
+        except (ExecutionBlocked, ValueError):
+            db.rollback()
     return state
 
 
 def kill_switch(db: Session, user_id: UUID, client_factory: ClientFactory = DeltaOrderClient, *, now: datetime | None = None) -> dict[str, Any]:
     """Disarm FIRST (so nothing new can be placed), then cancel this app's unfilled orders. Filled positions are reported, never guessed at."""
     now = now or _now()
-    disarm(db, user_id, now=now)
+    disarm(db, user_id, now=now, client_factory=client_factory)
     cancelled, failed, filled = 0, [], []
     for row in db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.user_id == user_id, DeltaLiveOrder.status.in_(OPEN))):
         if row.status == "filled":

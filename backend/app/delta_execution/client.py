@@ -110,6 +110,17 @@ class DeltaOrderClient:
             raise ExecutionBlocked("intent violates the hard live-execution limits")
         return self._request("POST", "/v2/orders", self.build_entry(intent, client_order_id, tick))
 
+    @classmethod
+    def build_stop_entry(cls, intent: DeltaOrderIntent, client_order_id: str, tick: Decimal | None) -> dict[str, Any]:
+        """The same bracket entry, resting on Delta until the last traded price crosses the signal level (`reference_price`)."""
+        return {**cls.build_entry(intent, client_order_id, tick), "stop_order_type": "stop_loss_order", "stop_price": _plain(round_tick(intent.reference_price, tick)),
+                "stop_trigger_method": "last_traded_price", "reduce_only": False}
+
+    def place_stop_entry(self, intent: DeltaOrderIntent, client_order_id: str, tick: Decimal | None) -> BrokerReply:
+        if intent.contracts > policy.MAX_CONTRACTS or intent.leverage > policy.LEVERAGE_CAP or intent.strategy_key not in policy.ALLOWED_STRATEGY_KEYS:
+            raise ExecutionBlocked("intent violates the hard live-execution limits")
+        return self._request("POST", "/v2/orders", self.build_stop_entry(intent, client_order_id, tick))
+
     def close_position(self, product_id: int, size: int) -> BrokerReply:
         """Reduce-only market order that flattens a position of `size` (positive long, negative short). It can never open or add to a position."""
         if size == 0 or abs(size) > policy.MAX_CONTRACTS:
