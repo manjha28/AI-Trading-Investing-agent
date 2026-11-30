@@ -8,7 +8,7 @@ type Order = { id: string; time: string; symbol: string; side: string; contracts
 type Position = { symbol: string; size: string; entry_price: string | null; mark_price: string | null; liquidation_price: string | null; unrealised_pnl: string | null; margin: string | null };
 type OpenOrder = { id: number; symbol: string; side: string; size: string; type: string; limit_price: string | null; stop_price: string | null; stop_type: string | null };
 type Report = { wallet?: { total: string; available: string; margin_in_use: string; unrealised_pnl: string | null }; positions?: Position[]; open_orders?: OpenOrder[];
-  realized_pnl?: { today: string; all_time: string; all_time_note: string }; orders?: Order[]; synced_at: string | null; stale: boolean; error: string | null; disclaimer: string };
+  realized_pnl?: { today: string; all_time: string; since?: string | null; all_time_note: string }; orders?: Order[]; synced_at: string | null; stale: boolean; error: string | null; disclaimer: string };
 
 const REFRESH_MS = 2_000;      // near real time; never overlaps: a refresh only starts once the previous one has answered
 const usd = (v: string | null | undefined, digits = 4) => (v == null || Number.isNaN(Number(v)) ? '—' : `${Number(v) < 0 ? '-' : ''}$${Math.abs(Number(v)).toFixed(digits)}`);
@@ -42,7 +42,7 @@ export function CryptoLiveReport() {
       {w && (
         <dl className="crypto-lead" aria-label="Balance and today">
           <div><dt>Total balance</dt><dd>{usd(w.total)}</dd></div>
-          <div><dt>Realised today</dt><dd>{usd(report?.realized_pnl?.today)}</dd></div>
+          <div><dt>Realised today (IST)</dt><dd>{usd(report?.realized_pnl?.today)}</dd></div>
         </dl>
       )}
       {w && (
@@ -50,7 +50,7 @@ export function CryptoLiveReport() {
           <div><dt>Available</dt><dd>{usd(w.available)}</dd></div>
           <div><dt>Margin in use</dt><dd>{usd(w.margin_in_use)}</dd></div>
           <div><dt>Unrealised P&amp;L</dt><dd>{usd(w.unrealised_pnl)}</dd></div>
-          <div><dt>Realised all-time</dt><dd>{usd(report?.realized_pnl?.all_time)}</dd></div>
+          <div><dt>{report?.realized_pnl?.since ? `Realised since ${new Date(`${report.realized_pnl.since}T00:00:00+05:30`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}` : 'Realised, all records'}</dt><dd>{usd(report?.realized_pnl?.all_time)}</dd></div>
         </dl>
       )}
       {report && <p className="crypto-sub">Last synced {when(report.synced_at)}; updates every 2 seconds while this page is open. {report.realized_pnl?.all_time_note}</p>}

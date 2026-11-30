@@ -306,3 +306,4 @@
 - 2026-11-29: VM deployment stack (deploy/vm: compose, Caddy, backup, deploy scripts) and SCHEDULER_DISABLED (default off); no cutover, Fly unchanged.
 - 2026-11-30: Dhan login failures now log Dhan's own error code and message (no tokens).
 - 2026-11-30: Delta live report updates every 2 seconds (balance, positions, orders, unrealised P&L); history re-read once a minute or when a position or order changes.
+- 30 Nov 2026: Delta live report: "Realised today" is now the Indian day (was UTC), and the whole-account total says which date Delta's records start from.

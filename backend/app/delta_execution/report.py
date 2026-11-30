@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 
 from app.delta_execution import lifecycle
 from app.delta_execution.client import DeltaOrderClient, ExecutionBlocked
-from app.delta_execution.service import REALIZED_TYPES, day_start_utc
+from app.delta_execution.service import REALIZED_TYPES
 from app.models.crypto_delta import DeltaLiveOrder, DeltaLiveOutcome
 
+IST = timezone(timedelta(hours=5, minutes=30))
 CACHE_SECONDS = 1.5                  # wallet, positions and open orders: fresh on every 2-second page refresh, shared between open tabs
 HISTORY_SECONDS = 60.0              # the wallet history and order outcomes are many pages: re-read once a minute, or at once when a position or order changes
 _cache: dict[str, Any] = {"at": 0.0, "data": None}
@@ -48,6 +49,11 @@ def _parallel(**calls):
     with ThreadPoolExecutor(max_workers=len(calls)) as pool:
         futures = {k: pool.submit(fn) for k, fn in calls.items()}
         return {k: f.result() for k, f in futures.items()}
+
+
+def ist_day_start(now: datetime) -> datetime:
+    """The report's "today" is the Indian calendar day the owner reads on screen. The daily loss cap keeps its own UTC day (service.day_start_utc)."""
+    return now.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _money(value: Decimal | None) -> str | None:
@@ -112,7 +118,7 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime, history: dict[str, 
         raise RuntimeError("no USD wallet")
     positions, open_orders = got["positions"] or [], got["open_orders"] or []
     # what makes the history out of date: a position opened, closed or resized, an order appeared or went, or a new day
-    key = (day_start_utc(now), tuple(sorted((str(p.get("product_id")), str(p.get("size"))) for p in positions)), tuple(sorted(str(o.get("id")) for o in open_orders)))
+    key = (ist_day_start(now), tuple(sorted((str(p.get("product_id")), str(p.get("size"))) for p in positions)), tuple(sorted(str(o.get("id")) for o in open_orders)))
     reuse = history is not None and history.get("txns") is not None and history.get("key") == key and time.monotonic() - history.get("at", 0.0) < HISTORY_SECONDS
     if reuse:
         txns, refreshed = history["txns"], False
@@ -121,7 +127,8 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime, history: dict[str, 
         if read is not None and history is not None:
             history.update(at=time.monotonic(), key=key, txns=read)
         txns, refreshed = read if read is not None else (history or {}).get("txns") or [], True
-    start = day_start_utc(now)
+    start = ist_day_start(now)
+    oldest: datetime | None = None
     today = all_time = Decimal(0)
     for t in txns:
         if t.get("transaction_type") in REALIZED_TYPES and str(t.get("asset_symbol", "USD")).upper() == "USD":
@@ -130,6 +137,8 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime, history: dict[str, 
             when = lifecycle._ts(t.get("created_at"))
             if when and when >= start:
                 today += amount
+            if when and (oldest is None or when < oldest):
+                oldest = when
     unrealised = sum((Decimal(str(p.get("unrealized_pnl") or 0)) for p in positions), Decimal(0))
     return {
         "history_refreshed": refreshed,
@@ -139,7 +148,9 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime, history: dict[str, 
                        "liquidation_price": p.get("liquidation_price"), "unrealised_pnl": p.get("unrealized_pnl"), "margin": p.get("margin")} for p in positions if Decimal(str(p.get("size") or 0)) != 0],
         "open_orders": [{"id": o.get("id"), "symbol": o.get("product_symbol"), "side": o.get("side"), "size": o.get("size"), "type": o.get("order_type"), "limit_price": o.get("limit_price"),
                          "stop_price": o.get("stop_price"), "stop_type": o.get("stop_order_type")} for o in open_orders],
-        "realized_pnl": {"today": _money(today), "all_time": _money(all_time), "all_time_note": f"sum of the last {len(txns)} wallet records Delta returned (closed-trade cashflow, commission incl. GST, funding)"},
+        "realized_pnl": {"today": _money(today), "all_time": _money(all_time),
+                         "since": oldest.astimezone(IST).date().isoformat() if oldest else None,
+                         "all_time_note": f"Today is the Indian calendar day. Both totals cover the whole account (every trade, not only this app's): closed-trade cashflow, commission incl. GST and funding, from {len(txns)} wallet records Delta returned."},
     }
 
 

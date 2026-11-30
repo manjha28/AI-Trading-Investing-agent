@@ -122,3 +122,29 @@ def test_report_history_is_reused_until_a_position_or_order_changes():
     state["positions"] = []                                          # the position closed: realised P&L must update at once
     assert report.wallet_snapshot(Fake(), now, history)["history_refreshed"] is True
     assert calls.count("/v2/wallet/transactions") == 2 and calls.count("/v2/positions/margined") == 3
+
+
+def test_report_today_is_the_indian_day() -> None:
+    from datetime import datetime, timezone
+
+    from app.delta_execution import report
+
+    class Reply:
+        ok, status_code, error = True, 200, None
+
+        def __init__(self, rows):
+            self.body = {"result": rows, "meta": {}}
+
+    def txn(when, amount):   # test data
+        return {"transaction_type": "cashflow", "asset_symbol": "USD", "amount": amount, "created_at": when}
+
+    class Fake:
+        def _request(self, method, path, query=""):
+            if path == "/v2/wallet/balances":
+                return Reply([{"asset_symbol": "USD", "balance": "1"}])
+            if path == "/v2/wallet/transactions":
+                return Reply([txn("2026-11-29T21:00:00Z", "-0.20"), txn("2026-11-29T18:00:00Z", "5"), txn("2026-09-01T02:00:00Z", "1")])
+            return Reply([])
+
+    pnl = report.wallet_snapshot(Fake(), datetime(2026, 11, 30, 3, 0, tzinfo=timezone.utc))["realized_pnl"]
+    assert (pnl["today"], pnl["all_time"], pnl["since"]) == ("-0.20", "5.80", "2026-09-01")
