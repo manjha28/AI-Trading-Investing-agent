@@ -143,6 +143,9 @@ def main() -> None:
     coverage = pd.read_csv(out / "data_coverage.csv")
     history = dict(zip(coverage.symbol, coverage.days_of_candles))
     btc = e.load("BTCUSD", prods["BTCUSD"])["h1"].c.resample("1D").last().dropna()
+    if not a.include_holdout:                                          # regime labels must not be set with holdout-period prices either
+        limits = json.loads((work / "boundaries.json").read_text())
+        btc = btc[btc.index + pd.Timedelta("1D") <= min(pd.Timestamp(v["val"]) for v in limits.values() if v["val"] != "None")]
     r30 = btc / btc.shift(30) - 1
     vol = btc.pct_change().rolling(30).std()
     regime = pd.DataFrame({"regime": np.where(r30 > 0.10, "bull", np.where(r30 < -0.10, "bear", "sideways")), "vol": np.where(vol > vol.median(), "high", "low")}, index=btc.index + pd.Timedelta("1D"))

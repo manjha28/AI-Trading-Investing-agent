@@ -124,6 +124,12 @@ def detect(x: dict) -> dict:
 
 
 # ───────────── signals ─────────────
+def breakdown_level(low: np.ndarray, pivot_lows: list, peak: int, lower_high: int | None) -> float | None:
+    """The support whose break and retest EPES trades: the latest pivot low between the event peak and the lower high."""
+    if lower_high is None:
+        return None
+    between = [m for m in pivot_lows if peak < m < lower_high]
+    return float(low[between[-1]]) if between else None
 def bar_end(t: pd.DatetimeIndex, i: int, minutes: int) -> pd.Timestamp:
     return t[i] + pd.Timedelta(minutes=minutes)
 
@@ -205,10 +211,9 @@ class Event:
         j, peak, i = st["lower_high"], st["peak"], st["i"]
         if j is None:
             return None
-        between = [m for m in st["pivots_low"] if peak < m < j]
-        if not between:
+        level = breakdown_level(d["l"], st["pivots_low"], peak, j)
+        if level is None:
             return None
-        level = d["l"][between[-1]]
         broke = next((b for b in range(j + 1, i) if d["c"][b] < level), None)
         if broke is None or not broke < i <= broke + 12:
             return None
@@ -363,7 +368,7 @@ def run_event(x: dict, T: pd.Timestamp, tf: str, btc: pd.Series, rng: np.random.
     """The EPES entry for scores A and B (first qualifying bar), and the eligible bars for each random benchmark."""
     ev = Event(x, T, tf)
     entries: dict = {}
-    strict, causal, usable = [], [], []
+    strict, causal, usable, strict_x7 = [], [], [], []
     window_hi = ev.d["h"][ev.s:ev.last + 1]
     if len(window_hi) == 0:
         return {"entries": {}, "bench": {}, "eligible": {}}
@@ -383,6 +388,9 @@ def run_event(x: dict, T: pd.Timestamp, tf: str, btc: pd.Series, rng: np.random.
             causal.append((i, stop, level, lh is not None))
             if lh is not None:
                 strict.append((i, stop, level))
+                support = breakdown_level(ev.d["l"], lows, st["peak"], lh)
+                if support is not None and ev.d["c"][i] < support:            # EPES enters only with price below the level; so must its X7 benchmark
+                    strict_x7.append((i, stop, support))
         structure = ev.entry_state(st, btc)
         if structure is None or len(entries) == 2:
             continue
@@ -394,11 +402,23 @@ def run_event(x: dict, T: pd.Timestamp, tf: str, btc: pd.Series, rng: np.random.
                 entries[key] = {"i": i, **structure, **sc, "peak": st["peak"]}
     pick = lambda pool: [pool[k] for k in rng.choice(len(pool), size=min(20, len(pool)), replace=False)] if pool else []
     bench = {"strict": pick(strict), "causal": pick([b[:3] for b in causal]), "after_peak": pick([b[:3] for b in causal if b[0] > final_peak]), "all_bars": usable}          # any bar with good data: the borrowed-distance draws need no stop of their own
+    bench["strict_x7"] = pick(strict_x7)
     return {"ev": ev, "entries": entries, "bench": bench,
-            "eligible": {"strict": len(strict), "causal": len(causal), "causal_without_lower_high": sum(not b[3] for b in causal), "after_peak": sum(b[0] > final_peak for b in causal)}}
+            "eligible": {"strict": len(strict), "strict_x7": len(strict_x7), "causal": len(causal), "causal_without_lower_high": sum(not b[3] for b in causal), "after_peak": sum(b[0] > final_peak for b in causal)}}
 
 
 # ───────────── the run ─────────────
+# The longest stretch of data one event can use: entry up to 72h after it, held or measured for 7 days, plus the hour whose volume prices a fill.
+WINDOW = (72 + 168 + 1) * H
+
+
+def boundaries(events: dict) -> dict:
+    """For each definition, the time each split may not look past: the first event of the next split."""
+    out: dict = {}
+    for name, evs in events.items():
+        first = {s: next((e["T"] for e in evs if e["split"] == s), None) for s in ("val", "hold")}
+        out[name] = {"train": first["val"], "val": first["hold"]}
+    return out
 def collect(stage: str, work: Path) -> None:
     prods = products(work)
     cache = work / "events.pkl"
@@ -425,10 +445,19 @@ def collect(stage: str, work: Path) -> None:
         cache.write_bytes(pickle.dumps(events))
     wanted = ("train", "val") if stage == "train_val" else ("hold",)
     todo: dict = {}
+    limits, purged = boundaries(events), []
     for name, evs in events.items():
         for e in evs:
-            if e["split"] in wanted:
-                todo.setdefault(e["symbol"], []).append((name, e))
+            if e["split"] not in wanted:
+                continue
+            limit = limits[name].get(e["split"])
+            if limit is not None and e["T"] + WINDOW > limit:
+                purged.append({"def": name, "split": e["split"], "id": e["id"]})
+                continue
+            todo.setdefault(e["symbol"], []).append((name, e))
+    (work / "boundaries.json").write_text(json.dumps({d: {k: str(v) for k, v in b.items()} for d, b in limits.items()}))
+    (work / f"purged_{stage}.json").write_text(json.dumps(purged))
+    print(stage, "purged at split boundaries", len(purged), flush=True)
     print(stage, "events", sum(len(v) for v in todo.values()), "symbols", len(todo), flush=True)
     trades, bench_rows, info = [], [], []
     for n, (sym, items) in enumerate(sorted(todo.items())):
@@ -444,14 +473,16 @@ def collect(stage: str, work: Path) -> None:
                 ev = r["ev"]
                 # random draws shared by every score version of this event
                 for kind in ("strict", "causal", "after_peak"):
-                    for i, stop, level in r["bench"][kind]:
-                        for ex in EXITS:
-                            tr = trade(ev, i, stop, level, ex)
-                            if tr:
-                                row = {**base, "kind": kind, "score": "-", "exit": ex, "net_pct": tr["net_pct"], "reason": tr["reason"]}
-                                if ex == "X1":
-                                    row.update(path(ev, tr, int(ev.s + np.argmax(ev.d["h"][ev.s:i + 1]))))
-                                bench_rows.append(row)
+                    pools = [(r["bench"][kind], EXITS)]
+                    if kind == "strict":                                  # X7 has its own draws: its level must be EPES's breakdown level
+                        pools = [(r["bench"]["strict"], tuple(x_ for x_ in EXITS if x_ != "X7")), (r["bench"]["strict_x7"], ("X7",))]
+                    for i, stop, level, ex in ((i, stop, level, ex) for pool, exits in pools for i, stop, level in pool for ex in exits):
+                        tr = trade(ev, i, stop, level, ex)
+                        if tr:
+                            row = {**base, "kind": kind, "score": "-", "exit": ex, "net_pct": tr["net_pct"], "reason": tr["reason"], "exit_t": tr["exit_t"]}
+                            if ex == "X1":
+                                row.update(path(ev, tr, int(ev.s + np.argmax(ev.d["h"][ev.s:i + 1]))))
+                            bench_rows.append(row)
                 for key, en in r["entries"].items():
                     for ex in EXITS:
                         tr = trade(ev, en["i"], en["stop"], en["level"], ex)
@@ -474,9 +505,13 @@ def collect(stage: str, work: Path) -> None:
                             for ex in EXITS:
                                 tr = trade(ev, i, o_next * d_stop, o_next * d_level, ex)
                                 if tr:
-                                    bench_rows.append({**base, "kind": "borrowed", "score": key, "exit": ex, "net_pct": tr["net_pct"], "reason": tr["reason"]})
+                                    bench_rows.append({**base, "kind": "borrowed", "score": key, "exit": ex, "net_pct": tr["net_pct"], "reason": tr["reason"], "exit_t": tr["exit_t"]})
         if n % 25 == 0:
             print(stage, "symbol", n, "/", len(todo), "trades", len(trades), flush=True)
+    for row in trades + bench_rows:                                       # hard check: nothing used data past its split's boundary
+        limit = limits[row["def"]].get(row["split"])
+        if limit is not None and row["exit_t"] > limit:
+            raise RuntimeError(f"boundary breach: {row['def']} {row['split']} {row['id']} exit {row['exit_t']} > {limit}")
     pd.DataFrame(trades).to_pickle(work / f"trades_{stage}.pkl")
     pd.DataFrame(bench_rows).to_pickle(work / f"bench_{stage}.pkl")
     pd.DataFrame(info).to_pickle(work / f"info_{stage}.pkl")
