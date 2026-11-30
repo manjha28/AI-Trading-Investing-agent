@@ -209,6 +209,9 @@ async def lifespan(_app: FastAPI):
     if run_background:
         from app.mcx_open_check import mcx_open_check_loop
         _leader(mcx_open_check_loop, 'mcx_open_check')
+    if run_background:
+        from app.api.signals_lab import warm_minute_stats
+        asyncio.get_running_loop().run_in_executor(None, warm_minute_stats, _db_engine)   # so the first Signals visit after a restart does not wait for the count
     if settings.forward_test_enabled and run_background:
         forward_task = _leader(forward_test_loop, 'forward_tests')
         from app.delta_execution.live_loop import delta_live_loop

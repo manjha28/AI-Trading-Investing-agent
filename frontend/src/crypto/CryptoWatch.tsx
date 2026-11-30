@@ -6,7 +6,7 @@ import { messageOf, type Market } from './cryptoApi';
 
 type Mode = 'all' | 'watchlist' | 'gainers' | 'losers';
 type SortKey = 'symbol' | 'last' | 'chg' | 'chgPct' | 'volume' | 'oi' | 'funding';
-const POLL_MS = 1_000;
+const POLL_MS = 3_000;
 /** After a failed poll wait 2 s, 5 s, 15 s, then 60 s (capped); one success returns to normal. */
 export const BACKOFF_MS = [2_000, 5_000, 15_000, 60_000];
 const istTime = (d: Date) => d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });

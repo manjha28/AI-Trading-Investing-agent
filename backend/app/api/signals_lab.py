@@ -5,6 +5,9 @@ import csv
 import hashlib
 import io
 import json
+import sys
+import threading
+import time
 from datetime import date, datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -171,12 +174,48 @@ def meta(_: UserSession = Depends(require_verified_session)) -> dict[str, Any]:
     }
 
 
+_MINUTE_STATS: dict[str, Any] = {}
+MINUTE_STATS_SECONDS = 600
+
+
+def _count_minute_bars(db: Session) -> dict[UUID, tuple[int, datetime, datetime]]:
+    q = (select(MarketBar.instrument_id, func.count(), func.min(MarketBar.timestamp), func.max(MarketBar.timestamp))
+         .where(MarketBar.interval == "1m", MarketBar.is_synthetic.is_(False)).group_by(MarketBar.instrument_id))
+    return {r[0]: (int(r[1]), r[2], r[3]) for r in db.execute(q)}
+
+
+def minute_stats(db: Session) -> dict[UUID, tuple[int, datetime, datetime]]:
+    """Stored 1-minute history per instrument. Counting it reads millions of rows (about 10 s on production), so a page load gets the last
+    count at once and a stale one is recounted in the background. Not cached under tests."""
+    bind = db.get_bind()
+    hit = _MINUTE_STATS.get("value")
+    if hit is None or hit[2] != id(bind) or "pytest" in sys.modules:
+        value = _count_minute_bars(db)
+        _MINUTE_STATS["value"] = (time.monotonic(), value, id(bind))
+        return value
+    if time.monotonic() - hit[0] > MINUTE_STATS_SECONDS and not _MINUTE_STATS.get("refreshing"):
+        _MINUTE_STATS["refreshing"] = True
+
+        def refresh() -> None:
+            try:
+                with Session(bind) as own:
+                    _MINUTE_STATS["value"] = (time.monotonic(), _count_minute_bars(own), id(bind))
+            finally:
+                _MINUTE_STATS["refreshing"] = False
+        threading.Thread(target=refresh, daemon=True).start()
+    return hit[1]
+
+
+def warm_minute_stats(bind: Any) -> None:
+    with Session(bind) as db:
+        minute_stats(db)
+
+
 @router.get("/instruments")
 def instruments(market: str | None = Query(default=None, pattern="^equity_in$"), query: str = Query(default="", max_length=40),
                 _: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     """Instruments eligible for intraday signals, with how much stored 1-minute history each has."""
-    stats = {r[0]: r for r in db.execute(select(MarketBar.instrument_id, func.count(), func.min(MarketBar.timestamp), func.max(MarketBar.timestamp))
-                                         .where(MarketBar.interval == "1m", MarketBar.is_synthetic.is_(False)).group_by(MarketBar.instrument_id))}
+    stats = minute_stats(db)
     q = select(Instrument).where(Instrument.is_synthetic.is_(False))
     if query:
         q = q.where(Instrument.symbol.ilike(f"%{query}%") | Instrument.display_name.ilike(f"%{query}%"))
@@ -192,7 +231,7 @@ def instruments(market: str | None = Query(default=None, pattern="^equity_in$"),
         if s is None and not query and prof.key == "equity_in":
             continue  # keep the picker usable: Indian equities only listed when they have 1m data, unless searched for
         rows.append({"id": str(inst.id), "symbol": inst.symbol, "name": inst.display_name, "market": prof.key, "currency": inst.currency,
-                     "bars_1m": int(s[1]) if s else 0, "first_bar": s[2].isoformat() if s else None, "last_bar": s[3].isoformat() if s else None})
+                     "bars_1m": s[0] if s else 0, "first_bar": s[1].isoformat() if s else None, "last_bar": s[2].isoformat() if s else None})
     return rows[:300]
 
 
@@ -952,7 +991,7 @@ def put_scanner_schedule(strategy_id: UUID, body: ScheduleBody, active_session: 
 # ───────────────────────── built-in starter strategies ─────────────────────────
 def _readiness(db: Session) -> dict[str, Any]:
     stats: dict[str, int] = {"equity_in": 0}  # crypto is a separate system (/crypto-delta)
-    have = {r[0] for r in db.execute(select(MarketBar.instrument_id).where(MarketBar.interval == "1m", MarketBar.is_synthetic.is_(False)).distinct())}
+    have = set(minute_stats(db))
     for inst in db.scalars(select(Instrument).where(Instrument.id.in_(have))) if have else []:
         try:
             key = profile_for(inst).key

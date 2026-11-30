@@ -508,6 +508,10 @@ def _build_aggregate(
 
 
 def aggregate_market_sentiment(db: Session, *, period_days: int = 7, now: datetime | None = None) -> dict[str, Any]:
+    return _cached(("market", period_days), lambda: _aggregate_market_sentiment(db, period_days=period_days, now=now), now is not None, db)
+
+
+def _aggregate_market_sentiment(db: Session, *, period_days: int = 7, now: datetime | None = None) -> dict[str, Any]:
     now = _aware_utc(now or datetime.now(timezone.utc))
     cutoff = now - timedelta(days=period_days)
     rows = _load_analysis_rows(db, cutoff)
@@ -640,7 +644,8 @@ def stored_is_stale(db: Session, max_age_seconds: int = 300) -> bool:
 def precompute_aggregates(db: Session) -> dict[str, int]:
     """Called by the sentiment job after each batch: rebuilds the list payloads once so no page load has to."""
     out = {}
-    for name, key, fn in (("instruments", ("instruments", 7, 100), lambda: _list_instrument_sentiment(db, period_days=7, limit=100)),
+    for name, key, fn in (("market", ("market", 7), lambda: _aggregate_market_sentiment(db, period_days=7)),
+                          ("instruments", ("instruments", 7, 100), lambda: _list_instrument_sentiment(db, period_days=7, limit=100)),
                           ("sectors", ("sectors", 7), lambda: _list_sector_sentiment(db, period_days=7)),
                           ("history", ("history", 90, "None"), lambda: _sentiment_history(db, period_days=90, instrument_id=None))):
         out[name] = len(_cached(key, fn, False, db, force=True))

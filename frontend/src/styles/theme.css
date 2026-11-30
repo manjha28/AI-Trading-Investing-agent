@@ -452,3 +452,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .sidebar-foot { margin-top: auto; display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border-strong); }
 .sidebar-foot .sidebar-user, .sidebar-foot .signout-button { margin: 0; }
 .sidebar-collapsed .sidebar-foot .sidebar-user { display: none; }
+
+/* Money is never cut off: a long Overview figure shrinks and wraps instead of showing an ellipsis (seen on phones, 30 Nov). */
+.app-frame .overview-page .portfolio-metrics .metric strong { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .app-frame .overview-page .portfolio-metrics .metric strong { font-size: clamp(14px, 5vw, 20px); } }
+/* Contract subtitles ("BTC · up to 200x") are shown in full. */
+.watch-symbol small { max-width: none; overflow: visible; text-overflow: clip; }

@@ -70,9 +70,11 @@ export function SignalsWorkspace() {
     (async () => {
       try {
         // Starter strategies are no longer auto-installed on load; the library is exactly what the owner has created.
-        const [m, s, i] = await Promise.all([lab<Meta>('/meta'), lab<StrategyRow[]>('/strategies'), lab<InstrumentRow[]>('/instruments')]);
+        // The instrument list can be slow, so the page does not wait for it: it fills in the pickers when it arrives.
+        lab<InstrumentRow[]>('/instruments').then((i) => live && setInstruments(i)).catch((e) => live && setError(messageOf(e)));
+        const [m, s] = await Promise.all([lab<Meta>('/meta'), lab<StrategyRow[]>('/strategies')]);
         if (!live) return;
-        setMeta(m); setStrategies(s); setInstruments(i);
+        setMeta(m); setStrategies(s);
         lab<{ readiness: Readiness }>('/starters').then((r) => live && setReadiness(r.readiness)).catch(() => undefined);
         void reloadHealth();
       } catch (e) { if (live) setError(messageOf(e)); } finally { if (live) setLoading(false); }

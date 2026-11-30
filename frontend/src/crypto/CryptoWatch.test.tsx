@@ -96,7 +96,7 @@ describe('Crypto watch refresh', () => {
     });
     render(<CryptoWatch symbol="AAAUSD" />);
     await screen.findByText('BBBUSD');
-    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(3500);
     await waitFor(() => expect(screen.getByText('10.5')).toBeTruthy());
     expect(calls[0]).not.toContain('since=');
     expect(calls.some((c) => c.includes('since=2026-11-23T10%3A00%3A02%2B00%3A00'))).toBe(true);     // the newest quote_time among the full load

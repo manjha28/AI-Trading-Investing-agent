@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Log in to the deployed app and verify 2FA in one go. Run it yourself:   ! python scripts/nexus_login.py
 
-It asks for the email, password and the current 6-digit code (hidden input), logs in on the web host, verifies 2FA, and writes the session
+It asks for the email, password and the current 6-digit code (hidden input), logs in on the app host, verifies 2FA, and writes the session
 cookie and CSRF token to a temp file (mode 600). Nothing is printed or stored in the repo. Delete the file with:  python scripts/nexus_login.py --logout
 """
 import getpass
@@ -12,7 +12,7 @@ import stat
 import sys
 import urllib.request
 
-HOST = os.environ.get("NEXUS_HOST", "https://finbyte-nexus-web.fly.dev")
+HOST = os.environ.get("NEXUS_HOST", "https://finbyte-nexus.duckdns.org")
 JAR = os.environ.get("NEXUS_SESSION_FILE", "/tmp/nexus_session.json")
 
 

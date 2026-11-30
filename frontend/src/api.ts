@@ -26,6 +26,8 @@ const inFlightRequests = new Map<string, Promise<unknown>>();
 
 /** Requests that have taken longer than SLOW_AFTER_MS, so the app can say "backend is slow, still loading" instead of showing blank panels. */
 export const SLOW_AFTER_MS = 8000;
+/** A read that has not answered by now is abandoned with an error, so no page can spin for ever. Writes are never cut off. */
+export const READ_TIMEOUT_MS = 30_000;
 let slowCount = 0;
 let pendingCount = 0;
 const pendingListeners = new Set<(count: number) => void>();
@@ -78,13 +80,18 @@ async function performApiRequestInner<T>(path: string, options: RequestInit): Pr
   const requestUrl = `${apiBaseUrl}${path}`;
   let response: Response;
   try {
+    const timeout = !options.signal && method === 'GET' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(READ_TIMEOUT_MS) : undefined;
     response = await fetch(requestUrl, {
       ...options,
       method,
       headers,
       credentials: 'include',
+      ...(timeout ? { signal: timeout } : {}),
     });
   } catch (error) {
+    if (typeof error === 'object' && error !== null && 'name' in error && error.name === 'TimeoutError') {
+      throw new ApiRequestError(`The server did not answer within ${READ_TIMEOUT_MS / 1000} seconds. Try again.`, 0, 'timeout');
+    }
     console.error('[api] network request failed', { method, url: safeRequestUrlForLog(requestUrl), error });
     throw error;
   }

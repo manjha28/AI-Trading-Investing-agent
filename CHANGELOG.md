@@ -309,3 +309,5 @@
 - 30 Nov 2026: Delta live report: "Realised today" is now the Indian day (was UTC), and the whole-account total says which date Delta's records start from.
 - 30 Nov 2026: Delta order punching: price re-checked at the moment of sending; a filled position without stop and target is closed reduce-only; Live tests run by their own loop seconds after the candle close; report warns on any unprotected position and shows Delta's actual stop/target.
 - 30 Nov 2026: Delta Live test now keeps one stop-entry order (stop and target attached) waiting on Delta at the newest alert level, instead of sending after the breakout candle closes.
+- 30 Nov 2026: Page speed: Signals no longer waits on the 1-minute-bar count (cached, warmed at start); market sentiment is precomputed; reads give up after 30 s; crypto watch polls every 3 s; Overview money and crypto contract subtitles no longer cut off.
+- 30 Nov 2026: scripts/market_store.py keeps downloaded market data on the VM per coin/scrip.
