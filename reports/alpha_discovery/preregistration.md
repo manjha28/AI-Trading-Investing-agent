@@ -30,3 +30,8 @@ Research only. Rules and variants are in `strategy_catalog.md` and `backend/app/
 Return, annualised, drawdown, Sharpe, Sortino, Calmar, profit factor, win rate, average win and loss, expectancy in bps, trades, exposure, holding time, funding, fees and slippage, long vs short, per coin, per regime. Combinations are studied only among strategies that pass.
 
 A pass is labelled PAPER_CANDIDATE_UNPROVEN and needs prachi's approval before any scanner change.
+
+## Amendment 1 (30 Nov 2026, before any test): use the data already stored
+- Delta data already on the VM is used first (15m candles, and funding for the 10 coins that have it); only missing candles, funding and open interest are downloaded, and then stored on the VM.
+- **Supplementary replication on stored Binance data** (daily candles and funding, 920 symbols from 2022, some of which stopped trading), for the daily and weekly strategies only: AD-01, AD-02, AD-03, AD-04, AD-08, AD-10. Same rules, costs and liquidity floor; same three splits scaled to its span (60/20/20).
+- Binance results are labelled Binance, reported in separate tables and never presented as Delta performance. They cannot make a strategy pass: the pass rule is applied to Delta. A strategy that passes on Delta but loses on Binance is reported as not replicated. This partly addresses survivorship and the short Delta history; it does not remove either.

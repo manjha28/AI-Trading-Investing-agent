@@ -68,7 +68,11 @@ def _rsync(files: list[str], source: str, target: str, extra: tuple[str, ...] = 
 
 def push() -> int:
     """Upload everything saved locally. A file the VM already has is merged with it first, never overwritten blind."""
-    files = sorted(str(p.relative_to(LOCAL)) for p in LOCAL.rglob("*") if p.is_file() and p.suffix != ".part")
+    return push_files(sorted(str(p.relative_to(LOCAL)) for p in LOCAL.rglob("*") if p.is_file() and p.suffix != ".part"))
+
+
+def push_files(files: list[str]) -> int:
+    """The same for a chosen list of paths relative to the local store."""
     if not files:
         return 0
     subprocess.run([*shlex.split(SSH), VM, f"mkdir -p {REMOTE}"], check=True)
