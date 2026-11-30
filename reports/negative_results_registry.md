@@ -97,7 +97,7 @@ What has been tried and did not work, so it is not tried again by accident. All 
 
 ### N18. Spot-driven features for index options (27 Nov)
 - **Variants:** 25,743 rule cells and 72 model settings. **Failure:** nothing beats costs out of sample; deflated Sharpe 0.0.
-- **Do not conclude:** results on today's index weights are survivorship-free. **Report:** `2026-11-27-spot-driven-option-strategy.md` (not in the repository).
+- **Do not conclude:** results on today's index weights are survivorship-free. **Report:** `2026-11-27-spot-driven-option-strategy.md`.
 
 ### N19. Intraday short straddle, NIFTY/SENSEX (29 Nov) — partial
 - **Data:** Dhan, 2021-2026, strikes within ±4 only. **Variants:** 300 staged. **Costs:** charges + 0.5% of premium a side.
