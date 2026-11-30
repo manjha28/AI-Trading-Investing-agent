@@ -4,7 +4,7 @@ Delta candle volume is in **contracts**. Two of my research runs treated it as c
 
 ## Multi-day pump short (PR #6): two faults
 1. **Slippage:** order size was compared with `volume x price` instead of `volume x contract value x price`. 107 of 138 events are on coins with contracts of 10 or more (cost overstated), 23 have contracts of 1 (right), 8 have 0.1 (understated).
-2. **Found while reviewing, a look-ahead in confirmation C4:** it read the funding value of the hour *after* the signal bar (the series is keyed by hour start). It affects the 18 versions that use C4, including four of the top six by training result. EPES keys funding correctly; this fault is not in it.
+2. **Found while reviewing, a look-ahead in confirmation C4:** it read the funding value of the hour *after* the signal bar (the series is keyed by hour start). It affects the 18 versions that use C4, including 3 of the top 6 and 5 of the top 10 by training result. EPES keys funding correctly; this fault is not in it.
 
 ### Rerun plan (not started; needs approval)
 - Keep the published report and JSON, renamed `*_superseded`, marked as faulty.
