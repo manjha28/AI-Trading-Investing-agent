@@ -24,6 +24,7 @@ HTF = {"4h": "1D", "1d": "7D"}                       # the baseline loader's tre
 NEW_FILTERS = ("C10", "C11", "C12", "C13", "C14", "C15", "C16", "C17", "C18", "A", "B", "C", "D", "E")
 FILTERS = cl.FILTERS + NEW_FILTERS
 NEW_EXITS = ("E7", "E8", "E9")
+START = pd.Timestamp("2024-12-01", tz="UTC")
 EXITS = cl.EXITS + NEW_EXITS
 
 
@@ -45,6 +46,9 @@ def prepare_data(store: Path, work: Path) -> dict:
         d = pd.read_csv(f)
         d["t"] = pd.to_datetime(d["t"], utc=True, format="ISO8601")
         d = d.drop_duplicates("t").set_index("t").sort_index()[["o", "h", "l", "c", "v"]].astype(float)
+        d = d[d.index >= START]                      # the design's train period starts here; older, patchier history is not part of it
+        if d.empty:
+            continue
         step = pd.Timedelta("15min")
         span = d.index[-1] - d.index[0]
         if span < pd.Timedelta("365D"):

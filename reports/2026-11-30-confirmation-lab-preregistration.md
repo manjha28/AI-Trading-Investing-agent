@@ -45,3 +45,6 @@ Costs are the baseline's for every exit.
 The baseline rule, unchanged, for every version. Then, for a version to be proposed (paper only): deflated Sharpe > 0.95 computed over every version tried, random-filter p < 0.05 (a version with no filter has no such p and cannot qualify on it), positive after removing its 3 best trades, and no single coin providing more than 25% of total net profit.
 Reported: number of versions tried and survivors at each stage; medians by timeframe, setup, side, regime, filter, exit and coin liquidity group (majors BTC/ETH/SOL/XRP/BNB, then terciles of median daily dollar volume).
 One run. No thresholds, filters or combinations are added or changed after seeing results.
+
+## Amendment before any result existed
+The first run stopped before producing any event: Bitcoin was dropped for gaps that lie only in Dec 2023 to Mar 2024. Only data from 2024-12-01 (the baseline's train start) is used, for coverage checks and for events.
