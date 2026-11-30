@@ -107,9 +107,15 @@ import logging as _logging
 _logging.getLogger("yfinance").setLevel(_logging.CRITICAL)   # Yahoo's own 401 spam; the shared circuit breaker (app/yahoo_guard.py) reports the pause once
 
 
+def background_loops_enabled() -> bool:
+    """False under tests, and when SCHEDULER_DISABLED is set: then no periodic loop, job worker, recorder or paper test starts."""
+    return "pytest" not in sys.modules and not settings.scheduler_disabled
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await dhan_live_feed_hub.start()
+    run_background = background_loops_enabled()
     scheduler_task = None
     snapshot_task = None
     alert_task = None
@@ -129,46 +135,46 @@ async def lifespan(_app: FastAPI):
     derivatives_tasks: list = []
     jobs_task = None
     watchdog_task = None
-    if "pytest" not in sys.modules:
+    if run_background:
         from app.loop_watchdog import watch_event_loop
         watchdog_task = asyncio.create_task(watch_event_loop())       # logs what blocked the event loop (a blocked loop drops the broker feeds)
-    if settings.job_worker_enabled and "pytest" not in sys.modules:
+    if settings.job_worker_enabled and run_background:
         from app.jobs_worker import job_worker_loop
         jobs_task = asyncio.create_task(job_worker_loop())
-    if "pytest" not in sys.modules:
+    if run_background:
         snapshot_task = _leader(portfolio_snapshot_loop, 'portfolio_snapshot')
         dhan_capture_task = _leader(dhan_backend_capture_loop, 'dhan_capture')
         alert_task = _leader(alert_evaluation_loop, 'alert_evaluation')
         sentiment_task = _leader(news_sentiment_processing_loop, 'news_sentiment')
-    if settings.market_data_scheduler_enabled and "pytest" not in sys.modules:
+    if settings.market_data_scheduler_enabled and run_background:
         scheduler_task = _leader(market_data_refresh_loop, 'market_data_refresh')
-    if settings.corporate_action_sync_enabled and "pytest" not in sys.modules:
+    if settings.corporate_action_sync_enabled and run_background:
         corporate_task = _leader(corporate_action_sync_loop, 'corporate_actions')
-    if settings.news_ingest_enabled and "pytest" not in sys.modules:
+    if settings.news_ingest_enabled and run_background:
         from app.news_ingestion import news_ingest_loop
         news_ingest_task = _leader(news_ingest_loop, 'news_ingest')
-    if "pytest" not in sys.modules:
+    if run_background:
         from app.dhan_token_keepalive import dhan_token_keepalive_loop
         keepalive_task = _leader(dhan_token_keepalive_loop, 'dhan_token_keepalive')
-    if settings.valuation_refresh_enabled and "pytest" not in sys.modules:
+    if settings.valuation_refresh_enabled and run_background:
         from app.valuation_refresh import valuation_refresh_loop
         valuation_task = _leader(valuation_refresh_loop, 'valuation_refresh')
-    if settings.research_daily_enabled and "pytest" not in sys.modules:
+    if settings.research_daily_enabled and run_background:
         from app.research_daily import research_daily_loop
         research_daily_task = _leader(research_daily_loop, 'research_daily')
-    if settings.universe_close_refresh_enabled and "pytest" not in sys.modules:
+    if settings.universe_close_refresh_enabled and run_background:
         universe_task = _leader(universe_close_refresh_loop, 'universe_closes')
-    if "pytest" not in sys.modules:
+    if run_background:
         master_warm_task = asyncio.create_task(dhan_master_warm_loop())      # every process warms its own in-memory copy
-    if settings.master_bar_refresh_enabled and "pytest" not in sys.modules:
+    if settings.master_bar_refresh_enabled and run_background:
         master_bars_task = _leader(master_bar_refresh_loop, 'master_bars')
-    if settings.dhan_snapshot_refresh_enabled and "pytest" not in sys.modules:
+    if settings.dhan_snapshot_refresh_enabled and run_background:
         from app.dhan_snapshot_refresh import dhan_snapshot_refresh_loop
         _leader(dhan_snapshot_refresh_loop, 'dhan_snapshot')
-    if settings.daily_close_refresh_enabled and "pytest" not in sys.modules:
+    if settings.daily_close_refresh_enabled and run_background:
         from app.daily_close_refresh import daily_close_refresh_loop
         _leader(daily_close_refresh_loop, 'daily_closes')
-    if settings.delta_book_recorder_enabled and "pytest" not in sys.modules:
+    if settings.delta_book_recorder_enabled and run_background:
         from pathlib import Path as _P
 
         from app.delta_lab.recorder import Recorder
@@ -176,7 +182,7 @@ async def lifespan(_app: FastAPI):
         async def delta_book_recorder_loop() -> None:
             await Recorder(["BTCUSD", "ETHUSD"], _P(settings.delta_book_dir)).run()
         _leader(delta_book_recorder_loop, 'delta_book')
-    if settings.delta_paper_enabled and "pytest" not in sys.modules:
+    if settings.delta_paper_enabled and run_background:
         async def delta_paper_loop() -> None:
             import time as _time
 
@@ -192,28 +198,30 @@ async def lifespan(_app: FastAPI):
                     logging.getLogger(__name__).warning("delta paper cycle failed error_class=%s", type(error).__name__)
                 await asyncio.sleep(60)
         _leader(delta_paper_loop, 'delta_paper')
-    if "pytest" not in sys.modules:
+    if run_background:
         from app.universe_quote_refresh import universe_quote_refresh_loop
         _leader(universe_quote_refresh_loop, 'universe_quotes')       # today's price for every Market watch stock, one bulk request a minute in market hours
-    if settings.master_bar_refresh_enabled and "pytest" not in sys.modules:
+    if settings.master_bar_refresh_enabled and run_background:
         from app.minute_bar_completion import minute_bar_completion_loop
         _leader(minute_bar_completion_loop, 'minute_completion')      # after the close: every stock's full 1-minute candles for the last few days
         from app.history_tier_backfill import history_tier_backfill_loop
         _leader(history_tier_backfill_loop, 'history_tiers')          # market closed only: 2 years for Nifty 50 and holdings, 6 months for the rest
-    if "pytest" not in sys.modules:
+    if run_background:
         from app.mcx_open_check import mcx_open_check_loop
         _leader(mcx_open_check_loop, 'mcx_open_check')
-    if settings.forward_test_enabled and "pytest" not in sys.modules:
+    if settings.forward_test_enabled and run_background:
         forward_task = _leader(forward_test_loop, 'forward_tests')
-    if fundamentals_feed.feed_configured() and "pytest" not in sys.modules:
+        from app.delta_execution.live_loop import delta_live_loop
+        _leader(delta_live_loop, 'delta_live')                        # Live crypto tests and scanners act seconds after the candle close
+    if fundamentals_feed.feed_configured() and run_background:
         fundamentals_task = _leader(fundamentals_feed.fundamentals_collection_loop, 'fundamentals')
-    if "pytest" not in sys.modules:
+    if run_background:
         from app import derivatives_scheduler
         if settings.derivatives_scheduler_enabled:
             derivatives_tasks.append(_leader(derivatives_scheduler.master_refresh_loop, 'derivatives_master'))
         if settings.derivatives_chain_poll_enabled:
             derivatives_tasks.append(_leader(derivatives_scheduler.chain_polling_loop, 'derivatives_chain'))
-    if settings.delta_research_enabled and "pytest" not in sys.modules:
+    if settings.delta_research_enabled and run_background:
         delta_task = _leader(delta_research_manager.start, 'delta_research')
     try:
         yield

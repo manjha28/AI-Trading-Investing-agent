@@ -1,0 +1,16 @@
+# SITE_ADDRESS is the DuckDNS host name (Caddy then gets a certificate over HTTP-01 / TLS-ALPN), or ":80" before the name exists.
+{$SITE_ADDRESS} {
+	encode gzip
+	handle /api/* {
+		reverse_proxy api:8080 {
+			transport http {
+				read_timeout 3600s
+			}
+		}
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

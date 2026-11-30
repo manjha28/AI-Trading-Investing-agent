@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -13,11 +13,14 @@ from sqlalchemy.orm import Session
 
 from app.delta_execution import lifecycle
 from app.delta_execution.client import DeltaOrderClient, ExecutionBlocked
-from app.delta_execution.service import REALIZED_TYPES, day_start_utc
+from app.delta_execution.service import REALIZED_TYPES
 from app.models.crypto_delta import DeltaLiveOrder, DeltaLiveOutcome
 
-CACHE_SECONDS = 10.0
+IST = timezone(timedelta(hours=5, minutes=30))
+CACHE_SECONDS = 1.5                  # wallet, positions and open orders: fresh on every 2-second page refresh, shared between open tabs
+HISTORY_SECONDS = 60.0              # the wallet history and order outcomes are many pages: re-read once a minute, or at once when a position or order changes
 _cache: dict[str, Any] = {"at": 0.0, "data": None}
+_history: dict[str, Any] = {"at": 0.0, "key": None, "txns": None}
 
 
 def _get(client: DeltaOrderClient, path: str, query: str = "") -> list[dict[str, Any]] | None:
@@ -46,6 +49,11 @@ def _parallel(**calls):
     with ThreadPoolExecutor(max_workers=len(calls)) as pool:
         futures = {k: pool.submit(fn) for k, fn in calls.items()}
         return {k: f.result() for k, f in futures.items()}
+
+
+def ist_day_start(now: datetime) -> datetime:
+    """The report's "today" is the Indian calendar day the owner reads on screen. The daily loss cap keeps its own UTC day (service.day_start_utc)."""
+    return now.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _money(value: Decimal | None) -> str | None:
@@ -95,10 +103,10 @@ def sync_outcomes(db: Session, user_id: UUID, client: DeltaOrderClient, *, now: 
     return counts
 
 
-def wallet_snapshot(client: DeltaOrderClient, now: datetime) -> dict[str, Any]:
+def wallet_snapshot(client: DeltaOrderClient, now: datetime, history: dict[str, Any] | None = None) -> dict[str, Any]:
     """Wallet, open positions, open orders, today's and all-time realised P&L straight from Delta. Raises on any unreadable core piece so the caller can mark it stale."""
     got = _parallel(balances=lambda: _get(client, "/v2/wallet/balances"), positions=lambda: _get(client, "/v2/positions/margined"),
-                    open_orders=lambda: _get(client, "/v2/orders", "?state=open&page_size=50"), txns=lambda: _pages(client, "/v2/wallet/transactions", "?page_size=100", pages=20))
+                    open_orders=lambda: _get(client, "/v2/orders", "?state=open&page_size=50"))
     balances = got["balances"]
     if balances is None:
         reply = client._request("GET", "/v2/wallet/balances")   # ask once more to say WHY: Delta's own error code, never the key or signature
@@ -108,8 +116,19 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime) -> dict[str, Any]:
     usd = next((b for b in balances if str(b.get("asset_symbol")).upper() == "USD"), None)
     if usd is None:
         raise RuntimeError("no USD wallet")
-    positions, open_orders, txns = got["positions"] or [], got["open_orders"] or [], got["txns"] or []
-    start = day_start_utc(now)
+    positions, open_orders = got["positions"] or [], got["open_orders"] or []
+    # what makes the history out of date: a position opened, closed or resized, an order appeared or went, or a new day
+    key = (ist_day_start(now), tuple(sorted((str(p.get("product_id")), str(p.get("size"))) for p in positions)), tuple(sorted(str(o.get("id")) for o in open_orders)))
+    reuse = history is not None and history.get("txns") is not None and history.get("key") == key and time.monotonic() - history.get("at", 0.0) < HISTORY_SECONDS
+    if reuse:
+        txns, refreshed = history["txns"], False
+    else:
+        read = _pages(client, "/v2/wallet/transactions", "?page_size=100", pages=20)
+        if read is not None and history is not None:
+            history.update(at=time.monotonic(), key=key, txns=read)
+        txns, refreshed = read if read is not None else (history or {}).get("txns") or [], True
+    start = ist_day_start(now)
+    oldest: datetime | None = None
     today = all_time = Decimal(0)
     for t in txns:
         if t.get("transaction_type") in REALIZED_TYPES and str(t.get("asset_symbol", "USD")).upper() == "USD":
@@ -118,15 +137,27 @@ def wallet_snapshot(client: DeltaOrderClient, now: datetime) -> dict[str, Any]:
             when = lifecycle._ts(t.get("created_at"))
             if when and when >= start:
                 today += amount
+            if when and (oldest is None or when < oldest):
+                oldest = when
     unrealised = sum((Decimal(str(p.get("unrealized_pnl") or 0)) for p in positions), Decimal(0))
+    legs: dict[str, set] = {}
+    for o in open_orders:
+        if o.get("reduce_only"):
+            legs.setdefault(str(o.get("product_id")), set()).add(o.get("stop_order_type"))
+    unprotected = [{"symbol": p.get("product_symbol"), "missing": [name for kind, name in (("stop_loss_order", "stop"), ("take_profit_order", "target")) if kind not in legs.get(str(p.get("product_id")), set())]}
+                   for p in positions if Decimal(str(p.get("size") or 0)) != 0]
     return {
+        "unprotected": [u for u in unprotected if u["missing"]] if got["open_orders"] is not None else [],
+        "history_refreshed": refreshed,
         "wallet": {"total": usd.get("balance"), "available": usd.get("available_balance"), "margin_in_use": str(Decimal(str(usd.get("position_margin") or 0)) + Decimal(str(usd.get("order_margin") or 0))),
                    "unrealised_pnl": _money(unrealised), "net_equity": None},
         "positions": [{"symbol": p.get("product_symbol"), "size": p.get("size"), "entry_price": p.get("entry_price"), "mark_price": p.get("mark_price"),
                        "liquidation_price": p.get("liquidation_price"), "unrealised_pnl": p.get("unrealized_pnl"), "margin": p.get("margin")} for p in positions if Decimal(str(p.get("size") or 0)) != 0],
         "open_orders": [{"id": o.get("id"), "symbol": o.get("product_symbol"), "side": o.get("side"), "size": o.get("size"), "type": o.get("order_type"), "limit_price": o.get("limit_price"),
                          "stop_price": o.get("stop_price"), "stop_type": o.get("stop_order_type")} for o in open_orders],
-        "realized_pnl": {"today": _money(today), "all_time": _money(all_time), "all_time_note": f"sum of the last {len(txns)} wallet records Delta returned (closed-trade cashflow, commission incl. GST, funding)"},
+        "realized_pnl": {"today": _money(today), "all_time": _money(all_time),
+                         "since": oldest.astimezone(IST).date().isoformat() if oldest else None,
+                         "all_time_note": f"Today is the Indian calendar day. Both totals cover the whole account (every trade, not only this app's): closed-trade cashflow, commission incl. GST and funding, from {len(txns)} wallet records Delta returned."},
     }
 
 
@@ -137,11 +168,14 @@ def report(db: Session, user_id: UUID, client_factory=DeltaOrderClient, *, now: 
         return _cache["data"]
     try:
         client = client_factory()
-        snap = wallet_snapshot(client, now)
-        try:
-            sync_outcomes(db, user_id, client, now=now)
-        except Exception:  # noqa: BLE001 - outcome sync problems must not hide the wallet
-            db.rollback()
+        if force or _history.get("user_id") != str(user_id):
+            _history.update(at=0.0, key=None, txns=None, user_id=str(user_id))
+        snap = wallet_snapshot(client, now, _history)
+        if snap.pop("history_refreshed"):
+            try:
+                sync_outcomes(db, user_id, client, now=now)
+            except Exception:  # noqa: BLE001 - outcome sync problems must not hide the wallet
+                db.rollback()
         data = {**snap, "user_id": str(user_id), "synced_at": now.isoformat(), "stale": False, "error": None}
     except (ExecutionBlocked, RuntimeError, ValueError) as error:
         last = dict(_cache["data"] or {})

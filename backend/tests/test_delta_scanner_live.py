@@ -24,12 +24,14 @@ OTHER = Spec("ETHUSD", D("0.01"), D("0.0005"), D("0.05"), 28, D("0.4"), D("0.2")
 class Broker:
     """Mocked Delta: answers the gate's signed reads, records every write (method, path, body)."""
     def __init__(self, positions=None):
-        self.writes, self.positions = [], positions or []
+        self.writes, self.positions, self.last = [], positions or [], "99800"
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.startswith("/v2/orders/"):
+            return httpx.Response(200, json={"success": True, "result": {"id": 777, "size": 1, "unfilled_size": 1, "state": "open"}})
         if request.method == "GET":
             reads = {"/v2/wallet/balances": [{"asset_symbol": "USD", "available_balance": "100", "balance": "100"}], "/v2/positions/margined": self.positions,
-                     "/v2/orders": [], "/v2/wallet/transactions": []}
+                     "/v2/orders": [], "/v2/wallet/transactions": [], "/v2/tickers/BTCUSD": {"close": self.last}}
             return httpx.Response(200, json={"success": True, "result": reads[request.url.path]})
         self.writes.append((request.method, request.url.path, request.content.decode() or None))
         return httpx.Response(200, json={"success": True, "result": {"id": 777}})

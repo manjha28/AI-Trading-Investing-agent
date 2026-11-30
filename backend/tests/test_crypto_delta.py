@@ -610,7 +610,7 @@ def test_live_order_is_placed_only_when_every_layer_allows_and_is_idempotent(cli
     login(client, engine, "live@example.com")
     calls = []
 
-    reads = {"/v2/wallet/balances": [{"asset_symbol": "USD", "available_balance": "100", "balance": "100"}], "/v2/positions/margined": [], "/v2/orders": [], "/v2/wallet/transactions": []}
+    reads = {"/v2/wallet/balances": [{"asset_symbol": "USD", "available_balance": "100", "balance": "100"}], "/v2/positions/margined": [], "/v2/orders": [], "/v2/wallet/transactions": [], "/v2/tickers/BTCUSD": {"close": "100000"}}
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":                                  # the gate's signed reads of Delta's own state (wallet, positions, open orders, today's P&L)

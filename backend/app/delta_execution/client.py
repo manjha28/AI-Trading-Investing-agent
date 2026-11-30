@@ -116,6 +116,10 @@ class DeltaOrderClient:
             raise ExecutionBlocked(f"refusing to close {size} contracts: the app only ever opens {policy.MAX_CONTRACTS}")
         return self._request("POST", "/v2/orders", {"product_id": product_id, "size": abs(size), "side": "sell" if size > 0 else "buy", "order_type": "market_order", "reduce_only": True})
 
+    def ticker(self, symbol: str) -> BrokerReply:
+        """READ of the contract's ticker (`close` = last traded price), used right before an order is sent."""
+        return self._request("GET", f"/v2/tickers/{symbol}")
+
     def get_order(self, order_id: str) -> BrokerReply:
         return self._request("GET", f"/v2/orders/{order_id}")
 

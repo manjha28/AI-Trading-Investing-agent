@@ -827,6 +827,7 @@ class DhanAdapter(BrokerAdapter):
             "POST",
             f"{self.auth_root}/app/generate-consent?{urlencode({'client_id': client_id})}",
             headers={"app_id": self.api_key or "", "app_secret": self.api_secret or ""},
+            diagnostic_stage="dhan_generate_consent",
         )
         data = _unwrap(payload)
         consent_id = data.get("consentAppId") if isinstance(data, dict) else None
@@ -845,6 +846,7 @@ class DhanAdapter(BrokerAdapter):
             "POST",
             f"{self.auth_root}/app/consumeApp-consent?{urlencode({'tokenId': token_id})}",
             headers={"app_id": self.api_key or "", "app_secret": self.api_secret or ""},
+            diagnostic_stage="dhan_consume_consent",
         )
         data = _unwrap(payload)
         access_token = data.get("accessToken") if isinstance(data, dict) else None

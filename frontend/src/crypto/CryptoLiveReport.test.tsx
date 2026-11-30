@@ -36,7 +36,7 @@ describe('CryptoLiveReport', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     render(<CryptoLiveReport />);
     await screen.findByText('Target hit');
-    await vi.advanceTimersByTimeAsync(15_100);                     // refresh every 15 s, never overlapping
+    await vi.advanceTimersByTimeAsync(2_100);                      // refresh every 2 s, never overlapping
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Stale'));
     expect(screen.getByText('Target hit')).toBeTruthy();
     vi.useRealTimers();

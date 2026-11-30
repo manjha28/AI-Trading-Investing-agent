@@ -91,3 +91,60 @@ def test_a_rejected_order_reads_rejected_not_unknown_and_open_legs_are_found():
             _order(1713524212, "2026-11-25T05:20:52.713Z", "buy", "market_order", "open", None, stop_type="take_profit_order", stop="58715.5", bracket=True, reduce=True)]
     got = lifecycle.classify("CID3", [entry, *legs], [_fill(1713524209, "2026-11-25T05:20:52Z", "sell", "1", "59211.5", "0.035")], [], True)
     assert got["outcome"] == "still_open" and sorted(got["bracket_leg_ids"]) == [1713524211, 1713524212]
+
+
+def test_report_history_is_reused_until_a_position_or_order_changes():
+    """Test data: positions and balances are read on every call; the many-page wallet history only when something changed."""
+    from datetime import datetime, timezone
+
+    from app.delta_execution import report
+
+    calls: list[str] = []
+    state = {"positions": [{"product_id": 27, "product_symbol": "BTCUSD", "size": 1, "unrealized_pnl": "0.01"}]}
+
+    class Reply:
+        def __init__(self, rows):
+            self.ok, self.body, self.status_code, self.error = True, {"result": rows, "meta": {}}, 200, None
+
+    class Fake:
+        def _request(self, method, path, query=""):
+            calls.append(path)
+            if path == "/v2/wallet/balances":
+                return Reply([{"asset_symbol": "USD", "balance": "3.6", "available_balance": "1.2"}])
+            if path == "/v2/positions/margined":
+                return Reply(state["positions"])
+            return Reply([])
+
+    history: dict = {"at": 0.0, "key": None, "txns": None}
+    now = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+    assert report.wallet_snapshot(Fake(), now, history)["history_refreshed"] is True
+    assert report.wallet_snapshot(Fake(), now, history)["history_refreshed"] is False
+    state["positions"] = []                                          # the position closed: realised P&L must update at once
+    assert report.wallet_snapshot(Fake(), now, history)["history_refreshed"] is True
+    assert calls.count("/v2/wallet/transactions") == 2 and calls.count("/v2/positions/margined") == 3
+
+
+def test_report_today_is_the_indian_day() -> None:
+    from datetime import datetime, timezone
+
+    from app.delta_execution import report
+
+    class Reply:
+        ok, status_code, error = True, 200, None
+
+        def __init__(self, rows):
+            self.body = {"result": rows, "meta": {}}
+
+    def txn(when, amount):   # test data
+        return {"transaction_type": "cashflow", "asset_symbol": "USD", "amount": amount, "created_at": when}
+
+    class Fake:
+        def _request(self, method, path, query=""):
+            if path == "/v2/wallet/balances":
+                return Reply([{"asset_symbol": "USD", "balance": "1"}])
+            if path == "/v2/wallet/transactions":
+                return Reply([txn("2026-11-29T21:00:00Z", "-0.20"), txn("2026-11-29T18:00:00Z", "5"), txn("2026-09-01T02:00:00Z", "1")])
+            return Reply([])
+
+    pnl = report.wallet_snapshot(Fake(), datetime(2026, 11, 30, 3, 0, tzinfo=timezone.utc))["realized_pnl"]
+    assert (pnl["today"], pnl["all_time"], pnl["since"]) == ("-0.20", "5.80", "2026-09-01")

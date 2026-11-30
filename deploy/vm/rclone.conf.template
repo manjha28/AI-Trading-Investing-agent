@@ -1,0 +1,9 @@
+# Copy to ~/.config/rclone/rclone.conf (mode 600) for the user that runs backup.sh, after creating an R2 API token limited to nexus-backups.
+[r2]
+type = s3
+provider = Cloudflare
+access_key_id =
+secret_access_key =
+endpoint = https://<account-id>.r2.cloudflarestorage.com
+acl = private
+no_check_bucket = true
