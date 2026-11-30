@@ -18,7 +18,7 @@ from app.api.execution import router as execution_router
 from app.api.forward_tests import live_router as dhan_live_router, router as forward_tests_router
 from app.dhan_master_warm import dhan_master_warm_loop
 from app.master_bar_refresh import master_bar_refresh_loop
-from app.forward_test_scheduler import crypto_paper_loop, forward_test_loop
+from app.forward_test_scheduler import breakout_paper_loop, crypto_paper_loop, forward_test_loop
 from app.api.crypto_delta import router as crypto_delta_router
 from app.api.crypto_delta_live import router as crypto_delta_live_router
 from app.api.dhan_reconciliation import router as dhan_reconciliation_router
@@ -226,6 +226,7 @@ async def lifespan(_app: FastAPI):
     if settings.forward_test_enabled and run_background:
         forward_task = _leader(forward_test_loop, 'forward_tests')
         _leader(crypto_paper_loop, 'crypto_paper')                    # Delta paper tests and scanner, never behind the Dhan pass
+        _leader(breakout_paper_loop, 'breakout_paper')                # frozen failed-breakout short, paper only
         from app.delta_execution.live_loop import delta_live_loop
         _leader(delta_live_loop, 'delta_live')                        # Live crypto tests and scanners act seconds after the candle close
     if fundamentals_feed.feed_configured() and run_background:

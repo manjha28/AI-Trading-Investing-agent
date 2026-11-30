@@ -3,6 +3,7 @@ import { apiRequest } from '../api';
 import { messageOf } from './cryptoApi';
 import { ExecutionStateChip } from '../components/ExecutionStateChip';
 import { refreshExecutionState } from '../hooks/useExecutionState';
+import { FailedBreakoutPaper } from './FailedBreakoutPaper';
 import { FiveEmaFrozen } from './FiveEmaFrozen';
 import { R3PaperCard } from './R3PaperCard';
 import { CryptoScanner } from './CryptoScanner';
@@ -149,6 +150,7 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
         </div>
       )}
       <FiveEmaFrozen />
+      <FailedBreakoutPaper />
       <R3PaperCard />
       <CryptoScanner />
     </section>

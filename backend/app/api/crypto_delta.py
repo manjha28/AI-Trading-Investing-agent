@@ -565,3 +565,19 @@ def five_ema_frozen_view(active_session: UserSession = Depends(require_verified_
             "min_trades": frozen.MIN_TRADES, "review_at": frozen.REVIEW_AT, "rule": frozen.RULE,
             "variants": [{"variant": f"{rr}R"} | frozen.summarise([r for r in rows if r.variant == f"{rr}R"]) for rr in frozen.TARGETS], "latest": latest,
             "disclaimer": "Hypothetical paper results. Decision support, not investment advice. This test cannot send an order."}
+
+
+@router.get("/failed-breakout-paper")
+def failed_breakout_view(active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """The frozen failed-breakout short paper test. Read only; hypothetical."""
+    from app.crypto_delta import failed_breakout_paper as paper
+    from app.models.crypto_paper import CryptoPaperSignal
+
+    mine = select(CryptoPaperSignal).where(CryptoPaperSignal.user_id == active_session.user_id, CryptoPaperSignal.strategy == paper.STRATEGY)
+    rows = list(db.scalars(mine.order_by(CryptoPaperSignal.signal_time.desc())))
+    text = lambda v: None if v is None else format(v.normalize(), "f")
+    latest = [{"symbol": r.symbol, "signal_time": r.signal_time.isoformat(), "status": r.status, "fill": text(r.fill_price), "stop": text(r.stop_price), "target": text(r.target_price),
+               "exit_reason": r.exit_reason, "gross_bps": text(r.gross_bps), "net_bps": text(r.net_bps)} for r in [x for x in rows if x.status in ("open", "closed")][:20]]
+    return {"label": paper.LABEL, "code_hash": paper.code_hash(), "frozen_on": paper.FROZEN_ON, "starts": paper.START.isoformat(), "paper_only": True, "min_trades": paper.MIN_TRADES,
+            "review_at": paper.REVIEW_AT, "rule": paper.RULE, "summary": paper.summarise(rows), "latest": latest,
+            "disclaimer": "Hypothetical paper results. Decision support, not investment advice. This test cannot send an order."}

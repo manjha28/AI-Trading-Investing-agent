@@ -116,3 +116,22 @@ async def crypto_paper_loop() -> None:
         except Exception:  # noqa: BLE001
             logger.exception("crypto_paper_loop_failed")
         await asyncio.sleep(PAPER_CHECK_SECONDS)
+
+
+def run_breakout_paper() -> None:
+    from app.crypto_delta import failed_breakout_paper
+    with Session(engine) as db:
+        failed_breakout_paper.run_pass(db)
+
+
+async def breakout_paper_loop() -> None:
+    """Its own loop: it reads a few hundred coins and must not delay the 5-minute paper tests."""
+    while True:
+        try:
+            if settings.forward_test_enabled:
+                await asyncio.to_thread(run_breakout_paper)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("breakout_paper_loop_failed")
+        await asyncio.sleep(30)
