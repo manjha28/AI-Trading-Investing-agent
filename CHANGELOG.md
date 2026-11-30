@@ -320,3 +320,4 @@
 - 2026-11-30: Delta live back to entry at candle close with stop and target attached (waiting stop entry withdrawn); Telegram alert if they are missing; one-click Live orders toggle, off after every start; Delta paper tests run in their own loop; simulated order steps on paper trades.
 - 2026-11-30: 5 EMA short study (verdict B, inconclusive) and its frozen PAPER-ONLY forward test (5R, 6R) on the Crypto Delta Forward test tab; migration 0083; cannot send orders.
 - 2026-11-30: Failed-breakout study and its frozen PAPER-ONLY short test (3R, all eligible Delta perpetuals) on the Forward test tab; migration 0084; cannot send orders.
+- 2026-11-30: EPES version A paper-only test (all definitions, timeframes, exits) started on the owner's instruction before any research verdict; cannot send orders.

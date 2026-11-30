@@ -119,9 +119,18 @@ async def crypto_paper_loop() -> None:
 
 
 def run_breakout_paper() -> None:
-    from app.crypto_delta import failed_breakout_paper
+    from app.crypto_delta import epes_paper, failed_breakout_paper
     with Session(engine) as db:
-        failed_breakout_paper.run_pass(db)
+        try:
+            failed_breakout_paper.run_pass(db)
+        except Exception:  # noqa: BLE001 - one paper test failing must not stop the other
+            db.rollback()
+            logger.exception("failed_breakout_paper_failed")
+        try:
+            epes_paper.run_pass(db)                           # hourly
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("epes_paper_failed")
 
 
 async def breakout_paper_loop() -> None:

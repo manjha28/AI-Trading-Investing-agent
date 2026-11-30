@@ -581,3 +581,14 @@ def failed_breakout_view(active_session: UserSession = Depends(require_verified_
     return {"label": paper.LABEL, "code_hash": paper.code_hash(), "frozen_on": paper.FROZEN_ON, "starts": paper.START.isoformat(), "paper_only": True, "min_trades": paper.MIN_TRADES,
             "review_at": paper.REVIEW_AT, "rule": paper.RULE, "summary": paper.summarise(rows), "latest": latest,
             "disclaimer": "Hypothetical paper results. Decision support, not investment advice. This test cannot send an order."}
+
+
+@router.get("/epes-paper")
+def epes_view(active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """EPES version A on paper. Read only; hypothetical; no research verdict yet."""
+    from app.crypto_delta import epes_paper as paper
+    from app.models.crypto_paper import CryptoPaperSignal
+
+    rows = list(db.scalars(select(CryptoPaperSignal).where(CryptoPaperSignal.user_id == active_session.user_id, CryptoPaperSignal.strategy.startswith(paper.PREFIX))))
+    return {"label": paper.LABEL, "code_hash": paper.code_hash(), "frozen_on": paper.FROZEN_ON, "starts": paper.START.isoformat(), "paper_only": True, "rule": paper.RULE,
+            "summary": paper.summarise(rows), "disclaimer": "Hypothetical paper results. Decision support, not investment advice. This test cannot send an order."}
