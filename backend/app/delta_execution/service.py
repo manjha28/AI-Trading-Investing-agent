@@ -535,6 +535,8 @@ def scanner_live_block(sc: DeltaScanner) -> str | None:
     """Why this scanner can NOT execute live, or None. Only the allowlisted strategy, as the live forward test runs it (5 EMA, 5m or 15m), qualifies."""
     if sc.strategy_key not in policy.ALLOWED_STRATEGY_KEYS:
         return f"'{sc.strategy_key}' is not on the live allowlist ({', '.join(sorted(policy.ALLOWED_STRATEGY_KEYS))}); this scanner stays paper only"
+    if sc.strategy_key in policy.SWEEP_RESOLUTIONS:
+        return None if sc.resolution == policy.SWEEP_RESOLUTIONS[sc.strategy_key] else f"{sc.strategy_key} runs on {policy.SWEEP_RESOLUTIONS[sc.strategy_key]} candles only"
     if sc.resolution not in ("5m", "15m") or int((sc.params or {}).get("ema", 5)) != 5:
         return "only the 5 EMA alert-candle strategy on 5m or 15m candles can execute live"
     return None
@@ -567,6 +569,27 @@ def maybe_place_scanner(db: Session, sc: DeltaScanner, spec: Spec, entries: list
         db.commit()
         return None
     return attempt_order(db, sc, spec, intent, now=now, last_close=close_time, last_price=ref, client_factory=client_factory)
+
+
+def maybe_place_sweep(db: Session, sc: DeltaScanner, spec: Spec, signal: dict[str, Any], now: datetime,
+                      client_factory: ClientFactory = DeltaOrderClient) -> DeltaLiveOrder | None:
+    """A liquidity-sweep signal confirmed on the newest completed candle -> a live intent, only if the scanner's Live switch is on and the strategy is allowlisted.
+    Same gate as every live order (attempt_order): deployment flag, owner arming, 1 contract, min(25x, exchange max) leverage, fresh signal, stop and target attached."""
+    db.refresh(sc)
+    if not sc.execute_live or sc.status != "active" or scanner_live_block(sc) is not None or sc.strategy_key not in policy.SWEEP_RESOLUTIONS:
+        return None
+    try:
+        if spec.product_id is None:
+            raise ValueError("the contract's product id is unknown")
+        lev = policy.effective_leverage(spec.initial_margin_pct) or 1
+        intent = DeltaOrderIntent(symbol=spec.symbol, product_id=spec.product_id, side=signal["side"], contracts=1, leverage=lev, strategy_key=sc.strategy_key,
+                                  signal_id=f"scanner:{sc.id}:{spec.symbol}:{signal['signal_time'].isoformat()}:{signal['side']}", signal_time=signal["signal_time"],
+                                  reference_price=signal["reference"], stop_price=signal["stop"], target_price=signal["target"])
+    except (ValidationError, ValueError) as error:
+        audit(db, sc.user_id, "decision", uuid4(), "no-intent", spec.symbol, {"allowed": False, "scanner": str(sc.id), "reason": f"no valid live intent: {str(error)[:200]}"}, now)
+        db.commit()
+        return None
+    return attempt_order(db, sc, spec, intent, now=now, last_close=signal["candle_close"], last_price=signal["reference"], client_factory=client_factory)
 
 
 def scanner_kill(db: Session, sc: DeltaScanner, client_factory: ClientFactory = DeltaOrderClient, *, now: datetime | None = None) -> dict[str, Any]:
