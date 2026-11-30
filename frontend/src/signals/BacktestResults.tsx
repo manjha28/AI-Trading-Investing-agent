@@ -230,3 +230,32 @@ export function BacktestResults({ history, onCsv, exporting }: { history: RunRow
     </>
   );
 }
+
+/** The saved backtests of the chosen strategy, with their headline figures. Clicking one opens it full width. */
+export function RunList({ history, onOpen, opening }: { history: RunRow[]; onOpen: (id: string) => void; opening: string | null }) {
+  const done = history.filter((h) => h.status === 'completed');
+  if (!done.length) return <Empty title="No backtest has been stored for this strategy">Choose instruments and dates, then press "Run backtest". The results will appear here.</Empty>;
+  const kind: Record<string, string> = { single: 'Single run', is_oos: 'In-sample vs out-of-sample', walk_forward: 'Walk-forward', sensitivity: 'Parameter sensitivity' };
+  return (
+    <section className="sl-card" aria-label="Your backtests">
+      <h4>Your backtests</h4>
+      <p className="sl-muted">Click one to open its full results and trade charts. Hypothetical results, not your portfolio.</p>
+      <table className="sl-table sl-compact bt-runs">
+        <thead><tr><th>Run on</th><th>Type</th><th>Period tested</th><th className="sl-r">Trades</th><th className="sl-r">Win rate</th><th className="sl-r">Net result</th><th /></tr></thead>
+        <tbody>{done.map((h) => {
+          const c = h.config as { start?: string; end?: string };
+          const m = h.metrics ?? {};
+          const net = m.net_profit === undefined || m.net_profit === null ? null : Number(m.net_profit);
+          return (
+            <tr key={h.id} className="sl-click" onClick={() => onOpen(h.id)}>
+              <td>{fmtTime(h.created_at)}</td><td>{kind[h.kind] ?? h.kind}</td><td>{c.start && c.end ? `${day(c.start)} to ${day(c.end.slice(0, 10))}` : '—'}</td>
+              <td className="sl-r">{m.total_trades ?? '—'}</td><td className="sl-r">{m.win_rate === undefined || m.win_rate === null ? '—' : `${(Number(m.win_rate) * 100).toFixed(1)}%`}</td>
+              <td className={`sl-r ${net === null ? '' : net > 0 ? 'sl-pos' : 'sl-neg'}`}>{rupees(net, true)}</td>
+              <td><button type="button" className="sl-link" disabled={opening !== null} onClick={(e) => { e.stopPropagation(); onOpen(h.id); }}>{opening === h.id ? 'Opening…' : 'Open'}</button></td>
+            </tr>
+          );
+        })}</tbody>
+      </table>
+    </section>
+  );
+}

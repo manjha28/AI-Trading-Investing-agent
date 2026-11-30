@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { BacktestResults, PAGE_SIZE, ResultsView, verdictOf } from './BacktestResults';
+import { BacktestResults, PAGE_SIZE, ResultsView, RunList, verdictOf } from './BacktestResults';
 import type { SingleResult, Trade } from './types';
 
 // TEST DATA only.
@@ -38,5 +38,13 @@ describe('backtest results', () => {
     fireEvent.click(screen.getByText('Next ›'));
     expect(screen.getByText('51–60 of 60')).toBeTruthy();
     expect((screen.getByText('Next ›') as HTMLButtonElement).disabled).toBe(true);
+  });
+  it('lists saved runs first and opens the one clicked', () => {
+    const onOpen = vi.fn();
+    const row = { id: 'r9', status: 'completed', kind: 'single', created_at: '2026-11-30T02:46:00Z', config: { start: '2026-10-31T00:00:00Z', end: '2026-11-30T23:59:59Z' }, metrics: { total_trades: 132, win_rate: 0.2652, net_profit: '-372.85' } };
+    render(<RunList history={[row as never]} onOpen={onOpen} opening={null} />);
+    expect(screen.getByText('-₹372.85')).toBeTruthy();
+    fireEvent.click(screen.getByText('132'));
+    expect(onOpen).toHaveBeenCalledWith('r9');
   });
 });

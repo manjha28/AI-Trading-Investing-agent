@@ -268,3 +268,7 @@ fieldset.sl-card { margin: 0; } .sl-card legend { padding: 0 6px; font-weight: 6
 .bt-svg .bt-level { stroke-width: 1; stroke-dasharray: 5 4; } .bt-svg .bt-entry { stroke: var(--link); } .bt-svg .bt-exit { stroke: var(--caution); } .bt-svg .bt-stop { stroke: var(--negative); }
 .bt-legend { display: flex; gap: 14px; margin: 6px 0 0; font-size: 11px; } .bt-legend .bt-entry { color: var(--link); } .bt-legend .bt-exit { color: var(--caution); } .bt-legend .bt-stop { color: var(--negative); }
 .bt-csv { font-size: 11px; }
+/* An opened backtest takes the whole width; "Back to backtests" brings the settings back. */
+.sl-bt-layout.sl-bt-open { grid-template-columns: minmax(0, 1fr); }
+.sl-bt-layout.sl-bt-open > .sl-config { display: none; }
+.bt-runs { width: 100%; }

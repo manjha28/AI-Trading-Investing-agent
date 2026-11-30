@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { downloadCsv } from '../api';
-import { BacktestResults } from './BacktestResults';
+import { BacktestResults, RunList } from './BacktestResults';
 import { BarChart, LineChart } from './charts';
 import { DISCLAIMER, fmtMoney, fmtPct, fmtTime, lab, messageOf } from './lab';
 import { OptionsCoveragePanel } from './OptionsPanel';
@@ -57,6 +57,12 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
   const [qmap, setQmap] = useState<Record<string, Quality | undefined>>({});
   const [view, setView] = useState<'results' | 'summary' | 'chart' | 'equity' | 'monthly' | 'trades' | 'breakdown' | 'validation' | 'assumptions' | 'compare' | 'options'>('results');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  const openRun = (id: string) => {
+    setOpening(id); setError(null);
+    lab<RunRow>(`/backtests/${id}`).then((r) => { setRun(r); setView('results'); }).catch((e) => setError(messageOf(e))).finally(() => setOpening(null));
+  };
+  useEffect(() => { setRun((cur) => (cur && cur.strategy_id !== undefined && cur.strategy_id !== sid ? null : cur)); }, [sid]);
 
   useEffect(() => { if (initialStrategyId) setSid(initialStrategyId); }, [initialStrategyId]);
   useEffect(() => { if (!sid && intraday[0]) setSid(intraday[0].id); }, [intraday, sid]);
@@ -181,7 +187,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
 
   return (
     <div className="sl-backtest">
-      <div className="sl-bt-layout">
+      <div className={`sl-bt-layout${run?.status === 'completed' ? ' sl-bt-open' : ''}`}>
         <aside className="sl-card sl-config" aria-label="Backtest configuration">
           <h3>Configuration</h3>
           <section className="sl-form-section" aria-label="Strategy">
@@ -252,7 +258,9 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
             <div className="sl-progress" role="progressbar" aria-valuenow={run.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Backtest progress"><div style={{ width: `${Math.max(8, run.progress)}%` }} /><span>{run.status} · evaluating 1-minute candles…</span></div>
           )}
           {run?.status === 'failed' && <Notice tone="bad">Backtest failed: {run.error}</Notice>}
-          {!run && !error && <BacktestResults history={history} onCsv={exportReports} exporting={exporting} />}
+          {!run && <RunList history={history} onOpen={openRun} opening={opening} />}
+          {!run && history.some((h) => h.status === 'completed') && <p><button type="button" className="sl-link bt-csv" disabled={exporting} onClick={exportReports}>{exporting ? 'Preparing CSV…' : 'Download completed reports (CSV)'}</button></p>}
+          {run?.status === 'completed' && <p><button type="button" onClick={() => setRun(null)}>← Back to backtests</button></p>}
           {!run && !error && <PreRunPanel pre={pre} profile={activeProfile ?? null} overrides={overrides} slip={slip} maxMissing={maxMissing} window={{ start, end }} />}
           {run?.status === 'completed' && result && (result as { mode?: string }).mode === 'scalp_hold' && <ScalpHoldView r={result as unknown as ScalpHoldResult} />}
           {run?.status === 'completed' && result && (result as { mode?: string }).mode !== 'scalp_hold' && (
@@ -264,7 +272,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
               </nav>
               <p className="sl-muted">{run.kind !== 'single' ? KIND_LABEL[run.kind as Kind] : 'Single run'} · strategy v{run.strategy_version} · engine {run.engine_version} · indicators {run.indicator_version} · definition <code>{run.definition_hash.slice(0, 10)}</code></p>
               {single && single.options_report && view === 'options' && <OptionsReportView r={single.options_report} />}
-              {single && view === 'results' && <BacktestResults history={history} onCsv={exportReports} exporting={exporting} />}
+              {single && view === 'results' && <><BacktestResults history={[run, ...history.filter((h) => h.id !== run.id)]} onCsv={exportReports} exporting={exporting} /><TradePlot trades={single.trades} /></>}
               {single && view === 'summary' && <Summary r={single} />}
               {single && view === 'chart' && <TradePlot trades={single.trades} />}
               {single && view === 'equity' && (
