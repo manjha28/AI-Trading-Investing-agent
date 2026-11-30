@@ -25,7 +25,7 @@ Coverage is measured between each instrument's own first and last candle.
 - **After delisting or after the window:** bars exist beyond the cut-off and are excluded. FTMUSD has no settlement date and is cut where its volume stops (5 Jan 2025).
 - **Thin trading (important):** the median instrument has **no trades in 32% of its 15m bars** (95th percentile 59%). BTC, ETH, SOL, XRP and DOGE are about 0.1%; EVAA 12%.
 - **Open interest (important):** liquid coins look sound. Thin ones jump: 1,243 hourly moves of more than 5x across 206 instruments (89 on GLMUSD, which goes from 10 to 13,020 coins in a few hours), and 37 zero or negative values (19 instruments). A "10% fall in open interest" on such a coin can be noise.
-- **Units:** open interest is in coins (matches Delta's ticker for BTC, SOL, EVAA); funding is percent per interval. Intervals differ: 4h on 159 live coins, 8h on 124 contracts, 1h on 5 (live and delisted together).
+- **Units:** open interest is in coins (matches Delta's ticker for BTC, SOL, EVAA); funding is percent per interval. Intervals differ: 4h on 159 contracts, 8h on 124 and 1h on 5.
 
 ## Not available (never estimated)
 Short liquidations, spot buying pressure and spot volume, taker buy/sell imbalance, order-book history, mark-price history for most coins (last price is used).
