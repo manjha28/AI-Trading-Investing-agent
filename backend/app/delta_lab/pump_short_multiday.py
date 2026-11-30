@@ -20,6 +20,7 @@ from . import liquidity_sweep as ls
 END = pd.Timestamp("2026-11-26", tz="UTC")
 EQUITY, RISK, MAX_OPEN, MAX_TOTAL_RISK = 10_000.0, 0.005, 3, 0.015
 TAKER, MAKER = 0.0005 * 1.18, 0.0002 * 1.18
+FIX = {"volume": False, "c4": False}     # corrections of 30 Nov; with both off the first run is reproduced
 SETS = (("C1",), ("C2",), ("C1", "C3"), ("C2", "C3"), ("C1", "C2", "C3"), ("C1", "C3", "C4"), ("C2", "C3", "C4"), ("C1", "C2", "C3", "C4"))
 BUFFERS, EXITS = (1.05, 1.10), ("a", "b", "c")
 
@@ -90,7 +91,8 @@ def states(h: pd.DataFrame, ev: dict, fund: pd.Series, interval_h: float) -> lis
             elif low is not None and pivot(hi, j, 1, 2) and hi[j] < hi[pk]:
                 bounce_low = low
         c2 = bounce_low is not None and c[i] < bounce_low
-        rate = fund.asof(h.index[i] + pd.Timedelta("1h")) if len(fund) else np.nan
+        # the series is keyed by hour START: at the close of bar i (index + 1h) the latest finished funding hour is the one starting at index
+        rate = fund.asof(h.index[i] if FIX["c4"] else h.index[i] + pd.Timedelta("1h")) if len(fund) else np.nan
         out.append({"i": i, "new_high": pk == i, "peak": hi[pk], "mid": mid, "bounce_low": bounce_low,
                     "C1": bool(c[i] < mid), "C2": bool(c2), "C3": bool(six[-1] < 0.5 * six.max()),
                     "C4": bool(pd.isna(rate) or rate * (8 / interval_h) >= -0.1)})
@@ -115,11 +117,13 @@ def trade(h: pd.DataFrame, ev: dict, entry_i: int, st: dict, conf: tuple, buffer
     if stop <= leg1 or stop > leg1 * 1.6:
         return None
     third = EQUITY * RISK / (stop - leg1) / 3                  # units per leg
-    fills, fees, cash = [], 0.0, 0.0                            # cash: proceeds of sells minus cost of buys
+    fills, fees, cash = [], 0.0, 0.0
+    slipped = 0.0                                                # recording only                            # cash: proceeds of sells minus cost of buys
 
     def sell(price: float, maker: bool, j: int) -> None:
-        nonlocal fees, cash
+        nonlocal fees, cash, slipped
         px = price if maker else price * (1 - slip(third * price, v[j] * price, floor(j)))
+        slipped += third * (price - px)
         fills.append(px)
         cash += third * px
         fees += third * px * (MAKER if maker else TAKER)
@@ -144,6 +148,7 @@ def trade(h: pd.DataFrame, ev: dict, entry_i: int, st: dict, conf: tuple, buffer
         max_high = max(max_high, hi[j])
         if hi[j] >= stop:
             reason, exit_j, exit_px = "stop", j, max(stop, o[j]) * (1 + slip(qty * stop, v[j] * stop, floor(j)))
+            slipped += qty * (exit_px - max(stop, o[j]))
             fees += qty * exit_px * TAKER
             break
         if not leg2 and j - j0 < 24 and level2 > leg1 and hi[j] >= level2 and level2 < stop:
@@ -175,6 +180,7 @@ def trade(h: pd.DataFrame, ev: dict, entry_i: int, st: dict, conf: tuple, buffer
         delisted = bars4["delisted"] and exit_j == len(h) - 1
         reason = "delisted" if delisted else ("time" if last_j == j0 + (168 if ex == "c" else 720) else "data end")
         exit_px = c[exit_j] * (1 + slip(qty * c[exit_j], v[exit_j] * c[exit_j], floor(exit_j)))
+        slipped += qty * (exit_px - c[exit_j])
         fees += qty * exit_px * TAKER
     cash -= qty * exit_px
     notional = sum(third * p for p in fills)
@@ -186,10 +192,10 @@ def trade(h: pd.DataFrame, ev: dict, entry_i: int, st: dict, conf: tuple, buffer
         pnl, reason = -notional * (1 + mm), "liquidated"
     return {"entry_t": str(t[j0]), "exit_t": str(t[exit_j]), "j0": j0, "entry": avg, "exit": float(exit_px), "stop": float(peak * buffer), "legs": len(fills), "reason": reason,
             "net_pct": pnl / notional * 100, "net_usd": pnl, "r": pnl / (EQUITY * RISK), "notional": notional, "leverage": notional / EQUITY, "funding_pct": funding_pnl / notional * 100,
-            "funding_paid_share": paid_hours, "peak_after": peak_after, "mm": mm}
+            "funding_paid_share": paid_hours, "peak_after": peak_after, "mm": mm, "slip_pct": slipped / notional * 100, "fees_pct": fees / notional * 100}
 
 
-def prepare(h: pd.DataFrame, delisted: bool) -> dict:
+def prepare(h: pd.DataFrame, delisted: bool, cv: float = 1.0) -> dict:
     r = h.resample("4h", label="left", closed="left")
     f4 = pd.DataFrame({"h": r.h.max()}).dropna()
     x = f4.h.to_numpy()
@@ -200,7 +206,7 @@ def prepare(h: pd.DataFrame, delisted: bool) -> dict:
                 known = h.index.searchsorted(f4.index[j + 1] + pd.Timedelta("4h"))      # after the bar on the right has closed
                 lower.append((int(known), float(x[j])))
             prev = x[j]
-    return {**{k: h[k].to_numpy() for k in "ohlcv"}, "pivot4": lower, "delisted": delisted}
+    return {**{k: h[k].to_numpy() for k in "ohlc"}, "v": h.v.to_numpy() * (cv if FIX["volume"] else 1.0), "pivot4": lower, "delisted": delisted}   # candle volume is in contracts
 
 
 def stats(trades: list[dict]) -> dict:
@@ -228,7 +234,10 @@ def main() -> None:
     ap.add_argument("--store", required=True)
     ap.add_argument("--products", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--fix-volume", action="store_true")
+    ap.add_argument("--fix-c4", action="store_true")
     a = ap.parse_args()
+    FIX.update(volume=a.fix_volume, c4=a.fix_c4)
     store = Path(a.store)
     products = json.loads(Path(a.products).read_text())
     coins, all_events = {}, []
@@ -242,7 +251,7 @@ def main() -> None:
             continue
         fund = funding(store, sym)
         interval, mm = p["interval_h"], p["mm"]
-        prep = prepare(h, p["expired"])
+        prep = prepare(h, p["expired"], p["cv"])
         for ev in evs:
             ev.update(symbol=sym, delisted=p["expired"], states=states(h, ev, fund, interval))
         coins[sym] = (h, fund, interval, mm, prep)
@@ -289,6 +298,11 @@ def main() -> None:
         row["liquidated"] = sum(t["reason"] == "liquidated" for t in kept)
         row["mean_leverage"] = round(float(np.mean([t["leverage"] for t in kept])), 3) if kept else None
         row["shorts_paid_funding_share"] = round(float(np.mean([t["funding_pct"] < 0 for t in kept])), 2) if kept else None
+        curve = np.cumsum([t["net_usd"] for t in sorted(kept, key=lambda q: q["exit_t"])]) if kept else np.zeros(1)
+        row["max_drawdown_usd"] = round(float((np.maximum.accumulate(np.r_[0, curve])[1:] - curve).max()), 2)
+        row["slip_pct_mean"] = round(float(np.mean([t["slip_pct"] for t in kept])), 4) if kept else None
+        row["fees_pct_mean"] = round(float(np.mean([t["fees_pct"] for t in kept])), 4) if kept else None
+        row["slip_usd"] = round(float(sum(t["slip_pct"] / 100 * t["notional"] for t in kept)), 2)
         versions.append(row)
         trades_by[name] = kept
         print(name, row["train"].get("n"), row["train"]["mean"], row["val"].get("n"), row["val"]["mean"], flush=True)
