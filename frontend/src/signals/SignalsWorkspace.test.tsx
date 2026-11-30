@@ -620,6 +620,7 @@ describe('Backtesting and live signals', () => {
     await waitFor(() => expect(calls.some((c) => c.path === '/signals-lab/backtests' && c.method === 'POST')).toBe(true));
     const post = calls.find((c) => c.path === '/signals-lab/backtests' && c.method === 'POST')!.body as { strategy_id: string; version: number; instruments: string[]; config: { slippage_bps: string; max_missing_pct: number } };
     expect(post).toMatchObject({ strategy_id: 's1', version: 2, instruments: ['i1'], config: { slippage_bps: '2', max_missing_pct: 5 } });
+    fireEvent.click(await screen.findByRole('button', { name: 'summary' }));                 // 'results' (plain words) is the first tab
     const stats = await screen.findByLabelText('Key results');
     expect(within(stats).getByText('1,234.50')).toBeInTheDocument();
     expect(within(stats).getByText(/Gross P&L \(before slippage & charges\)/)).toBeInTheDocument();

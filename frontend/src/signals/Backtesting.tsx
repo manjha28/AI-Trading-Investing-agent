@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { downloadCsv } from '../api';
+import { BacktestResults } from './BacktestResults';
 import { BarChart, LineChart } from './charts';
 import { DISCLAIMER, fmtMoney, fmtPct, fmtTime, lab, messageOf } from './lab';
 import { OptionsCoveragePanel } from './OptionsPanel';
@@ -54,7 +55,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
   const [engineParams, setEngineParams] = useState<Record<string, string>>({});
   const [geo, setGeo] = useState<GeometryState>({ status: 'idle', inputs: null });
   const [qmap, setQmap] = useState<Record<string, Quality | undefined>>({});
-  const [view, setView] = useState<'summary' | 'chart' | 'equity' | 'monthly' | 'trades' | 'breakdown' | 'validation' | 'assumptions' | 'compare' | 'options'>('summary');
+  const [view, setView] = useState<'results' | 'summary' | 'chart' | 'equity' | 'monthly' | 'trades' | 'breakdown' | 'validation' | 'assumptions' | 'compare' | 'options'>('results');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => { if (initialStrategyId) setSid(initialStrategyId); }, [initialStrategyId]);
@@ -130,7 +131,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
 
   const start_ = async () => {
     if (!sid) return;
-    setBusy(true); setError(null); setRun(null); setView(isOptions ? 'options' : 'summary');
+    setBusy(true); setError(null); setRun(null); setView(isOptions ? 'options' : 'results');
     const opts: Record<string, unknown> = {};
     if (kind === 'walk_forward') { opts.train_days = Number(options.train_days); opts.test_days = Number(options.test_days); }
     if (kind === 'is_oos') opts.split_ratio = Number(options.split_ratio);
@@ -186,9 +187,6 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
           <section className="sl-form-section" aria-label="Strategy">
             <h4>Strategy</h4>
             <Field label="Strategy"><StyledSelect ariaLabel="Strategy" value={sid} onChange={setSid} options={intraday.map((s) => ({ value: s.id, label: `${s.name} (v${s.current_version})` }))} /></Field>
-            <button type="button" disabled={!sid || exporting} onClick={exportReports}>{exporting ? 'Preparing CSV…' : 'Download completed reports (CSV)'}</button>
-            <p className="sl-muted">All completed reports with results for this strategy, including warnings. CSV contains hypothetical backtest data.</p>
-            <p className="sl-muted">Import the value column as text to preserve exact decimals. Formula-like values are prefixed with an apostrophe.</p>
             {exportError && <Notice tone="bad">{exportError}</Notice>}
             <div className="sl-row">
               <Field label="Version"><StyledSelect ariaLabel="Version" value={String(version ?? '')} onChange={(v) => setVersion(Number(v))} options={(detail?.versions ?? []).map((v) => ({ value: String(v.version), label: `v${v.version}` }))} /></Field>
@@ -254,17 +252,19 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
             <div className="sl-progress" role="progressbar" aria-valuenow={run.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Backtest progress"><div style={{ width: `${Math.max(8, run.progress)}%` }} /><span>{run.status} · evaluating 1-minute candles…</span></div>
           )}
           {run?.status === 'failed' && <Notice tone="bad">Backtest failed: {run.error}</Notice>}
+          {!run && !error && <BacktestResults history={history} onCsv={exportReports} exporting={exporting} />}
           {!run && !error && <PreRunPanel pre={pre} profile={activeProfile ?? null} overrides={overrides} slip={slip} maxMissing={maxMissing} window={{ start, end }} />}
           {run?.status === 'completed' && result && (result as { mode?: string }).mode === 'scalp_hold' && <ScalpHoldView r={result as unknown as ScalpHoldResult} />}
           {run?.status === 'completed' && result && (result as { mode?: string }).mode !== 'scalp_hold' && (
             <>
               <nav className="sl-subtabs" aria-label="Result sections">
-                {(single ? ([...(single.options_report ? (['options'] as const) : []), 'summary', 'chart', 'equity', 'monthly', 'trades', 'breakdown', 'assumptions', 'compare'] as const) : (['validation', 'assumptions', 'compare'] as const)).map((v) => (
-                  <button key={v} type="button" className={(view === v || (!single && v === 'validation' && view === 'summary')) ? 'active' : ''} onClick={() => setView(v)}>{v}</button>
+                {(single ? ([...(single.options_report ? (['options'] as const) : []), 'results', 'summary', 'chart', 'equity', 'monthly', 'trades', 'breakdown', 'assumptions', 'compare'] as const) : (['validation', 'assumptions', 'compare'] as const)).map((v) => (
+                  <button key={v} type="button" className={(view === v || (!single && v === 'validation' && (view === 'summary' || view === 'results'))) ? 'active' : ''} onClick={() => setView(v)}>{v}</button>
                 ))}
               </nav>
               <p className="sl-muted">{run.kind !== 'single' ? KIND_LABEL[run.kind as Kind] : 'Single run'} · strategy v{run.strategy_version} · engine {run.engine_version} · indicators {run.indicator_version} · definition <code>{run.definition_hash.slice(0, 10)}</code></p>
               {single && single.options_report && view === 'options' && <OptionsReportView r={single.options_report} />}
+              {single && view === 'results' && <BacktestResults history={history} onCsv={exportReports} exporting={exporting} />}
               {single && view === 'summary' && <Summary r={single} />}
               {single && view === 'chart' && <TradePlot trades={single.trades} />}
               {single && view === 'equity' && (

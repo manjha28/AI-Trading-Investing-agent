@@ -311,3 +311,4 @@
 - 30 Nov 2026: Delta Live test now keeps one stop-entry order (stop and target attached) waiting on Delta at the newest alert level, instead of sending after the breakout candle closes.
 - 30 Nov 2026: Page speed: Signals no longer waits on the 1-minute-bar count (cached, warmed at start); market sentiment is precomputed; reads give up after 30 s; crypto watch polls every 3 s; Overview money and crypto contract subtitles no longer cut off.
 - 30 Nov 2026: scripts/market_store.py keeps downloaded market data on the VM per coin/scrip.
+- 30 Nov 2026: Signals > Test one strategy: "results" view in plain words from the stored backtest (verdict, four figures, balance and drawdown, where the money went, trust box, monthly table, paged trades with a candle chart); CSV is now a small link at the end.
