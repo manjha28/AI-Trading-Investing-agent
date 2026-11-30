@@ -19,7 +19,7 @@ describe('forward test mode lines (TEST DATA states)', () => {
   });
   it('one account line per state', () => {
     expect(accountLine(venue('LIVE', [], 1))).toBe('Account: LIVE · Delta orders can be sent now (1 test flagged live)');
-    expect(accountLine(venue('OFF', ['you have not armed live execution']))).toBe('Account: OFF · no orders are sent to Delta (you have not armed live execution)');
-    expect(accountLine(venue('ARMED_BUT_BLOCKED', ['x']))).toContain('ARMED but blocked');
+    expect(accountLine(venue('OFF', ['you have not armed live execution']))).toBe('Account: LIVE OFF · no orders are sent to Delta (you have not armed live execution)');
+    expect(accountLine(venue('ARMED_BUT_BLOCKED', ['x']))).toContain('LIVE OFF');                          // Delta never reads "armed but blocked"
   });
 });

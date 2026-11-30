@@ -20,6 +20,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.delta_execution.paper_steps import paper_steps
 from app.crypto_delta.candles import BASE_URL, RESOLUTION_SECONDS, SYMBOL_PATTERN, Candle, CandleDataError, load_candles, sync_candles
 from app.crypto_delta.indicators import ema_series
 from app.models.crypto_delta import CryptoForwardTest
@@ -92,7 +93,8 @@ def _trade(side: str, symbol: str, contracts: int, spec: Spec, signal_time: date
     return {"symbol": symbol, "side": side, "contracts": contracts, "signal_time": signal_time.isoformat(), "entry_time": entry_time.isoformat(),
             "exit_time": exit_time.isoformat() if exit_time else None, "entry_fill": str(entry_fill), "exit_fill": str(exit_fill), "stop_initial": str(stop),
             "target": str(target), "exit_reason": reason, "gross_pnl": str(gross), "slippage_cost": str(slip), "fees": str(fees), "net_pnl": str(net),
-            "r_multiple": str(net / risk) if risk > 0 else None}
+            "r_multiple": str(net / risk) if risk > 0 else None,
+            "order_steps": paper_steps(side, entry_raw, entry_fill, stop, target)}      # simulated: a paper trade never touches Delta
 
 
 def replay(candles: list[Candle], symbol: str, params: FiveEmaParams, spec: Spec, contracts: int, slippage_bps: Decimal, start: datetime) -> dict[str, Any]:
@@ -233,7 +235,7 @@ def run_once(db: Session, ft: CryptoForwardTest, now: datetime | None = None, *,
                         assumptions={"taker_fee_rate": str(spec.taker_fee), "contract_value": str(spec.contract_value), "fees": "taker fee on entry and exit, GST and funding not modelled",
                                      "fills": "stop-order entry at the alert level (gap fills at the open); stop wins a same-bar tie"})
         ft.last_error = None
-        live_entries = (result["alerts"], spec, candles)
+        live_entries = (result["entries"], spec, candles)
     except (CandleDataError, httpx.HTTPError) as error:
         ft.last_error = str(error)[:400] or "Delta data unavailable."
         old = ft.snapshot or {}
@@ -243,7 +245,7 @@ def run_once(db: Session, ft: CryptoForwardTest, now: datetime | None = None, *,
     if live_entries is not None and ft.execute_live:      # layer 3 of 3; the service still needs the deployment flag and the owner's arming
         from app.delta_execution import service as live
         try:
-            live.sync_resting(db, ft, live_entries[1], live_entries[0], live_entries[2], now)
+            live.maybe_place(db, ft, live_entries[1], live_entries[0], live_entries[2], now)     # entry at candle close, stop and target attached
         except Exception:  # noqa: BLE001 - recorded in the audit trail by the service; never raised into the scheduler
             db.rollback()
     return snapshot

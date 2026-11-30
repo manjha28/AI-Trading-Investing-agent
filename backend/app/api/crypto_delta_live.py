@@ -101,6 +101,41 @@ class LiveFlag(BaseModel):
     enabled: bool
 
 
+def _eligible(ft: CryptoForwardTest) -> str | None:
+    if ft.contracts > policy.MAX_CONTRACTS:
+        return f"Live size is capped at {policy.MAX_CONTRACTS} contract."
+    if ft.resolution == "1h" or (ft.params or {}).get("ema") != 5:
+        return "Only the 5 EMA alert-candle test on 5m or 15m candles can execute live."
+    return None
+
+
+def _live_on(db: Session, active_session: UserSession, ft: CryptoForwardTest) -> None:
+    """One click (owner, 30 Nov 2026): arm the account and switch this test, and only this one, live. No dialog and no phrase; the session must be
+    two-factor verified, the request carries CSRF, and the deployment flag and credentials must be in place."""
+    require_arming_session(active_session)
+    if not policy.deployment_enabled():
+        raise HTTPException(status_code=409, detail="Delta live execution is switched off on this deployment (DELTA_LIVE_EXECUTION_ENABLED is not set).")
+    if not policy.credentials_present():
+        raise HTTPException(status_code=409, detail="Delta API credentials are not configured on this deployment.")
+    if blocked := policy.environment_block():
+        raise HTTPException(status_code=409, detail=f"Live execution is unavailable here ({blocked}).")
+    if ft.status != "active":
+        raise HTTPException(status_code=422, detail="Resume the test before turning live orders on.")
+    if problem := _eligible(ft):
+        raise HTTPException(status_code=422, detail=problem)
+    now, user_id = _now(), active_session.user_id
+    live.switch_all_off(db, user_id, now, "another test was turned live")
+    db.flush()
+    state = live.get_state(db, user_id)
+    state.armed, state.armed_at, state.updated_at = True, now, now
+    ft.execute_live, ft.updated_at = True, now
+    live.audit(db, user_id, "decision", uuid4(), "arm", "-", {"event": "Delta live execution ARMED by owner", "how": "one-click Live orders toggle", "limits": {
+        "max_daily_loss_usd": str(state.max_daily_loss_usd), "max_trades_per_day": state.max_trades_per_day, "max_open_positions": state.max_open_positions,
+        "max_notional_usd": str(state.max_notional_usd)}}, now)
+    live.audit(db, user_id, "decision", uuid4(), "execute-live", ft.symbol, {"event": "per-test execute_live", "enabled": True, "test": str(ft.id)}, now)
+    db.commit()
+
+
 @router.put("/tests/{ft_id}")
 def set_execute_live(ft_id: UUID, body: LiveFlag, active_session: UserSession = Depends(require_verified_session), _: UserSession = Depends(require_csrf),
                      db: Session = Depends(get_db)) -> dict[str, Any]:
@@ -108,14 +143,26 @@ def set_execute_live(ft_id: UUID, body: LiveFlag, active_session: UserSession = 
     if ft is None:
         raise HTTPException(status_code=404, detail="Forward test not found.")
     if body.enabled:
-        if ft.contracts > policy.MAX_CONTRACTS:
-            raise HTTPException(status_code=422, detail=f"Live size is capped at {policy.MAX_CONTRACTS} contract.")
-        if ft.resolution == "1h" or (ft.params or {}).get("ema") != 5:
-            raise HTTPException(status_code=422, detail="Only the 5 EMA alert-candle test on 5m or 15m candles can execute live.")
-    ft.execute_live, ft.updated_at = body.enabled, _now()
-    live.audit(db, active_session.user_id, "decision", uuid4(), "execute-live", ft.symbol, {"event": "per-test execute_live", "enabled": body.enabled, "test": str(ft.id)}, _now())
-    db.commit()
-    return {"id": str(ft.id), "execute_live": ft.execute_live}
+        _live_on(db, active_session, ft)
+    else:
+        live.kill_switch(db, active_session.user_id)            # off: disarm, switch everything off, cancel unfilled orders; never needs 2FA
+    db.refresh(ft)
+    return {"id": str(ft.id), "execute_live": ft.execute_live, "status": _status(db, active_session.user_id)}
+
+
+@router.put("/toggle")
+def header_toggle(body: LiveFlag, active_session: UserSession = Depends(require_verified_session), _: UserSession = Depends(require_csrf),
+                  db: Session = Depends(get_db)) -> dict[str, Any]:
+    """The same switch from the header: on applies to the one test that can run live; with none or several it says so and changes nothing."""
+    if not body.enabled:
+        live.kill_switch(db, active_session.user_id)
+        return _status(db, active_session.user_id)
+    rows = db.scalars(select(CryptoForwardTest).where(CryptoForwardTest.user_id == active_session.user_id, CryptoForwardTest.status == "active"))
+    able = [t for t in rows if _eligible(t) is None]
+    if len(able) != 1:
+        raise HTTPException(status_code=409, detail="No test can run live." if not able else "More than one test can run live: use the toggle on the test.")
+    _live_on(db, active_session, able[0])
+    return _status(db, active_session.user_id)
 
 
 @router.post("/reconcile")

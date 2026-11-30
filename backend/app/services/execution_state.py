@@ -78,7 +78,9 @@ def delta_state(db: Session, user_id: UUID, now: datetime | None = None) -> dict
         blockers.append(f"live orders are blocked in this environment ({policy.environment_block()})")
     if not policy.credentials_present():
         blockers.append("Delta API credentials are not configured on this deployment")
-    if not live_tests:
+    from app.models.delta_scanner import DeltaScanner
+    live_scanners = db.scalars(select(DeltaScanner).where(DeltaScanner.user_id == user_id, DeltaScanner.execute_live.is_(True), DeltaScanner.status == "active")).all()
+    if not live_tests and not live_scanners:
         blockers.append("no Delta forward test has its live switch on")
     today = db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.user_id == user_id, DeltaLiveOrder.created_at >= service.day_start_utc(now))).all()
     return {

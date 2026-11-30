@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { apiRequest } from '../api';
 import { refreshExecutionState } from '../hooks/useExecutionState';
-import { explainState, SHORT, venueName, type VenueState } from '../lib/executionState';
+import { explainState, shortState, venueName, type VenueState } from '../lib/executionState';
 import { ArmConfirm } from './ArmConfirm';
 import { Chip } from './ui/kit';
 
@@ -18,15 +18,20 @@ export function ExecutionStateChip({ venue, onChanged }: { venue: VenueState | n
   const run = async (action: 'arm' | 'disarm') => {
     setBusy(true); setError(null);
     try {
-      await apiRequest(`${PATHS[venue.venue]}/${action}`, { method: 'POST', body: JSON.stringify(action === 'arm' ? { acknowledged: true } : {}) });
+      if (venue.venue === 'delta') await apiRequest('/crypto-delta/live/toggle', { method: 'PUT', body: JSON.stringify({ enabled: action === 'arm' }) });
+      else await apiRequest(`${PATHS[venue.venue]}/${action}`, { method: 'POST', body: JSON.stringify(action === 'arm' ? { acknowledged: true } : {}) });
       await refreshExecutionState(); onChanged?.();
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not change the live switch.'); } finally { setBusy(false); setConfirming(false); }
   };
   return (
     <span className="live-switch">
       <button type="button" disabled={busy} title={explainState(venue)} style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', font: 'inherit' }}
-        onClick={() => (venue.armed ? void run('disarm') : setConfirming(true))}>
-        <Chip tone={s === 'LIVE' ? 'negative' : s === 'ARMED_BUT_BLOCKED' ? 'caution' : 'neutral'}>{name}: {SHORT[s]}</Chip>
+        aria-pressed={venue.venue === 'delta' ? s === 'LIVE' : undefined}
+        onClick={() => {
+          if (venue.venue === 'delta') { void run(s === 'LIVE' ? 'disarm' : 'arm'); return; }   // one click, no dialog
+          if (venue.armed) void run('disarm'); else setConfirming(true);
+        }}>
+        <Chip tone={s === 'LIVE' ? 'negative' : s === 'ARMED_BUT_BLOCKED' ? 'caution' : 'neutral'}>{name}: {shortState(venue)}</Chip>
       </button>
       {error && <span role="alert" className="live-switch-error"> {error}</span>}
       {confirming && <ArmConfirm open venue={name} strategies={venue.strategies.map((x) => x.key)} quantityCap={venue.venue === 'dhan' ? '1 share per order' : '1 contract per order'}

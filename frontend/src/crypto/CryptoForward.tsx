@@ -2,14 +2,14 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { apiRequest } from '../api';
 import { messageOf } from './cryptoApi';
 import { ExecutionStateChip } from '../components/ExecutionStateChip';
-import { ArmConfirm } from '../components/ArmConfirm';
 import { refreshExecutionState } from '../hooks/useExecutionState';
 import { R3PaperCard } from './R3PaperCard';
 import { CryptoScanner } from './CryptoScanner';
 import { accountLine, testModeLine, todayLine, type VenueState } from '../lib/executionState';
 
 type Summary = { closed_trades: number; wins: number; losses: number; win_rate: number | null; gross_pnl: string; fees: string; slippage: string; net_pnl: string; avg_r: string | null };
-type Trade = { side: string; entry_time: string; exit_time: string | null; entry_fill: string; exit_fill: string; exit_reason: string; net_pnl: string; r_multiple: string | null };
+type Trade = { side: string; entry_time: string; exit_time: string | null; entry_fill: string; exit_fill: string; exit_reason: string; net_pnl: string; r_multiple: string | null;
+  order_steps?: { step: string; ok: boolean; simulated: boolean; detail: string }[] };
 type OpenPos = { side: string; entry_time: string; entry_fill: string; stop_initial: string; target: string; mark: string };
 type LiveStatus = { deployment_enabled: boolean; credentials_present: boolean; armed: boolean; can_arm: boolean; confirmation_phrase: string; warning: string; execution: VenueState; limits: { max_contracts: number; leverage: string; allowed_strategies: string[]; max_daily_loss_usd: string; max_trades_per_day: number; max_open_positions: number; max_notional_usd: string } };
 type LiveOrder = { id: string; created_at: string; symbol: string; side: string; contracts: number; leverage: number; status: string; block_reason: string | null; delta_order_id: string | null };
@@ -35,8 +35,6 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
   const [live, setLive] = useState<LiveStatus | null>(null);
   const [orders, setOrders] = useState<LiveOrder[]>([]);
   const [blocked, setBlocked] = useState<Blocked[]>([]);
-  const [confirming, setConfirming] = useState(false);
-  const [phrase, setPhrase] = useState('');
   const [tf, setTf] = useState(['5m', '15m', '1h'].includes(resolution) ? resolution : '15m');
 
   const load = useCallback(async () => {
@@ -64,12 +62,10 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
       setOpen(made); await load();
     });
   };
-  const arm = () => void act(async () => { setLive(await apiRequest<LiveStatus>('/crypto-delta/live/arm', { method: 'POST', body: JSON.stringify({ acknowledged: true }) })); setConfirming(false); void refreshExecutionState(); });
   const killSwitch = () => void act(async () => { await apiRequest('/crypto-delta/live/disarm', { method: 'POST', body: '{}' }); await loadLive(); void refreshExecutionState(); });
-  const setExecuteLive = (t: Forward, enabled: boolean) => {
-    if (enabled && !window.confirm(`Let "${t.name}" place REAL Delta orders (1 contract, leveraged) when it signals?`)) return;
-    void act(async () => { await apiRequest(`/crypto-delta/live/tests/${t.id}`, { method: 'PUT', body: JSON.stringify({ enabled }) }); await load(); await loadLive(); });
-  };
+  const setExecuteLive = (t: Forward, enabled: boolean) => void act(async () => {          // one click: no dialog (owner, 30 Nov 2026)
+    await apiRequest(`/crypto-delta/live/tests/${t.id}`, { method: 'PUT', body: JSON.stringify({ enabled }) }); await load(); await loadLive(); void refreshExecutionState();
+  });
   const show = (id: string) => void act(async () => setOpen(await apiRequest<Forward>(`/crypto-delta/forward-tests/${id}`)));
   const refresh = (id: string) => void act(async () => { setOpen(await apiRequest<Forward>(`/crypto-delta/forward-tests/${id}/refresh`, { method: 'POST', body: '{}' })); await load(); });
   const toggle = (t: Forward) => void act(async () => { await apiRequest(`/crypto-delta/forward-tests/${t.id}/${t.status === 'active' ? 'pause' : 'resume'}`, { method: 'POST', body: '{}' }); await load(); });
@@ -96,13 +92,9 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
           <h3>Live orders <ExecutionStateChip venue={live.execution} onChanged={() => void loadLive()} /></h3>
           <p className="crypto-sub" data-testid="account-mode"><strong>{accountLine(live.execution)}</strong>. Limits: {live.limits.max_contracts} contract, leverage {live.limits.leverage}, daily loss cap {live.limits.max_daily_loss_usd} USD, notional cap {live.limits.max_notional_usd} USD.</p>
           <p className="crypto-sub">{todayLine(live.execution)}</p>
-          {live.execution.deployment_flag.enabled && live.credentials_present && !live.armed && (
-            <p><button type="button" className="secondary-button" onClick={() => setConfirming(true)} disabled={busy}>Turn live orders on…</button></p>
-          )}
+          {!live.execution.deployment_flag.enabled && <p className="crypto-sub">Live orders need DELTA_LIVE_EXECUTION_ENABLED set once on the server.</p>}
           {live.armed && <button type="button" className="secondary-button" onClick={killSwitch} disabled={busy}>Kill switch: disarm and cancel unfilled orders</button>}
-          {live.execution.effective.state !== 'OFF' && <p className="crypto-sub">Each forward test below has its own Live switch.</p>}
-          <ArmConfirm open={confirming} venue="Delta Exchange India" strategies={live.limits.allowed_strategies} quantityCap={`${live.limits.max_contracts} contract per order (USD perpetuals)`} leverage={live.limits.leverage} tradingWindow={live.execution.window.text} busy={busy}
-            onCancel={() => setConfirming(false)} onConfirm={arm} />
+          <p className="crypto-sub">Turn real orders on with the Live orders button on a test below. It is off again after every restart.</p>
           <h4>Live order ledger (real orders only)</h4>
           {orders.length === 0 ? <p className="crypto-sub">No order has been sent to Delta.</p> : (
             <table className="crypto-table"><thead><tr><th>Time</th><th>Contract</th><th>Side</th><th>Lev</th><th>Status</th><th>Delta said</th></tr></thead>
@@ -128,7 +120,7 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
               <td>{num(t.summary?.net_pnl)}</td>
               <td>{when(t.last_run_at)}</td>
               <td><button type="button" className="secondary-button" onClick={() => toggle(t)} disabled={busy}>{t.status === 'active' ? 'Pause' : 'Resume'}</button>{' '}
-                {live && live.execution.effective.state !== 'OFF' && <><button type="button" className="secondary-button" onClick={() => setExecuteLive(t, !t.execute_live)} disabled={busy}>{t.execute_live ? 'Live: on' : 'Live: off'}</button>{' '}</>}
+                {live && live.execution.deployment_flag.enabled && live.credentials_present && <><button type="button" className={`live-switch-btn ${live.armed && t.execute_live ? 'is-on' : ''}`} aria-pressed={live.armed && !!t.execute_live} onClick={() => setExecuteLive(t, !(live.armed && t.execute_live))} disabled={busy}>{live.armed && t.execute_live ? 'Live orders: ON' : 'Live orders: OFF'}</button>{' '}</>}
                 <button type="button" className="secondary-button" onClick={() => remove(t.id)} disabled={busy}>Delete</button></td>
             </tr>))}
           </tbody>
@@ -145,9 +137,11 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
           )}
           {(open.trades ?? []).length === 0 ? <p className="crypto-sub">No closed trades yet. A trade needs an alert candle and then a break of its extreme.</p> : (
             <table className="crypto-table">
-              <thead><tr><th>Entry (IST)</th><th>Side</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Net (USD)</th><th>R</th></tr></thead>
+              <thead><tr><th>Entry (IST)</th><th>Side</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Net (USD)</th><th>R</th><th>Order steps (simulated)</th></tr></thead>
               <tbody>{[...(open.trades ?? [])].reverse().map((t) => (
-                <tr key={t.entry_time}><td>{when(t.entry_time)}</td><td>{t.side}</td><td>{num(t.entry_fill)}</td><td>{num(t.exit_fill)}</td><td>{t.exit_reason}</td><td>{num(t.net_pnl)}</td><td>{num(t.r_multiple)}</td></tr>))}
+                <tr key={t.entry_time}><td>{when(t.entry_time)}</td><td>{t.side}</td><td>{num(t.entry_fill)}</td><td>{num(t.exit_fill)}</td><td>{t.exit_reason}</td><td>{num(t.net_pnl)}</td><td>{num(t.r_multiple)}</td>
+                  <td>{t.order_steps ? <details><summary>{t.order_steps.every((x) => x.ok) ? 'Simulated: bracket read back in mock' : 'Simulated: protection failure'}</summary>
+                    <ol>{t.order_steps.map((x) => <li key={x.step}>{x.step.replace('_', ' ')}: {x.detail}</li>)}</ol><small>Not sent to Delta. Nothing here is Delta&apos;s confirmation.</small></details> : '—'}</td></tr>))}
               </tbody>
             </table>
           )}

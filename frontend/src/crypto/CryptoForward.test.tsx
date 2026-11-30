@@ -47,20 +47,20 @@ describe('CryptoForward live controls', () => {
     serve(status(false, false, 'OFF', ['the deployment flag DELTA_LIVE_EXECUTION_ENABLED is off']));
     render(<CryptoForward symbol="BTCUSD" resolution="15m" />);
     expect(await screen.findByText(/the deployment flag DELTA_LIVE_EXECUTION_ENABLED is off/)).toBeTruthy();
-    expect(screen.getByText('Delta: OFF')).toBeTruthy();
+    expect(screen.getByText('Delta: LIVE OFF')).toBeTruthy();
     expect(screen.queryByLabelText('Confirmation phrase')).toBeNull(); expect(screen.queryByText(/Kill switch/)).toBeNull();
-    expect(screen.queryByText(/Live: o(n|ff)/)).toBeNull();
+    expect(screen.queryByText(/Live orders: O(N|FF)/)).toBeNull();
   });
 
-  it('flag on but not armed: turning live on needs no typing, only a warning step that names the venue, strategy, quantity cap and leverage', async () => {
-    serve(status(true, false, 'OFF', ['you have not armed live execution']));
+  it('one click turns live on for that test: no dialog, no phrase, and the badge never says armed but blocked', async () => {
+    const off = { id: 't1', name: '5 EMA BTCUSD 5m', symbol: 'BTCUSD', resolution: '5m', status: 'active', contracts: 1, start_time: '2026-11-23T10:00:00Z', last_run_at: null, last_error: null, execute_live: false, label: 'x', summary: null, open_positions: [], trades: [], params: { ema: 5, rr: '3', direction: -1 } };
+    serve(status(true, true, 'ARMED_BUT_BLOCKED', ['no Delta forward test has its live switch on']), { orders: [], blocked_attempts: [] }, [off]);
     render(<CryptoForward symbol="BTCUSD" resolution="15m" />);
-    const arm = await screen.findByRole('button', { name: 'Turn live orders on…' });
-    expect(screen.queryByLabelText('Confirmation phrase')).toBeNull();
-    fireEvent.click(arm);
-    const dialog = await screen.findByRole('dialog', { name: /Turn live orders on for Delta Exchange India/ });
-    expect(within(dialog).getByText(/five_ema_alert/)).toBeTruthy(); expect(within(dialog).getByText(/1 contract per order/)).toBeTruthy(); expect(within(dialog).getByText(/min\(25x/)).toBeTruthy();
-    expect(apiRequest.mock.calls.some((c) => String(c[0]).endsWith('/live/arm'))).toBe(false);          // nothing is armed until the confirmation
+    const toggle = await screen.findByRole('button', { name: 'Live orders: OFF' });
+    expect(screen.getByText('Delta: LIVE OFF')).toBeTruthy(); expect(screen.queryByText(/ARMED BUT BLOCKED/i)).toBeNull();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith('/crypto-delta/live/tests/t1', expect.objectContaining({ method: 'PUT', body: JSON.stringify({ enabled: true }) })));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('armed: shows the kill switch and the per-test Live switch; today never merges blocked attempts into sent orders', async () => {
@@ -70,7 +70,7 @@ describe('CryptoForward live controls', () => {
       [{ id: 't1', name: '5 EMA BTCUSD 5m', symbol: 'BTCUSD', resolution: '5m', status: 'active', contracts: 1, start_time: '2026-11-23T10:00:00Z', last_run_at: null, last_error: null, execute_live: false, label: 'x', summary: null, open_positions: [], params: { ema: 5, rr: '3', direction: -1 } }]);
     render(<CryptoForward symbol="BTCUSD" resolution="15m" />);
     expect(await screen.findByText(/Kill switch/)).toBeTruthy();
-    expect(await screen.findByRole('button', { name: 'Live: off' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Live orders: OFF' })).toBeTruthy();
     expect(screen.getByText(/Today: 1 sent to Delta \(1 rejected by the broker\) · 2 blocked attempts \(never sent\)/)).toBeTruthy();
     expect(screen.queryByText(/Orders off/i)).toBeNull();
     const ledger = screen.getByRole('heading', { name: 'Live order ledger (real orders only)' }).nextElementSibling as HTMLElement;

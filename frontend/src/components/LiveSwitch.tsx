@@ -17,11 +17,20 @@ export function LiveSwitch({ venue }: { venue: VenueState | null | undefined }) 
   const run = async (action: 'arm' | 'disarm') => {
     setBusy(true); setError(null);
     try {
-      await apiRequest(`${PATHS[venue.venue]}/${action}`, { method: 'POST', body: JSON.stringify(action === 'arm' ? { acknowledged: true } : {}) });
+      if (venue.venue === 'delta') await apiRequest('/crypto-delta/live/toggle', { method: 'PUT', body: JSON.stringify({ enabled: action === 'arm' }) });
+      else await apiRequest(`${PATHS[venue.venue]}/${action}`, { method: 'POST', body: JSON.stringify(action === 'arm' ? { acknowledged: true } : {}) });
       await refreshExecutionState(); setConfirming(false);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not change the live switch.'); setConfirming(false); } finally { setBusy(false); }
   };
   const live = venue.effective.state === 'LIVE';
+  if (venue.venue === 'delta') return (
+    <span className="live-switch">
+      <button type="button" className={`live-switch-btn ${live ? 'is-on' : ''}`} disabled={busy} aria-pressed={live} title={explainState(venue)} onClick={() => void run(live ? 'disarm' : 'arm')}>
+        Delta {live ? 'LIVE ON' : 'LIVE OFF'}
+      </button>
+      {error && <span role="alert" className="live-switch-error"> {error}</span>}
+    </span>
+  );
   return (
     <span className="live-switch">
       <button type="button" className={`live-switch-btn ${on ? 'is-on' : ''}`} disabled={busy} aria-pressed={on}
@@ -31,8 +40,8 @@ export function LiveSwitch({ venue }: { venue: VenueState | null | undefined }) 
       </button>
       {on && <button type="button" className="live-switch-unarm" disabled={busy} onClick={() => void run('disarm')} aria-label={`Unarm ${name} live orders`}>Unarm</button>}
       {error && <span role="alert" className="live-switch-error"> {error}</span>}
-      <ArmConfirm open={confirming} venue={name} strategies={venue.strategies.map((s) => s.key)} quantityCap={venue.venue === 'dhan' ? '1 share per order' : '1 contract per order'}
-        leverage={venue.venue === 'delta' ? 'the lower of 25× and the exchange maximum' : undefined} tradingWindow={venue.window.text} busy={busy} onConfirm={() => void run('arm')} onCancel={() => setConfirming(false)} />
+      <ArmConfirm open={confirming} venue={name} strategies={venue.strategies.map((s) => s.key)} quantityCap="1 share per order"
+        tradingWindow={venue.window.text} busy={busy} onConfirm={() => void run('arm')} onCancel={() => setConfirming(false)} />
     </span>
   );
 }

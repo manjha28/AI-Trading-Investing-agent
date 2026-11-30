@@ -26,6 +26,7 @@ from app.delta_execution.intent import DeltaOrderIntent, client_order_id
 from app.models.crypto_delta import CryptoForwardTest, DeltaLiveOrder, DeltaLiveState
 from app.models.delta_scanner import DeltaScanner
 from app.models.execution import ExecutionAuditEvent
+from app.services import telegram
 
 logger = logging.getLogger("delta_execution")
 ClientFactory = Callable[[], DeltaOrderClient]
@@ -207,6 +208,8 @@ def confirm_protection(db: Session, row: DeltaLiveOrder, client_factory: ClientF
             audit(db, row.user_id, "broker_reply", uuid4(), row.client_order_id, row.symbol,
                   {"event": "close unprotected position (reduce-only market)", "ok": reply.ok, "http_status": reply.status_code, "response": reply.body}, _now())
             logger.warning("delta_unprotected_position symbol=%s closed=%s", row.symbol, reply.ok)
+            telegram.send(f"Nexus ALERT: {row.side} {row.symbol} filled WITHOUT stop/target on Delta (wanted stop {row.stop_price.normalize():f}, target {row.target_price.normalize():f}). "
+                          + ("The app closed the position." if reply.ok else "CLOSING FAILED: the position is open and unprotected. Close it on Delta now."))
     except Exception as error:  # noqa: BLE001 - left pending, so the protection pass tries again
         logger.warning("delta_protection_check_failed error_class=%s", type(error).__name__)
         return "pending"
@@ -753,9 +756,35 @@ def disarm(db: Session, user_id: UUID, *, now: datetime | None = None, client_fa
     return state
 
 
+def switch_all_off(db: Session, user_id: UUID, now: datetime, why: str) -> None:
+    """Every per-test and per-scanner Live switch of this user OFF (database only; no call to Delta)."""
+    for model, name in ((CryptoForwardTest, "per-test execute_live"), (DeltaScanner, "per-scanner execute_live")):
+        for item in db.scalars(select(model).where(model.user_id == user_id, model.execute_live.is_(True))):
+            item.execute_live, item.updated_at = False, now
+            audit(db, user_id, "decision", uuid4(), "execute-live", "-", {"event": name, "enabled": False, "id": str(item.id), "why": why}, now)
+
+
+def reset_all_off(db: Session, *, now: datetime | None = None) -> int:
+    """At application start: disarm and switch everything off. Waiting entries are then cancelled by the live loop (not armed). Stops and targets already
+    on Delta, and the check that a filled position holds them, are not affected."""
+    now = now or _now()
+    users = set(db.scalars(select(DeltaLiveState.user_id).where(DeltaLiveState.armed.is_(True))))
+    users |= set(db.scalars(select(CryptoForwardTest.user_id).where(CryptoForwardTest.execute_live.is_(True))))
+    users |= set(db.scalars(select(DeltaScanner.user_id).where(DeltaScanner.execute_live.is_(True))))
+    for user_id in users:
+        switch_all_off(db, user_id, now, "application start")
+        state = get_state(db, user_id)
+        if state.armed:
+            state.armed, state.disarmed_at, state.updated_at = False, now, now
+            audit(db, user_id, "decision", uuid4(), "disarm", "-", {"event": "Delta live execution disarmed", "why": "application start"}, now)
+    db.commit()
+    return len(users)
+
+
 def kill_switch(db: Session, user_id: UUID, client_factory: ClientFactory = DeltaOrderClient, *, now: datetime | None = None) -> dict[str, Any]:
     """Disarm FIRST (so nothing new can be placed), then cancel this app's unfilled orders. Filled positions are reported, never guessed at."""
     now = now or _now()
+    switch_all_off(db, user_id, now, "kill switch")
     disarm(db, user_id, now=now, client_factory=client_factory)
     cancelled, failed, filled = 0, [], []
     for row in db.scalars(select(DeltaLiveOrder).where(DeltaLiveOrder.user_id == user_id, DeltaLiveOrder.status.in_(OPEN))):

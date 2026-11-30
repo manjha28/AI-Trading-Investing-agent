@@ -18,7 +18,7 @@ from app.api.execution import router as execution_router
 from app.api.forward_tests import live_router as dhan_live_router, router as forward_tests_router
 from app.dhan_master_warm import dhan_master_warm_loop
 from app.master_bar_refresh import master_bar_refresh_loop
-from app.forward_test_scheduler import forward_test_loop
+from app.forward_test_scheduler import crypto_paper_loop, forward_test_loop
 from app.api.crypto_delta import router as crypto_delta_router
 from app.api.crypto_delta_live import router as crypto_delta_live_router
 from app.api.dhan_reconciliation import router as dhan_reconciliation_router
@@ -68,6 +68,15 @@ class BrokerCallbackAccessLogFilter(logging.Filter):
 
 
 logging.getLogger("uvicorn.access").addFilter(BrokerCallbackAccessLogFilter())
+
+
+def _delta_live_off_at_start() -> None:
+    from app.delta_execution import service as delta_live
+    try:
+        with Session(engine) as db:
+            delta_live.reset_all_off(db)
+    except Exception:  # noqa: BLE001 - never stops the app starting; the live loop refuses to send unless armed
+        logging.getLogger("delta_execution").exception("delta_live_reset_failed")
 
 
 def _process_sentiment_batch() -> None:
@@ -135,6 +144,8 @@ async def lifespan(_app: FastAPI):
     derivatives_tasks: list = []
     jobs_task = None
     watchdog_task = None
+    if run_background:
+        _delta_live_off_at_start()                                    # owner, 30 Nov: Delta live is OFF after every deploy or restart
     if run_background:
         from app.loop_watchdog import watch_event_loop
         watchdog_task = asyncio.create_task(watch_event_loop())       # logs what blocked the event loop (a blocked loop drops the broker feeds)
@@ -214,6 +225,7 @@ async def lifespan(_app: FastAPI):
         asyncio.get_running_loop().run_in_executor(None, warm_minute_stats, _db_engine)   # so the first Signals visit after a restart does not wait for the count
     if settings.forward_test_enabled and run_background:
         forward_task = _leader(forward_test_loop, 'forward_tests')
+        _leader(crypto_paper_loop, 'crypto_paper')                    # Delta paper tests and scanner, never behind the Dhan pass
         from app.delta_execution.live_loop import delta_live_loop
         _leader(delta_live_loop, 'delta_live')                        # Live crypto tests and scanners act seconds after the candle close
     if fundamentals_feed.feed_configured() and run_background:

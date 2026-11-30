@@ -105,6 +105,12 @@ build and maintain exactly this, and nothing wider:
   `POST /v2/orders/bracket`), reads them back, and closes the position (reduce-only market) if they are not there within
   about 5 seconds. A trigger already passed at the moment of sending is skipped, never chased. Live was disarmed for this
   fix; only the owner re-arms, and one real 1-contract check needs the owner's yes at that time.
+- Owner decision, 30 Nov 2026 (later the same day; supersedes both resting stop-entry items above): the waiting stop entry is
+  withdrawn. The Live test enters at candle close with the stop and target attached, as before. If a filled position is not
+  holding them, the existing auto-close stays and the owner is alerted by Telegram (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`).
+- Owner approval, 30 Nov 2026 (one-click live; "she wants ONE click"): one Live orders toggle arms the account and switches that
+  one forward test live, with no confirmation dialog or phrase (supersedes the dialog in the arming rule for Delta only). Still
+  required: deployment flag, verified email, 2FA-verified session, CSRF, audit row. Everything is OFF after every start.
 - Tests, CI and development NEVER reach a Delta order endpoint (the client refuses under pytest/CI and is
   exercised only against a mocked transport). Agents must not place a real order.
 - Every intent, decision, order request, broker response and fill is written to the append-only audit trail

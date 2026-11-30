@@ -287,6 +287,8 @@ class Settings(BaseSettings):
     delta_effective_leverage_cap: int = 25          # lowers the live effective-leverage limit (order value / wallet); never above the 25x hard cap in app/delta_execution/policy.py
     delta_live_execution_enabled: bool = False      # layer 1 of 3 for Delta live orders; off everywhere unless the owner sets it
     delta_api_key: SecretStr | None = None
+    telegram_bot_token: SecretStr | None = None          # owner alerts; backend secret, never logged or returned
+    telegram_chat_id: str | None = None
     delta_api_secret: SecretStr | None = None
     forward_test_enabled: bool = True
     master_bar_refresh_enabled: bool = True

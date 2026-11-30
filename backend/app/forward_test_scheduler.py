@@ -57,18 +57,6 @@ def run_pass(now: datetime | None = None) -> dict[str, int]:
             result = ft_service.run_once(db, ft, now, client_factory=(lambda uid: ft_service.build_client(db, uid)) if ft.execute_live else None)
             failed += bool(result["error"])
             done += 1
-        try:                                                  # Delta paper tests run 24x7, once per closed candle; they never place an order
-            from app.crypto_delta import forward as crypto_forward
-            crypto_forward.run_pass(db, now)
-        except Exception:  # noqa: BLE001
-            db.rollback()
-            logger.exception("crypto_forward_pass_failed")
-        try:                                                  # the multi-perpetual paper scanner: paper only, no order path
-            from app.delta_scanner import service as scanner_service
-            scanner_service.run_pass(db, now)
-        except Exception:  # noqa: BLE001
-            db.rollback()
-            logger.exception("delta_scanner_pass_failed")
         for user_id in set(db.scalars(select(DhanLiveOrder.user_id).where(DhanLiveOrder.status.in_(OPEN)))):
             try:
                 reconcile(db, user_id, lambda uid: ft_service.build_client(db, uid), now=now)
@@ -88,3 +76,37 @@ async def forward_test_loop() -> None:
         except Exception:  # noqa: BLE001
             logger.exception("forward_test_loop_failed")
         await asyncio.sleep(settings.forward_test_interval_seconds)
+
+
+PAPER_CHECK_SECONDS = 10                        # each test and scanner is still run once per closed candle; this is only how soon the close is noticed
+
+
+def run_paper_pass(now: datetime | None = None) -> None:
+    """Delta paper tests and the paper scanner (24x7, never an order). Separate from the Dhan pass, which can take many minutes on a large universe and
+    left these waiting behind it (30 Nov 2026)."""
+    now = now or datetime.now(timezone.utc)
+    with Session(engine) as db:
+        try:
+            from app.crypto_delta import forward as crypto_forward
+            crypto_forward.run_pass(db, now)
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("crypto_forward_pass_failed")
+        try:
+            from app.delta_scanner import service as scanner_service
+            scanner_service.run_pass(db, now)
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("delta_scanner_pass_failed")
+
+
+async def crypto_paper_loop() -> None:
+    while True:
+        try:
+            if settings.forward_test_enabled:
+                await asyncio.to_thread(run_paper_pass)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("crypto_paper_loop_failed")
+        await asyncio.sleep(PAPER_CHECK_SECONDS)

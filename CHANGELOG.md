@@ -317,3 +317,4 @@
 - 30 Nov 2026: Alpha Discovery Lab stages 1-4 (research only): sources, strategy catalogue and frozen design; nothing tested.
 - 30 Nov 2026: EPES research design frozen (two score versions); not run.
 - 2026-11-30: Delta stop-entry fix: no bracket fields on the waiting order; stop and target added to the position after the fill, read back, else closed; passed triggers skipped; untriggered orders read with states=open,pending.
+- 2026-11-30: Delta live back to entry at candle close with stop and target attached (waiting stop entry withdrawn); Telegram alert if they are missing; one-click Live orders toggle, off after every start; Delta paper tests run in their own loop; simulated order steps on paper trades.
