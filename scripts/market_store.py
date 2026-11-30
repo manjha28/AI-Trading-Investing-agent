@@ -23,7 +23,7 @@ VM = os.environ.get("NEXUS_VM", "nexus@34.14.221.23")
 SSH = f"ssh -i {Path.home() / '.ssh' / 'nexus_vm'} -o BatchMode=yes"
 REMOTE = "/opt/nexus/data/market"
 LOCAL = Path(os.environ.get("MARKET_STORE_LOCAL", "/tmp/market_store"))
-NAME = re.compile(r"^[A-Za-z0-9_&.\-]+$")
+NAME = re.compile(r"^[\w&.\-]+$")          # some Binance symbols are not ASCII
 
 
 def _rel(source: str, symbol: str, resolution: str) -> str:
