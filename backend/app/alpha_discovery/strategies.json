@@ -1,0 +1,291 @@
+[
+ {
+  "id": "AD-01",
+  "name": "Donchian ensemble trend",
+  "category": "trend",
+  "sources": [
+   "S01",
+   "S02",
+   "S03"
+  ],
+  "rationale": "Slow diffusion of information and forced position building make large moves persist",
+  "market": "top 20 by trailing 30-day volume, point in time",
+  "timeframe": "1d",
+  "entry": "For each lookback n in {5,10,20,30,60,90,150,250,360}: signal on when close = highest close of last n days; position = share of lookbacks on",
+  "exit": "Each lookback exits on close below its trailing stop = max(previous stop, midpoint of the n-day high-low close channel)",
+  "stop": "the trailing stop",
+  "sizing": "volatility target 25% a year per coin (30-day realised), capped 2x, daily rebalance when weight changes by more than 20%",
+  "evidence_grade": "B",
+  "reproducibility": "partial: stop and sizing details are our reading",
+  "weaknesses": "Long only; bull-market dependent; our data is only 2 years so 360-day lookbacks start late",
+  "variants": [
+   "long only",
+   "long/short mirror"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-02",
+  "name": "BTC-residual momentum",
+  "category": "relative strength",
+  "sources": [
+   "S05",
+   "S07"
+  ],
+  "rationale": "Under-reaction to coin-specific news after removing the market move",
+  "market": "top 40 liquid",
+  "timeframe": "1d, weekly rebalance",
+  "entry": "Rank by 14-day return minus beta x BTC return (beta 60 days), divided by residual volatility; long top fifth, short bottom fifth",
+  "exit": "next weekly rebalance",
+  "stop": "none; liquidation check at 2x",
+  "sizing": "dollar neutral, equal risk",
+  "evidence_grade": "B",
+  "reproducibility": "yes",
+  "weaknesses": "Plain cross-sectional momentum already failed here; this differs by removing BTC beta",
+  "variants": [
+   "14 days",
+   "30 days"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-03",
+  "name": "Liquidity-split daily reversal/momentum",
+  "category": "reversal",
+  "sources": [
+   "S06",
+   "S33",
+   "S20"
+  ],
+  "rationale": "Liquidity providers are paid in thin coins; large coins trend",
+  "market": "all eligible, split at the median of trailing volume",
+  "timeframe": "1d",
+  "entry": "Thin half: long yesterday's bottom fifth, short top fifth. Liquid half: the reverse",
+  "exit": "next daily close",
+  "stop": "none",
+  "sizing": "dollar neutral, equal weight",
+  "evidence_grade": "B",
+  "reproducibility": "yes",
+  "weaknesses": "Edge sits where spread and slippage are worst",
+  "variants": [
+   "thin reversal",
+   "liquid momentum"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-04",
+  "name": "Cross-sectional funding carry",
+  "category": "carry",
+  "sources": [
+   "S09",
+   "S10",
+   "S11",
+   "S12",
+   "S16"
+  ],
+  "rationale": "Longs or shorts pay to keep crowded leverage; the payer's coin underperforms",
+  "market": "all eligible with funding history",
+  "timeframe": "8h data, weekly rebalance",
+  "entry": "Rank by mean funding over the last 3 days; long lowest fifth, short highest fifth",
+  "exit": "next weekly rebalance",
+  "stop": "none",
+  "sizing": "dollar neutral, equal weight, funding paid and received at actual rates",
+  "evidence_grade": "B",
+  "reproducibility": "yes",
+  "weaknesses": "Our earlier short-the-highest-funding basket depended on a few small coins; carry is decaying (S11)",
+  "variants": [
+   "3 days",
+   "7 days"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-05",
+  "name": "Crowded-leverage fade",
+  "category": "crowding",
+  "sources": [
+   "S30",
+   "S16"
+  ],
+  "rationale": "Fast OI growth with extreme funding marks late, fragile positioning",
+  "market": "all eligible with OI and funding",
+  "timeframe": "1h",
+  "entry": "Short when funding is above its 30-day 90th percentile AND OI rose more than 15% in 24h AND close breaks below the prior 12h low (mirror for longs)",
+  "exit": "24 hours, or funding back to its median",
+  "stop": "1.5 ATR(14) beyond the 24h extreme",
+  "sizing": "0.5% risk per trade",
+  "evidence_grade": "C",
+  "reproducibility": "yes",
+  "weaknesses": "OI units and gaps need checking; trade count may be small",
+  "variants": [
+   "15% OI",
+   "25% OI"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-06",
+  "name": "Forced-liquidation reversal",
+  "category": "reversal",
+  "sources": [
+   "S25",
+   "S26",
+   "S30"
+  ],
+  "rationale": "A sharp move with a collapse in OI is forced closing, which overshoots",
+  "market": "all eligible with OI",
+  "timeframe": "1h",
+  "entry": "Long when the 1h return is below -3 ATR AND OI fell more than 5% in that hour AND the next bar closes up (mirror for shorts)",
+  "exit": "12 bars or return to the pre-move close",
+  "stop": "below the cascade low",
+  "sizing": "0.5% risk per trade",
+  "evidence_grade": "C",
+  "reproducibility": "yes",
+  "weaknesses": "OI drop is a proxy, not liquidation prints; fills are worst exactly then",
+  "variants": [
+   "5% OI drop",
+   "10% OI drop"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-07",
+  "name": "OI-confirmed breakout",
+  "category": "trend",
+  "sources": [
+   "S30"
+  ],
+  "rationale": "A breakout with new positions behind it is more likely to continue than a short-covering one",
+  "market": "all eligible with OI",
+  "timeframe": "4h",
+  "entry": "Close beyond the 20-bar high/low AND OI up more than 5% over those 6 bars; compared with the same breakout without the OI condition",
+  "exit": "10-bar opposite channel",
+  "stop": "2 ATR trail",
+  "sizing": "0.5% risk per trade",
+  "evidence_grade": "C",
+  "reproducibility": "yes",
+  "weaknesses": "Overlaps AD-01; only the OI increment matters",
+  "variants": [
+   "with OI",
+   "without (control)"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-08",
+  "name": "Lottery (MAX) cross-section",
+  "category": "behavioural",
+  "sources": [
+   "S28",
+   "S29"
+  ],
+  "rationale": "Demand for lottery-like coins overprices them",
+  "market": "all eligible above the liquidity floor",
+  "timeframe": "1d, weekly rebalance",
+  "entry": "Short the fifth with the largest single-day gain in the past 7 days, long the smallest",
+  "exit": "next weekly rebalance",
+  "stop": "none; 2x liquidation check",
+  "sizing": "dollar neutral",
+  "evidence_grade": "B",
+  "reproducibility": "yes",
+  "weaknesses": "Sources disagree on the sign; we fix the lottery direction in advance",
+  "variants": [
+   "7-day MAX",
+   "30-day MAX"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-09",
+  "name": "Intraday time-series momentum",
+  "category": "intraday",
+  "sources": [
+   "S27"
+  ],
+  "rationale": "Late-session hedging and liquidity provision follow the early move",
+  "market": "BTC, ETH, SOL, XRP",
+  "timeframe": "30m",
+  "entry": "Sign of the first 30 minutes after 00:00 UTC, entered for the last 30 minutes of the UTC day, only when that first bar's volume is in the top third of 30 days",
+  "exit": "day close",
+  "stop": "1 ATR",
+  "sizing": "0.5% risk per trade",
+  "evidence_grade": "B",
+  "reproducibility": "partial: sessions adapted to a 24h market",
+  "weaknesses": "One trade a day against about 14 bps round trip",
+  "variants": [
+   "volume filter",
+   "no filter (control)"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-10",
+  "name": "Weakness after a BTC expansion (original)",
+  "category": "relative strength",
+  "sources": [
+   "original"
+  ],
+  "rationale": "Coins that cannot rally with a strong BTC day have sellers waiting; they underperform once the impulse fades",
+  "market": "top 40 liquid",
+  "timeframe": "1d",
+  "entry": "After BTC gains more than 4% in a day, short the fifth of coins with the weakest same-day return relative to beta, long BTC for the same notional",
+  "exit": "3 days",
+  "stop": "none",
+  "sizing": "market neutral",
+  "evidence_grade": "C",
+  "reproducibility": "yes",
+  "weaknesses": "Few BTC events in 2 years",
+  "variants": [
+   "4% day",
+   "6% day"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ },
+ {
+  "id": "AD-11",
+  "name": "Funding and price disagreement (original)",
+  "category": "carry/trend",
+  "sources": [
+   "original",
+   "S09"
+  ],
+  "rationale": "Positive funding while price falls means longs are paying to hold a losing position and must eventually sell",
+  "market": "all eligible with funding",
+  "timeframe": "4h",
+  "entry": "Short when 3-day return < -5% and 3-day mean funding is above its 30-day 75th percentile (mirror long)",
+  "exit": "3 days",
+  "stop": "2 ATR",
+  "sizing": "0.5% risk per trade",
+  "evidence_grade": "C",
+  "reproducibility": "yes",
+  "weaknesses": "May be momentum in disguise; compared with momentum alone",
+  "variants": [
+   "with funding",
+   "momentum alone (control)"
+  ],
+  "backtest_status": "not tested",
+  "label": "RESEARCH_ONLY",
+  "discovered": "2026-11-30"
+ }
+]

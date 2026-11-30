@@ -314,3 +314,4 @@
 - 30 Nov 2026: Signals > Test one strategy: "results" view in plain words from the stored backtest (verdict, four figures, balance and drawdown, where the money went, trust box, monthly table, paged trades with a candle chart); CSV is now a small link at the end.
 - 30 Nov 2026: Test one strategy lists saved backtests first; opening one shows it full width with the plain results and the trade chart.
 - 30 Nov 2026: Test one strategy is laid out like the crypto Strategy Lab (setup, opened result, previous backtests with open and delete); the list no longer loads whole results.
+- 30 Nov 2026: Alpha Discovery Lab stages 1-4 (research only): sources, strategy catalogue and frozen design; nothing tested.
