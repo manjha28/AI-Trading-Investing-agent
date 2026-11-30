@@ -275,9 +275,14 @@ def test_backtest_runs_on_one_minute_data_and_is_reproducible(client, engine):
     edited = definition(iid, indicators=[{"alias": "f", "indicator": "ema", "params": {"length": 3}, "timeframe": "5m"}, {"alias": "s", "indicator": "ema", "params": {"length": 9}, "timeframe": "5m"}])
     post(client, f"/strategies/{sid}/versions", {"definition": edited}, 201)
     again = client.get(f"{API}/backtests/{a['id']}").json()
+    row = next(x for x in client.get(f"{API}/backtests").json() if x["id"] == a["id"])          # the list carries headlines, never the megabytes of trades
+    assert row["strategy_name"] and row["symbols"] and row["metrics"]["total_trades"] == a["result"]["metrics"]["total_trades"] and "result" not in row
     assert again["strategy_version"] == 1 and again["result"]["trades"] == a["result"]["trades"]
     with Session(engine) as db:
         assert db.scalar(select(BacktestRun).where(BacktestRun.id == UUID(a["id"]))).definition_hash == a["definition_hash"]
+    assert client.delete(f"{API}/backtests/{a['id']}").status_code == 403                          # deleting needs CSRF
+    gone = client.delete(f"{API}/backtests/{a['id']}", headers={"X-CSRF-Token": client.cookies.get("csrf_token")})
+    assert gone.status_code == 204 and client.get(f"{API}/backtests/{a['id']}").status_code == 404
 
 
 def test_backtest_refuses_instruments_with_insufficient_or_bad_data(client, engine):

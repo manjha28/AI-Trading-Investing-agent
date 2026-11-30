@@ -141,7 +141,7 @@ export type SingleResult = {
 export type RunRow = {
   id: string; strategy_id: string; strategy_version: number; kind: string; status: 'queued' | 'running' | 'completed' | 'failed'; progress: number; created_at: string;
   finished_at: string | null; error: string | null; engine_version: string; indicator_version: string; definition_hash: string; config: Record<string, unknown>;
-  metrics: Metrics | null; headline: Record<string, unknown>; result?: Record<string, unknown> & Partial<SingleResult>; definition_snapshot?: Definition; provenance?: unknown;
+  metrics: Metrics | null; headline: Record<string, unknown>; strategy_name?: string; symbols?: string[]; result?: Record<string, unknown> & Partial<SingleResult>; definition_snapshot?: Definition; provenance?: unknown;
 };
 
 export type ProviderCoverage = { provider: string; start: string; end: string; last_served: string | null; minutes_per_session: number; label: string; sessions_matching: number; sessions_examined: number };

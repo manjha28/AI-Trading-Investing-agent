@@ -231,31 +231,46 @@ export function BacktestResults({ history, onCsv, exporting }: { history: RunRow
   );
 }
 
-/** The saved backtests of the chosen strategy, with their headline figures. Clicking one opens it full width. */
-export function RunList({ history, onOpen, opening }: { history: RunRow[]; onOpen: (id: string) => void; opening: string | null }) {
-  const done = history.filter((h) => h.status === 'completed');
-  if (!done.length) return <Empty title="No backtest has been stored for this strategy">Choose instruments and dates, then press "Run backtest". The results will appear here.</Empty>;
-  const kind: Record<string, string> = { single: 'Single run', is_oos: 'In-sample vs out-of-sample', walk_forward: 'Walk-forward', sensitivity: 'Parameter sensitivity' };
+const KIND: Record<string, string> = { single: 'Single run', is_oos: 'In-sample vs out-of-sample', walk_forward: 'Walk-forward', sensitivity: 'Parameter sensitivity' };
+
+/** Previous backtests, newest first, as in the crypto Strategy Lab: open one for its full results, or delete it. */
+export function RunList({ history, onOpen, onDelete, opening, selected }: {
+  history: RunRow[]; onOpen: (id: string) => void; onDelete: (id: string) => void; opening: string | null; selected?: string;
+}) {
+  const [confirm, setConfirm] = useState<string | null>(null);
   return (
-    <section className="sl-card" aria-label="Your backtests">
-      <h4>Your backtests</h4>
-      <p className="sl-muted">Click one to open its full results and trade charts. Hypothetical results, not your portfolio.</p>
-      <table className="sl-table sl-compact bt-runs">
-        <thead><tr><th>Run on</th><th>Type</th><th>Period tested</th><th className="sl-r">Trades</th><th className="sl-r">Win rate</th><th className="sl-r">Net result</th><th /></tr></thead>
-        <tbody>{done.map((h) => {
-          const c = h.config as { start?: string; end?: string };
-          const m = h.metrics ?? {};
-          const net = m.net_profit === undefined || m.net_profit === null ? null : Number(m.net_profit);
-          return (
-            <tr key={h.id} className="sl-click" onClick={() => onOpen(h.id)}>
-              <td>{fmtTime(h.created_at)}</td><td>{kind[h.kind] ?? h.kind}</td><td>{c.start && c.end ? `${day(c.start)} to ${day(c.end.slice(0, 10))}` : '—'}</td>
-              <td className="sl-r">{m.total_trades ?? '—'}</td><td className="sl-r">{m.win_rate === undefined || m.win_rate === null ? '—' : `${(Number(m.win_rate) * 100).toFixed(1)}%`}</td>
-              <td className={`sl-r ${net === null ? '' : net > 0 ? 'sl-pos' : 'sl-neg'}`}>{rupees(net, true)}</td>
-              <td><button type="button" className="sl-link" disabled={opening !== null} onClick={(e) => { e.stopPropagation(); onOpen(h.id); }}>{opening === h.id ? 'Opening…' : 'Open'}</button></td>
-            </tr>
-          );
-        })}</tbody>
-      </table>
+    <section className="sl-card" aria-label="Previous backtests">
+      <h4>Previous backtests <span className="sl-muted">({history.length})</span></h4>
+      {!history.length ? <Empty title="No backtests yet">Choose a strategy, stocks and dates above, then press "Run backtest".</Empty> : (
+        <div className="sl-scroll" role="region" aria-label="Backtest history" tabIndex={0}>
+          <table className="sl-table sl-compact bt-runs">
+            <thead><tr><th>Run on</th><th>Strategy</th><th>Stocks</th><th>Period tested</th><th className="sl-r">Trades</th><th className="sl-r">Win rate</th><th className="sl-r">Net result</th><th>Status</th><th /><th /></tr></thead>
+            <tbody>{history.map((h) => {
+              const c = h.config as { start?: string; end?: string };
+              const m = h.metrics ?? {};
+              const net = m.net_profit === undefined || m.net_profit === null ? null : Number(m.net_profit);
+              const symbols = h.symbols ?? [];
+              const name = h.strategy_name ?? '—';
+              return (
+                <tr key={h.id} className={selected === h.id ? 'bt-picked' : ''}>
+                  <td>{fmtTime(h.created_at)}</td>
+                  <td>{name}{h.kind !== 'single' && <small className="sl-muted"> · {KIND[h.kind] ?? h.kind}</small>}</td>
+                  <td title={symbols.join(', ')}>{symbols.length ? `${symbols.slice(0, 2).join(', ')}${symbols.length > 2 ? ` +${symbols.length - 2}` : ''}` : '—'}</td>
+                  <td>{c.start && c.end ? `${day(c.start)} to ${day(c.end.slice(0, 10))}` : '—'}</td>
+                  <td className="sl-r">{m.total_trades ?? '—'}</td>
+                  <td className="sl-r">{m.win_rate === undefined || m.win_rate === null ? '—' : `${(Number(m.win_rate) * 100).toFixed(1)}%`}</td>
+                  <td className={`sl-r ${net === null ? '' : net > 0 ? 'sl-pos' : 'sl-neg'}`}>{rupees(net, true)}</td>
+                  <td title={h.error ?? ''}>{h.status === 'completed' ? 'hypothetical' : h.status}</td>
+                  <td>{h.status === 'completed' && <button type="button" className="sl-link" disabled={opening !== null} onClick={() => onOpen(h.id)}>{opening === h.id ? 'Opening…' : 'Open'}</button>}</td>
+                  <td>{h.status === 'queued' || h.status === 'running' ? null : confirm === h.id
+                    ? <span role="group" aria-label="Confirm delete"><button type="button" className="sl-link sl-neg" onClick={() => { setConfirm(null); onDelete(h.id); }}>Delete for good</button> <button type="button" className="sl-link" onClick={() => setConfirm(null)}>Keep</button></span>
+                    : <button type="button" className="sl-link" aria-label={`Delete ${name} run`} onClick={() => setConfirm(h.id)}>Delete</button>}</td>
+                </tr>
+              );
+            })}</tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }

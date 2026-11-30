@@ -268,7 +268,10 @@ fieldset.sl-card { margin: 0; } .sl-card legend { padding: 0 6px; font-weight: 6
 .bt-svg .bt-level { stroke-width: 1; stroke-dasharray: 5 4; } .bt-svg .bt-entry { stroke: var(--link); } .bt-svg .bt-exit { stroke: var(--caution); } .bt-svg .bt-stop { stroke: var(--negative); }
 .bt-legend { display: flex; gap: 14px; margin: 6px 0 0; font-size: 11px; } .bt-legend .bt-entry { color: var(--link); } .bt-legend .bt-exit { color: var(--caution); } .bt-legend .bt-stop { color: var(--negative); }
 .bt-csv { font-size: 11px; }
-/* An opened backtest takes the whole width; "Back to backtests" brings the settings back. */
-.sl-bt-layout.sl-bt-open { grid-template-columns: minmax(0, 1fr); }
-.sl-bt-layout.sl-bt-open > .sl-config { display: none; }
-.bt-runs { width: 100%; }
+/* Laid out like the crypto Strategy Lab (owner, 30 Nov): setup across the top, the opened result below it, then previous backtests. */
+.sl-bt-layout.sl-bt-stack { grid-template-columns: minmax(0, 1fr) !important; }
+.sl-bt-stack > .sl-config { position: static; max-height: none; overflow: visible; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px 18px; align-items: start; }
+.sl-bt-stack > .sl-config > h3, .sl-bt-stack > .sl-config > .sl-preflight, .sl-bt-stack > .sl-config > .sl-actions, .sl-bt-stack > .sl-config > .sl-quality, .sl-bt-stack > .sl-config > .sl-disclaimer { grid-column: 1 / -1; }
+.sl-bt-stack > .sl-config .sl-form-section { border-bottom: 0; }
+.bt-result-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--border-strong); padding-top: 10px; }
+.bt-runs { width: 100%; } .bt-runs tr.bt-picked { background: var(--surface-2); }

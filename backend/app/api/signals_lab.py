@@ -17,7 +17,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.api.auth import require_csrf
 from app.api.strategies import require_verified_session
@@ -601,10 +601,37 @@ def start_backtest(body: BacktestBody, active_session: UserSession = Depends(req
 @router.get("/backtests")
 def list_backtests(strategy_id: UUID | None = None, limit: int = Query(default=30, ge=1, le=100), active_session: UserSession = Depends(require_verified_session),
                    db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    q = select(BacktestRun).where(BacktestRun.user_id == active_session.user_id)
+    """Saved runs with their headline figures only. A stored result is megabytes (every trade), so the list never loads it whole."""
+    parts = ("metrics", "dataset", "in_sample", "out_of_sample", "oos_total_trades", "oos_net_profit")
+    q = (select(BacktestRun, Strategy.name, *[BacktestRun.result[k] for k in parts])
+         .join(Strategy, Strategy.id == BacktestRun.strategy_id)
+         .options(defer(BacktestRun.result), defer(BacktestRun.definition_snapshot), defer(BacktestRun.provenance))
+         .where(BacktestRun.user_id == active_session.user_id))
     if strategy_id:
         q = q.where(BacktestRun.strategy_id == strategy_id)
-    return [_summary_of(r) for r in db.scalars(q.order_by(BacktestRun.created_at.desc()).limit(limit))]
+    out = []
+    for run, name, *values in db.execute(q.order_by(BacktestRun.created_at.desc()).limit(limit)):
+        got = dict(zip(parts, values))
+        out.append({"id": str(run.id), "strategy_id": str(run.strategy_id), "strategy_name": name, "strategy_version": run.strategy_version, "kind": run.kind, "status": run.status,
+                    "progress": run.progress, "created_at": run.created_at.isoformat(), "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+                    "error": run.error, "engine_version": run.engine_version, "indicator_version": run.indicator_version, "definition_hash": run.definition_hash,
+                    "config": run.config, "metrics": got["metrics"], "headline": {k: got[k] for k in parts[2:] if got[k] is not None},
+                    "symbols": [x.get("symbol") for x in ((got["dataset"] or {}).get("instruments") or [])], "disclaimer": DISCLAIMER})
+    return out
+
+
+@router.delete("/backtests/{run_id}", status_code=204)
+def delete_backtest(run_id: UUID, active_session: UserSession = Depends(require_verified_session), _: UserSession = Depends(require_csrf),
+                    db: Session = Depends(get_db)) -> Response:
+    """Remove one saved backtest of the owner. It is hypothetical research output: no portfolio, signal or order refers to it."""
+    run = db.scalar(select(BacktestRun).where(BacktestRun.id == run_id, BacktestRun.user_id == active_session.user_id))
+    if run is None:
+        raise HTTPException(404, "Backtest not found")
+    if run.status in ("queued", "running"):
+        raise HTTPException(409, "This backtest is still running.")
+    db.delete(run)
+    db.commit()
+    return Response(status_code=204)
 
 
 def _csv_safe(value: str) -> str:

@@ -60,9 +60,23 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
   const [opening, setOpening] = useState<string | null>(null);
   const openRun = (id: string) => {
     setOpening(id); setError(null);
-    lab<RunRow>(`/backtests/${id}`).then((r) => { setRun(r); setView('results'); }).catch((e) => setError(messageOf(e))).finally(() => setOpening(null));
+    lab<RunRow>(`/backtests/${id}`).then((r) => { if (r.strategy_id) setSid(r.strategy_id); setRun(r); setConfirmDelete(false); setView('results'); }).catch((e) => setError(messageOf(e))).finally(() => setOpening(null));
   };
+  const refreshHistory = () => { lab<RunRow[]>('/backtests?limit=100').then(setHistory).catch(() => undefined); };
+  useEffect(refreshHistory, []);
   useEffect(() => { setRun((cur) => (cur && cur.strategy_id !== undefined && cur.strategy_id !== sid ? null : cur)); }, [sid]);
+  const resultRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (run?.status === 'completed') resultRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' }); }, [run?.id, run?.status]);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const removeRun = async (id: string) => {
+    setError(null);
+    try {
+      await lab(`/backtests/${id}`, { method: 'DELETE' });
+      setConfirmDelete(false);
+      setRun((cur) => (cur?.id === id ? null : cur));
+      refreshHistory();
+    } catch (e) { setError(messageOf(e)); }
+  };
 
   useEffect(() => { if (initialStrategyId) setSid(initialStrategyId); }, [initialStrategyId]);
   useEffect(() => { if (!sid && intraday[0]) setSid(intraday[0].id); }, [intraday, sid]);
@@ -79,7 +93,6 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
       setChosen(u);
       setProfile('');
     }).catch((e) => live && setError(messageOf(e)));
-    lab<RunRow[]>(`/backtests?strategy_id=${sid}`).then((r) => live && setHistory(r)).catch(() => undefined);
     return () => { live = false; };
   }, [sid]);
 
@@ -131,7 +144,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
     lab<RunRow>(`/backtests/${id}`).then((r) => {
       setRun(r);
       if (r.status === 'queued' || r.status === 'running') timer.current = setTimeout(() => poll(id), POLL_MS);
-      else { setBusy(false); if (sid) lab<RunRow[]>(`/backtests?strategy_id=${sid}`).then(setHistory).catch(() => undefined); onUsed(); }
+      else { setBusy(false); refreshHistory(); onUsed(); }
     }).catch((e) => { setBusy(false); setError(messageOf(e)); });
   };
 
@@ -187,7 +200,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
 
   return (
     <div className="sl-backtest">
-      <div className={`sl-bt-layout${run?.status === 'completed' ? ' sl-bt-open' : ''}`}>
+      <div className="sl-bt-layout sl-bt-stack">
         <aside className="sl-card sl-config" aria-label="Backtest configuration">
           <h3>Configuration</h3>
           <section className="sl-form-section" aria-label="Strategy">
@@ -258,10 +271,18 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
             <div className="sl-progress" role="progressbar" aria-valuenow={run.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Backtest progress"><div style={{ width: `${Math.max(8, run.progress)}%` }} /><span>{run.status} · evaluating 1-minute candles…</span></div>
           )}
           {run?.status === 'failed' && <Notice tone="bad">Backtest failed: {run.error}</Notice>}
-          {!run && <RunList history={history} onOpen={openRun} opening={opening} />}
-          {!run && history.some((h) => h.status === 'completed') && <p><button type="button" className="sl-link bt-csv" disabled={exporting} onClick={exportReports}>{exporting ? 'Preparing CSV…' : 'Download completed reports (CSV)'}</button></p>}
-          {run?.status === 'completed' && <p><button type="button" onClick={() => setRun(null)}>← Back to backtests</button></p>}
           {!run && !error && <PreRunPanel pre={pre} profile={activeProfile ?? null} overrides={overrides} slip={slip} maxMissing={maxMissing} window={{ start, end }} />}
+          {run?.status === 'completed' && (
+            <div className="bt-result-head" ref={resultRef}>
+              <h3>Result · {history.find((h) => h.id === run.id)?.strategy_name ?? detail?.name ?? ''} <span className="sl-muted">· run {fmtTime(run.created_at)} · hypothetical</span></h3>
+              <span>
+                <button type="button" onClick={() => setRun(null)}>Close</button>{' '}
+                {confirmDelete
+                  ? <span role="group" aria-label="Confirm delete this run"><button type="button" className="sl-link sl-neg" onClick={() => void removeRun(run.id)}>Delete this run for good</button> <button type="button" className="sl-link" onClick={() => setConfirmDelete(false)}>Keep</button></span>
+                  : <button type="button" className="sl-link" onClick={() => setConfirmDelete(true)}>Delete this run</button>}
+              </span>
+            </div>
+          )}
           {run?.status === 'completed' && result && (result as { mode?: string }).mode === 'scalp_hold' && <ScalpHoldView r={result as unknown as ScalpHoldResult} />}
           {run?.status === 'completed' && result && (result as { mode?: string }).mode !== 'scalp_hold' && (
             <>
@@ -272,7 +293,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
               </nav>
               <p className="sl-muted">{run.kind !== 'single' ? KIND_LABEL[run.kind as Kind] : 'Single run'} · strategy v{run.strategy_version} · engine {run.engine_version} · indicators {run.indicator_version} · definition <code>{run.definition_hash.slice(0, 10)}</code></p>
               {single && single.options_report && view === 'options' && <OptionsReportView r={single.options_report} />}
-              {single && view === 'results' && <><BacktestResults history={[run, ...history.filter((h) => h.id !== run.id)]} onCsv={exportReports} exporting={exporting} /><TradePlot trades={single.trades} /></>}
+              {single && view === 'results' && <><BacktestResults history={[run, ...history.filter((h) => h.id !== run.id && h.strategy_id === run.strategy_id)]} onCsv={exportReports} exporting={exporting} /><TradePlot trades={single.trades} /></>}
               {single && view === 'summary' && <Summary r={single} />}
               {single && view === 'chart' && <TradePlot trades={single.trades} />}
               {single && view === 'equity' && (
@@ -299,6 +320,8 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
             </>
           )}
         </div>
+        <RunList history={history} onOpen={openRun} onDelete={(id) => void removeRun(id)} opening={opening} selected={run?.id} />
+        {history.some((h) => h.status === 'completed' && h.strategy_id === sid) && <p><button type="button" className="sl-link bt-csv" disabled={exporting} onClick={exportReports}>{exporting ? 'Preparing CSV…' : 'Download completed reports (CSV)'}</button></p>}
       </div>
     </div>
   );
