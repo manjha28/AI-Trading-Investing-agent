@@ -549,3 +549,19 @@ def r3_paper_status(active_session: UserSession = Depends(require_verified_sessi
         if last is None:
             return {"stale": True, "error": reason, "fetched_at": None}
         return {**last, "stale": True, "error": reason, "fetched_at": _lab_cache["at"].isoformat()}
+
+
+@router.get("/five-ema-frozen")
+def five_ema_frozen_view(active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """The frozen 5 EMA short paper test: summaries and the latest signals. Read only; hypothetical."""
+    from app.crypto_delta import five_ema_frozen as frozen
+    from app.models.five_ema_paper import FiveEmaFrozenSignal
+
+    rows = list(db.scalars(select(FiveEmaFrozenSignal).where(FiveEmaFrozenSignal.user_id == active_session.user_id).order_by(FiveEmaFrozenSignal.signal_time.desc())))
+    text = lambda v: None if v is None else format(v.normalize(), "f")
+    latest = [{"variant": r.variant, "signal_time": r.signal_time.isoformat(), "status": r.status, "entry_level": text(r.entry_level), "fill": text(r.fill_price), "stop": text(r.stop_price),
+               "target": text(r.target_price), "exit_reason": r.exit_reason, "gross_bps": text(r.gross_bps), "net_bps_1": text(r.net_bps_1), "r": text(r.r_multiple)} for r in rows[:20]]
+    return {"label": frozen.LABEL, "code_hash": frozen.code_hash(), "frozen_on": frozen.FROZEN_ON, "symbol": frozen.SYMBOL, "resolution": "5m", "paper_only": True,
+            "min_trades": frozen.MIN_TRADES, "review_at": frozen.REVIEW_AT, "rule": frozen.RULE,
+            "variants": [{"variant": f"{rr}R"} | frozen.summarise([r for r in rows if r.variant == f"{rr}R"]) for rr in frozen.TARGETS], "latest": latest,
+            "disclaimer": "Hypothetical paper results. Decision support, not investment advice. This test cannot send an order."}

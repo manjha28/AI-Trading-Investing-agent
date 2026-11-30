@@ -98,6 +98,12 @@ def run_paper_pass(now: datetime | None = None) -> None:
         except Exception:  # noqa: BLE001
             db.rollback()
             logger.exception("delta_scanner_pass_failed")
+        try:                                                  # the frozen 5 EMA short, paper only; once per 5-minute candle
+            from app.crypto_delta import five_ema_frozen
+            five_ema_frozen.run_pass(db, now)
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("five_ema_frozen_pass_failed")
 
 
 async def crypto_paper_loop() -> None:
