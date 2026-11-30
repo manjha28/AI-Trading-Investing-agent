@@ -1,9 +1,11 @@
 """Download only what the market store does not already hold for Delta: hourly funding and open interest, and 15m candles for coins without them.
 
-Public endpoints, no credentials. Run: PYTHONPATH=scripts python3 backend/app/alpha_discovery/fetch.py"""
+Public endpoints, no credentials. Run: PYTHONPATH=scripts python3 backend/app/alpha_discovery/fetch.py [--expired]
+--expired fetches the delisted perpetuals instead, never past their settlement time (Delta keeps serving bars after it)."""
 from __future__ import annotations
 
 import json
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -30,7 +32,7 @@ def get(path: str, **query) -> list:
     raise RuntimeError(f"gave up on {url}")
 
 
-def missing(symbol: str, name: str, prefix: str, resolution: str, step: int) -> pd.DataFrame | None:
+def missing(symbol: str, name: str, prefix: str, resolution: str, step: int, end: pd.Timestamp = END) -> pd.DataFrame | None:
     path = store.LOCAL / "delta" / symbol / f"{name}.csv.gz"
     have = pd.read_csv(path, usecols=["t"]) if path.exists() else None
     start = START
@@ -40,7 +42,7 @@ def missing(symbol: str, name: str, prefix: str, resolution: str, step: int) -> 
             return None                                  # stored candles are used as they are
         if t.min() <= START + pd.Timedelta("7D"):
             start = max(START, t.max())
-    rows, a, last = [], int(start.timestamp()), int(END.timestamp())
+    rows, a, last = [], int(start.timestamp()), int(min(end, END).timestamp())
     while a < last:
         b = min(a + 2000 * step, last)
         rows += get("/history/candles", symbol=prefix + symbol, resolution=resolution, start=a, end=b)
@@ -52,14 +54,16 @@ def missing(symbol: str, name: str, prefix: str, resolution: str, step: int) -> 
 
 
 def main() -> None:
-    products = get("/products", contract_types="perpetual_futures", page_size=500)
+    expired = "--expired" in sys.argv
+    products = get("/products", contract_types="perpetual_futures", states="expired" if expired else "live", page_size=1000)
+    ends = {p["symbol"]: pd.Timestamp(p["settlement_time"]) for p in products if expired and p.get("settlement_time")}
     symbols = sorted(p["symbol"] for p in products if (p.get("quoting_asset") or {}).get("symbol") == "USD" and p["symbol"].endswith("USD"))
     print("coins", len(symbols), flush=True)
     failed, saved = [], 0
     for n, symbol in enumerate(symbols):
         for name, prefix, resolution, step in SERIES:
             try:
-                d = missing(symbol, name, prefix, resolution, step)
+                d = missing(symbol, name, prefix, resolution, step, ends.get(symbol, END))
                 if d is not None and len(d):
                     store.save("delta", symbol, name, d)
                     saved += 1

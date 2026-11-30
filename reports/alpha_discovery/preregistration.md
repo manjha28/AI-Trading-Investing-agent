@@ -35,3 +35,9 @@ A pass is labelled PAPER_CANDIDATE_UNPROVEN and needs prachi's approval before a
 - Delta data already on the VM is used first (15m candles, and funding for the 10 coins that have it); only missing candles, funding and open interest are downloaded, and then stored on the VM.
 - **Supplementary replication on stored Binance data** (daily candles and funding, 920 symbols from 2022, some of which stopped trading), for the daily and weekly strategies only: AD-01, AD-02, AD-03, AD-04, AD-08, AD-10. Same rules, costs and liquidity floor; same three splits scaled to its span (60/20/20).
 - Binance results are labelled Binance, reported in separate tables and never presented as Delta performance. They cannot make a strategy pass: the pass rule is applied to Delta. A strategy that passes on Delta but loses on Binance is reported as not replicated. This partly addresses survivorship and the short Delta history; it does not remove either.
+
+## Amendment 2 (30 Nov 2026, before any test): universe and survivorship
+- Correction: delisted Delta perpetuals ARE available. The products endpoint lists 26 expired contracts and their history is still served. They are part of the universe up to their settlement time. History after settlement is stale and is cut. A delisted contract with no settlement time (FTMUSD) is cut where trading volume stops.
+- A position open when a contract is delisted is closed at its last price before settlement, with normal costs.
+- Binance: the stored set covers 920 of the 923 USDT perpetuals in the public archive. The Binance window ends 2026-10-31, where the stored data ends; nothing newer is downloaded. Bars with no volume (after a delisting) are cut.
+- Approval gate: no strategy is implemented or backtested until prachi explicitly approves the shortlist.
