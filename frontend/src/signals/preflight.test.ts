@@ -35,3 +35,14 @@ describe('preflight', () => {
     expect(dataState(182347)).toBe('ready');
   });
 });
+
+describe('preflight, honest states', () => {
+  it('does not call a failed check missing data, and says when data starts later than the window', () => {
+    const quality = { a: { status: 'unchecked', bars: 0, missing_pct: null, issues: [] }, b: { status: 'ok', bars: 100000, missing_pct: 0.1, issues: [], window_start: '2024-12-02T03:45:00Z' } };
+    const result = preflight(['a', 'b'], quality, (id) => id.toUpperCase(), 5, '2021-12-01');
+    expect(result.eligible).toBe(2);
+    expect(result.summary).not.toContain('no stored 1-minute data');
+    expect(result.summary).toContain('A could not be checked');
+    expect(result.summary).toContain('B data starts only 2024-12-02');
+  });
+});

@@ -514,6 +514,7 @@ describe('NIFTY options strategy', () => {
     await mount();
     tab('Test one strategy');
     await waitFor(() => expect(screen.getByLabelText('Options data coverage')).toBeInTheDocument());
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Run backtest' }) as HTMLButtonElement).disabled).toBe(false));   // after the data check
     fireEvent.click(screen.getByRole('button', { name: 'Run backtest' }));
     const rep = within(await screen.findByLabelText('Options performance report'));
     expect(rep.getByText(/INDICATIVE RESULT\. INDICATIVE: option candle prices/)).toBeInTheDocument();

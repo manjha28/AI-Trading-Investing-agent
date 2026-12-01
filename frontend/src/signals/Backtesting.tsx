@@ -60,7 +60,6 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
   const [quick, setQuick] = useState(false);
   const [engineParams, setEngineParams] = useState<Record<string, string>>({});
   const [geo, setGeo] = useState<GeometryState>({ status: 'idle', inputs: null });
-  const [qmap, setQmap] = useState<Record<string, Quality | undefined>>({});
   const [view, setView] = useState<'results' | 'summary' | 'chart' | 'equity' | 'monthly' | 'trades' | 'breakdown' | 'validation' | 'assumptions' | 'compare' | 'options'>('results');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
@@ -116,18 +115,22 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
   const activeProfile = profiles.find((p) => p.id === (profile || profiles[0]?.id));
   const nameOf = (id: string) => instruments.find((i) => i.id === id)?.symbol ?? id.slice(0, 8);
 
-  const windowDays = Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000));
+  // Data check per instrument and window: one request at a time and only for what has not been checked (a 5-year read takes tens of seconds, and
+  // starting them all at once made some fail, which then read as "no data"). A result is kept until the dates or that instrument's stored bars change.
+  const [checks, setChecks] = useState<Record<string, Quality>>({});
+  const keyOf = (id: string) => `${id}|${start}|${end}|${instruments.find((i) => i.id === id)?.bars_1m ?? ''}`;
+  const pending = chosen.find((id) => !checks[keyOf(id)]);
+  const pendingKey = pending ? keyOf(pending) : '';
   useEffect(() => {
-    // Per-instrument data quality for the chosen window, loaded as soon as an instrument is picked so refusals are visible BEFORE running.
-    let live = true;
-    setQmap(Object.fromEntries(chosen.map((id) => [id, undefined as Quality | undefined])));
-    chosen.forEach((id) => {
-      lab<Quality>(`/data-quality/${id}?days=${windowDays}`)
-        .then((q) => { if (live) setQmap((cur) => ({ ...cur, [id]: q })); })
-        .catch(() => { if (live) setQmap((cur) => ({ ...cur, [id]: { status: 'refuse', bars: 0, missing_pct: null, issues: ['data quality could not be checked'] } })); });
-    });
-    return () => { live = false; };
-  }, [chosen, windowDays, instruments]);
+    if (!pending) return undefined;
+    const timer = window.setTimeout(() => {
+      lab<Quality>(`/data-quality/${pending}?start=${start}&end=${end}`)
+        .then((q) => setChecks((cur) => ({ ...cur, [pendingKey]: q })))
+        .catch(() => setChecks((cur) => ({ ...cur, [pendingKey]: { status: 'unchecked', bars: 0, missing_pct: null, issues: [] } })));
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [pendingKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const qmap: Record<string, Quality | undefined> = Object.fromEntries(chosen.map((id) => [id, checks[keyOf(id)]]));
   const storedEngine = useMemo(() => ((def?.source as { provenance?: { params?: Record<string, unknown> } } | undefined)?.provenance?.params ?? {}), [def]);
   const geoBar = engineParams.bar_minutes?.trim() || String(storedEngine.bar_minutes ?? 5);
   const geoH = engineParams.H_minutes?.trim() || String(storedEngine.H_minutes ?? 30);
@@ -144,7 +147,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
     }, 400);
     return () => { live = false; window.clearTimeout(timer); };
   }, [isEngine, chosen, start, end, geoBar, geoH, capital, leverage]);
-  const pre = preflight(chosen, qmap, (id) => instruments.find((i) => i.id === id)?.symbol ?? id.slice(0, 8), Number(maxMissing) || 0);
+  const pre = preflight(chosen, qmap, (id) => instruments.find((i) => i.id === id)?.symbol ?? id.slice(0, 8), Number(maxMissing) || 0, start);
 
   const config = () => ({
     start: `${start}T00:00:00Z`, end: `${end}T23:59:59Z`, initial_capital: capital, slippage_bps: slip, max_concurrent: Number(maxConc), leverage, direction,
@@ -183,7 +186,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
     setQuality(null);
     try {
       const out: Record<string, unknown> = {};
-      for (const id of chosen.slice(0, 8)) out[nameOf(id)] = await lab(`/data-quality/${id}?days=${Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000))}`);
+      for (const id of chosen.slice(0, 8)) out[nameOf(id)] = await lab(`/data-quality/${id}?start=${start}&end=${end}`);
       setQuality(out);
     } catch (e) { setError(messageOf(e)); }
   };

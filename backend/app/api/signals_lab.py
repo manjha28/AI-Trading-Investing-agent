@@ -238,8 +238,8 @@ def instruments(market: str | None = Query(default=None, pattern="^equity_in$"),
 
 
 @router.get("/data-quality/{instrument_id}")
-def data_quality(instrument_id: UUID, days: int = Query(default=30, ge=1, le=1830), _: UserSession = Depends(require_verified_session),
-                 db: Session = Depends(get_db)) -> dict[str, Any]:
+def data_quality(instrument_id: UUID, days: int = Query(default=30, ge=1, le=1830), start: date | None = None, end: date | None = None,
+                 _: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     inst = db.get(Instrument, instrument_id)
     if inst is None:
         raise HTTPException(404, "Instrument not found")
@@ -250,7 +250,11 @@ def data_quality(instrument_id: UUID, days: int = Query(default=30, ge=1, le=183
     from datetime import timedelta
     now = _now()
     import pandas as pd
-    raw = runner.load_bars(db, inst.id, now - timedelta(days=days), now)
+    since, until = now - timedelta(days=days), now
+    if start is not None and end is not None:          # the backtest's own window, not "the last N days"
+        until = min(now, datetime(end.year, end.month, end.day, 23, 59, 59, tzinfo=timezone.utc))
+        since = max(datetime(start.year, start.month, start.day, tzinfo=timezone.utc), until - timedelta(days=1830))
+    raw = runner.load_bars(db, inst.id, since, until)
     _, report = clean_and_validate(raw, prof, now=pd.Timestamp(now))
     return {**report, "symbol": inst.symbol, "source": "stored 1m bars (non-synthetic)"}
 

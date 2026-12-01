@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import Float, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.models import Instrument, MarketBar
@@ -114,7 +114,8 @@ def load_bars(db: Session, instrument_id: UUID, start: datetime | None, end: dat
             return pd.DataFrame(columns=["time", "open", "high", "low", "close", "volume"])
         return pd.DataFrame({"time": pd.to_datetime([r[0] for r in frows], utc=True), "open": [float(r[1]) for r in frows], "high": [float(r[2]) for r in frows], "low": [float(r[3]) for r in frows],
                              "close": [float(r[4]) for r in frows], "volume": [float(r[5]) for r in frows]})
-    q = select(MarketBar.timestamp, MarketBar.open, MarketBar.high, MarketBar.low, MarketBar.close, MarketBar.volume).where(
+    # cast in the database: building a Decimal per field only to turn it into a float took most of the time on long windows
+    q = select(MarketBar.timestamp, *(cast(c, Float).label(c.key) for c in (MarketBar.open, MarketBar.high, MarketBar.low, MarketBar.close, MarketBar.volume))).where(
         MarketBar.instrument_id == instrument_id, MarketBar.interval == "1m", MarketBar.is_synthetic.is_(False))
     if start is not None:
         q = q.where(MarketBar.timestamp >= start)
@@ -128,8 +129,9 @@ def load_bars(db: Session, instrument_id: UUID, start: datetime | None, end: dat
         rows = rows[::-1]
     if not rows:
         return pd.DataFrame(columns=["time", "open", "high", "low", "close", "volume"])
-    return pd.DataFrame({"time": pd.to_datetime([r[0] for r in rows], utc=True), "open": [float(r[1]) for r in rows], "high": [float(r[2]) for r in rows],
-                         "low": [float(r[3]) for r in rows], "close": [float(r[4]) for r in rows], "volume": [float(r[5]) for r in rows]})
+    times, opens, highs, lows, closes, volumes = zip(*rows)
+    return pd.DataFrame({"time": pd.to_datetime(times, utc=True), "open": np.asarray(opens, dtype=float), "high": np.asarray(highs, dtype=float),
+                         "low": np.asarray(lows, dtype=float), "close": np.asarray(closes, dtype=float), "volume": np.asarray(volumes, dtype=float)})
 
 
 def window(cfg: BacktestConfig, now: datetime) -> tuple[datetime, datetime]:
