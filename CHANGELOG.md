@@ -329,3 +329,4 @@
 - 2026-12-01: Built-in Opening Range Breakout: entries now need a close beyond the 30-minute range by 40% of its height (editable); stop, 2R target, 15:15 exit and one trade a day unchanged.
 - 2026-12-01: Backtests and 1-minute downloads cover up to five years (at most 10 stocks for long windows); opening-range strategies have a Range buffer (%) box in Test one strategy.
 - 2026-12-01: Opening-range backtests have a Target (x risk) box; the 1-minute downloader now fetches history older than what is stored.
+- 2026-12-01: The app page is no longer reused from the browser cache after a deploy.
