@@ -260,6 +260,21 @@ def jwt_expiry(token: str) -> datetime | None:
         return None
 
 
+def jwt_claims(token: str) -> dict[str, Any]:
+    try:
+        part = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (IndexError, ValueError, TypeError):
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def dhan_token_renewable(token: str) -> bool:
+    """Dhan refuses RenewToken for tokens issued by the API-key consent login (tokenConsumerType APP): DH-905, seen 1 Dec 2026.
+    Tokens generated on web.dhan.co can be renewed while they are still valid."""
+    return jwt_claims(token).get("tokenConsumerType") != "APP"
+
+
 def clamp_to_token_expiry(token: str, expires_at: datetime) -> datetime:
     actual = jwt_expiry(token)
     return min(expires_at, actual) if actual is not None else expires_at
@@ -862,18 +877,19 @@ class DhanAdapter(BrokerAdapter):
         return tokens, clamp_to_token_expiry(tokens["access_token"], _expires_at(data, timedelta(hours=24)))
 
     def refresh_token(self, tokens: Mapping[str, str]) -> tuple[dict[str, str], datetime]:
-        if not self.enabled or not tokens.get("client_id"):
+        if not tokens.get("client_id") or not dhan_token_renewable(tokens.get("access_token", "")):
             raise BrokerReconnectRequired("Reconnect to this broker to renew the session")
         payload = _request(
-            "POST",
+            "GET",
             f"{self.api_root}/v2/RenewToken",
+            diagnostic_stage="dhan_renew_token",
             headers={
                 "access-token": tokens["access_token"],
                 "dhanClientId": tokens["client_id"],
             },
         )
         data = _unwrap(payload)
-        access_token = data.get("accessToken") if isinstance(data, dict) else None
+        access_token = (data.get("accessToken") or data.get("token")) if isinstance(data, dict) else None
         if not access_token:
             raise BrokerReconnectRequired("Reconnect to this broker to renew the session")
         renewed_tokens = dict(tokens)

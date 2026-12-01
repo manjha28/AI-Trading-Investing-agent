@@ -321,3 +321,4 @@
 - 2026-11-30: 5 EMA short study (verdict B, inconclusive) and its frozen PAPER-ONLY forward test (5R, 6R) on the Crypto Delta Forward test tab; migration 0083; cannot send orders.
 - 2026-11-30: Failed-breakout study and its frozen PAPER-ONLY short test (3R, all eligible Delta perpetuals) on the Forward test tab; migration 0084; cannot send orders.
 - 2026-11-30: EPES version A paper-only test (all definitions, timeframes, exits) started on the owner's instruction before any research verdict; cannot send orders.
+- 2026-12-01: Dhan: a web.dhan.co token can be pasted once and is renewed automatically (login-button tokens cannot be renewed, DH-905); Telegram alert before and after expiry. Speed and fixes: corporate-action sweep no longer reads every bar, NSE news linking rewritten, alert quote refresh crash fixed, built assets cached by the browser.

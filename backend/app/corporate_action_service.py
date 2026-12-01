@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.accounting import CorporateActionAdjustment
@@ -142,15 +142,16 @@ def sync_yfinance_corporate_actions(
     full-history coverage is NOT marked verified (a one-month look-back says nothing about history).
     """
     provider = provider or YahooFinanceProvider()
+    # EXISTS, not JOIN + DISTINCT: the join read every stored bar (22 million rows, up to 37 s on the VM) to answer "which instruments have bars".
+    has_bars = exists().where(
+        MarketBar.instrument_id == Instrument.id,
+        MarketBar.interval.in_(("1d", "1m")),
+        MarketBar.is_synthetic.is_(False),
+    )
     statement = (
         select(Instrument)
-        .join(MarketBar, MarketBar.instrument_id == Instrument.id)
-        .where(
-            MarketBar.interval.in_(("1d", "1m")),
-            MarketBar.is_synthetic.is_(False),
-        )
+        .where(has_bars)
         .options(selectinload(Instrument.provider_identifiers))
-        .distinct()
         .order_by(Instrument.venue, Instrument.symbol)
     )
     if instrument_ids is not None:

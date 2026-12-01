@@ -15,6 +15,7 @@ type Broker = {
   integration_status: 'available' | 'setup_required' | 'pending' | 'synthetic';
   expires_at: string | null;
   last_synced_at: string | null;
+  auto_renews?: boolean;
 };
 type AngelOneMarketSource = {
   available: boolean;
@@ -85,6 +86,7 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
   const [syncResults, setSyncResults] = useState<Record<string, SyncResult>>({});
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [clientId, setClientId] = useState('');
+  const [dhanToken, setDhanToken] = useState('');
   const [busy, setBusy] = useState('');
   const [failedBroker, setFailedBroker] = useState('');
   const [error, setError] = useState('');
@@ -232,6 +234,24 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
     }
   }
 
+  async function saveDhanToken(broker: Broker) {
+    setError('');
+    setNotice('');
+    setFailedBroker('');
+    setBusy(broker.slug);
+    try {
+      await apiRequest('/brokers/dhan/token', { method: 'POST', body: JSON.stringify({ access_token: dhanToken }) });
+      await refresh();
+      setNotice('Dhan connected. This token is renewed automatically; you get a Telegram message if that ever stops.');
+    } catch (requestError) {
+      setFailedBroker(broker.slug);
+      setError(brokerErrorMessage(requestError));
+    } finally {
+      setDhanToken('');
+      setBusy('');
+    }
+  }
+
   async function sync(broker: Broker) {
     setError('');
     setNotice('');
@@ -355,7 +375,16 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
           )}
           {syncErrors[broker.slug] && <p className="broker-sync-time" role="alert">Account sync failed: {syncErrors[broker.slug]} Authentication status is shown separately above. Retry with Sync.</p>}
           <p className="broker-sync-time">Market data is separate from account sync; check the Market watch page for quote freshness and feed status.</p>
-          {broker.expires_at && <p className="broker-sync-time">Session expiry: {formatIST(broker.expires_at)}</p>}
+          {broker.expires_at && <p className="broker-sync-time">Session expiry: {formatIST(broker.expires_at)}{broker.auto_renews ? ' (renews automatically)' : ''}</p>}
+          {broker.slug === 'dhan' && broker.enabled && !broker.auto_renews && (
+            <details className="broker-sync-time">
+              <summary>Stay connected (paste a token once)</summary>
+              <p>The login button gives a session Dhan will not renew. A token from Dhan web is renewed for you, and this works on a phone.</p>
+              <p>1. Open <a href="https://web.dhan.co" target="_blank" rel="noreferrer">web.dhan.co</a>, then your profile, then DhanHQ Trading APIs. 2. Generate an access token and copy it. 3. Paste it here.</p>
+              <label className="broker-secret-field">Dhan access token<input type="password" value={dhanToken} onChange={(event) => setDhanToken(event.target.value)} autoComplete="off" /></label>
+              <button className="secondary-button" type="button" onClick={() => void saveDhanToken(broker)} disabled={busy === broker.slug || dhanToken.trim().length < 20}>Save token</button>
+            </details>
+          )}
           {broker.last_synced_at && (
             <p className="broker-sync-time">
               Account data source: {broker.synthetic ? 'synthetic demo' : 'live broker API'} · Last successful sync {formatIST(broker.last_synced_at)}

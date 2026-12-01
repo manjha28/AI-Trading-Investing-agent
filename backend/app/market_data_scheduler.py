@@ -1,5 +1,5 @@
 import asyncio
-import time
+import time as time_module
 import logging
 from datetime import datetime, time, timedelta, timezone
 from typing import Any
@@ -281,8 +281,8 @@ def _refresh_alert_rule_quotes(db: Session, user_id: UUID, now: datetime | None 
         return 0
     if hasattr(provider, "providers") and not provider.providers:
         # No usable provider (typically an expired Dhan session): say so ONCE per 15 minutes instead of one failure line per instrument per minute.
-        if time.monotonic() - _ALERT_REFRESH_WARNED.get(user_id, -1e9) > 900:
-            _ALERT_REFRESH_WARNED[user_id] = time.monotonic()
+        if time_module.monotonic() - _ALERT_REFRESH_WARNED.get(user_id, -1e9) > 900:
+            _ALERT_REFRESH_WARNED[user_id] = time_module.monotonic()
             reasons = "; ".join(f"{u.get('provider')}: {u.get('reason')}" for u in getattr(provider, "unavailable_providers", []) or []) or "no provider available"
             logger.warning("Alert quote refresh paused for %d instrument(s): %s. Reconnect Dhan in the app to resume live alerts.", len(instrument_ids), reasons)
         return 0

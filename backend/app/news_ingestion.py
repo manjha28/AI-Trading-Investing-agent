@@ -198,6 +198,25 @@ def _in_source_cooldown(db: Session, source: str, now: datetime) -> bool:
     return now - attempted < timedelta(minutes=15)
 
 
+def _link_nse_news(db: Session) -> None:
+    """Attach NSE items to the one NSE instrument with that symbol. Resolved once per symbol: the former correlated subquery scanned the
+    instruments table for every unmapped item (13 s per run on the VM)."""
+    waiting = (NewsItem.source == "nse", NewsItem.instrument_id.is_(None), NewsItem.symbol_raw.is_not(None))
+    wanted: dict[str, list[str]] = {}
+    for raw in db.scalars(select(NewsItem.symbol_raw).where(*waiting).distinct()):
+        wanted.setdefault(raw.upper(), []).append(raw)
+    if not wanted:
+        return
+    found: dict[str, list[Any]] = {}
+    for instrument_id, symbol in db.execute(select(Instrument.id, Instrument.symbol).where(
+            Instrument.venue == "NSE", func.upper(Instrument.symbol).in_(list(wanted)))):
+        found.setdefault(symbol.upper(), []).append(instrument_id)
+    for symbol, ids in found.items():
+        if len(ids) == 1:          # an ambiguous symbol stays unlinked
+            db.execute(update(NewsItem).where(*waiting, NewsItem.symbol_raw.in_(wanted[symbol])).values(instrument_id=ids[0]))
+    db.commit()
+
+
 def ingest(db: Session, filings_days: int = 30, news_days: int = 2) -> dict[str, Any]:
     """Ingest only source-dated items; source failures are persisted and isolated."""
     now = datetime.now(timezone.utc)
@@ -410,17 +429,7 @@ def ingest(db: Session, filings_days: int = 30, news_days: int = 2) -> dict[str,
             poll.last_article_at = db.scalar(select(func.max(NewsItem.published_at)).where(NewsItem.source == source))
     db.commit()
 
-    match_count = select(func.count(Instrument.id)).where(
-        func.upper(Instrument.symbol) == func.upper(NewsItem.symbol_raw), Instrument.venue == "NSE"
-    ).correlate(NewsItem).scalar_subquery()
-    mapped_id = select(Instrument.id).where(
-        func.upper(Instrument.symbol) == func.upper(NewsItem.symbol_raw),
-        Instrument.venue == "NSE", match_count == 1,
-    ).limit(1).scalar_subquery()
-    db.execute(update(NewsItem).where(
-        NewsItem.source == "nse", NewsItem.instrument_id.is_(None), NewsItem.symbol_raw.is_not(None), mapped_id.is_not(None)
-    ).values(instrument_id=mapped_id))
-    db.commit()
+    _link_nse_news(db)
     unmapped = db.scalars(select(NewsItem.symbol_raw).where(
         NewsItem.symbol_raw.is_not(None), NewsItem.instrument_id.is_(None), NewsItem.source == "nse"
     ).distinct().order_by(NewsItem.symbol_raw)).all()

@@ -195,6 +195,10 @@ class ConnectRequest(BaseModel):
     client_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
+class DhanTokenRequest(BaseModel):
+    access_token: str = Field(min_length=20, max_length=4000)
+
+
 class MirrorRow(BaseModel):
     kind: str
     symbol: str
@@ -431,8 +435,10 @@ def _fresh_tokens(
         expiry = expiry.replace(tzinfo=timezone.utc)
     renewal_window = timedelta(minutes=5) if adapter.slug in {"dhan", "angel_one"} else timedelta(0)
     if adapter.slug == "dhan":          # the stored expiry must never outlive the token's own expiry, or renewal is never attempted before it dies
-        from app.broker_adapters import clamp_to_token_expiry
+        from app.broker_adapters import clamp_to_token_expiry, dhan_token_renewable
         expiry = clamp_to_token_expiry(tokens.get("access_token", ""), expiry)
+        if not dhan_token_renewable(tokens.get("access_token", "")):
+            renewal_window = timedelta(0)          # use it to its last minute: it cannot be renewed
     if expiry <= _now() + renewal_window:
         try:
             tokens, expires_at = adapter.refresh_token(tokens)
@@ -1168,8 +1174,17 @@ def list_brokers(
             "expires_at": expires_at,
             "last_synced_at": credential.last_synced_at if credential else None,
             "direct_login": False,
+            "auto_renews": slug == "dhan" and credential is not None and not expired and _stored_dhan_renews(credential),
         })
     return result
+
+
+def _stored_dhan_renews(credential: BrokerCredential) -> bool:
+    from app.broker_adapters import dhan_token_renewable
+    try:
+        return dhan_token_renewable(decrypt_tokens(credential.encrypted_tokens).get("access_token", ""))
+    except Exception:          # an unreadable credential is simply not known to renew
+        return False
 
 
 @router.get("/connection-status")
@@ -1194,6 +1209,53 @@ def broker_connection_status(
             for credential in credentials
         )
     }
+
+
+@router.post("/dhan/token")
+async def save_dhan_web_token(
+    request: Request,
+    response: Response,
+    active_session: UserSession = Depends(require_broker_access),
+    _: UserSession = Depends(require_csrf),
+    db: Session = Depends(get_db),
+):
+    """Store an access token the owner generated on web.dhan.co. Dhan renews that kind (not the login-button kind), so the
+    keepalive can hold the session open. The token is checked against Dhan before it is stored and is never returned or logged."""
+    from app.broker_adapters import jwt_claims, jwt_expiry
+
+    response.headers["Cache-Control"] = "no-store"
+    adapter = _adapter("dhan")
+    _fernet()
+    try:          # parsed by hand so a validation error can never echo the token back
+        token = DhanTokenRequest.model_validate(json.loads(await request.body())).access_token.strip()
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValidationError):
+        raise HTTPException(status_code=422, detail="Paste the whole access token from web.dhan.co") from None
+    claims = jwt_claims(token)
+    expires_at = jwt_expiry(token)
+    client_id = str(claims.get("dhanClientId") or "")
+    if not client_id or expires_at is None or expires_at <= _now():
+        raise _broker_error(422, "dhan_token_invalid", "That is not a current Dhan access token. Generate a new one on web.dhan.co and paste all of it.")
+    if claims.get("tokenConsumerType") == "APP":
+        raise _broker_error(422, "dhan_token_not_renewable", "That token came from the app login, which Dhan will not renew. Generate one on web.dhan.co.")
+    user_id = _user_id(active_session)
+    existing = db.scalar(select(BrokerCredential).where(BrokerCredential.user_id == user_id, BrokerCredential.broker == "dhan"))
+    if existing is not None:
+        try:
+            held = decrypt_tokens(existing.encrypted_tokens).get("client_id")
+        except Exception:
+            held = None
+        if held and held != client_id:
+            raise _broker_error(409, "dhan_account_mismatch", "That token belongs to a different Dhan account. Disconnect Dhan first.")
+    tokens = {"access_token": token, "client_id": client_id}
+    try:
+        adapter.get_profile(token, tokens)
+    except BrokerAdapterError:
+        raise _broker_error(502, "broker_provider_error", "Dhan did not accept that token. Generate a new one and try again.") from None
+    _save_credential(db, user_id, "dhan", tokens, expires_at)
+    from app.api.market_data import reset_provider_circuit_breaker
+
+    reset_provider_circuit_breaker("dhan")
+    return {"connected": True, "expires_at": expires_at, "auto_renews": True}
 
 
 @router.post("/{slug}/connect")

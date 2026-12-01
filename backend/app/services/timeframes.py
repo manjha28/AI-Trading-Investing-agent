@@ -97,7 +97,7 @@ def in_session_mask(times: pd.Series, profile: MarketProfile) -> np.ndarray:
         return np.ones(len(times), dtype=bool)
     local = times.dt.tz_convert(profile.tz)
     rel = (local.dt.hour * 60 + local.dt.minute) - profile.open_minute
-    return ((rel >= 0) & (rel < profile.session_minutes) & (local.dt.dayofweek < 5)).to_numpy()
+    return ((rel >= 0) & (rel < profile.session_minutes) & (local.dt.day_of_week < 5)).to_numpy()
 
 
 def _blank(extra: tuple[str, ...] = ()) -> pd.DataFrame:
