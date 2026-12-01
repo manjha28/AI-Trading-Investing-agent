@@ -37,6 +37,12 @@ describe('BrokersPage', () => {
     await waitFor(() => expect((within(totp).getByLabelText('Dhan client ID') as HTMLInputElement).value).toBe('1100000000'));
     expect((within(web).getByLabelText('Dhan client ID') as HTMLInputElement).value).toBe('1100000000');
     fireEvent.change(within(totp).getByLabelText('Dhan MPIN'), { target: { value: '123456' } });
+    fireEvent.change(within(totp).getByLabelText('TOTP secret key'), { target: { value: '654321' } });
+    const button = within(totp).getByRole('button', { name: 'Log in with TOTP' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect((await within(totp).findByRole('alert')).textContent).toContain('6-digit code');
+    expect(posted.length).toBe(0);
     fireEvent.change(within(totp).getByLabelText('TOTP secret key'), { target: { value: 'JBSWY3DPEHPK3PXP' } });
     fireEvent.submit(totp);
     await waitFor(() => expect(posted.some((p) => p.path === '/brokers/dhan/auto-login')).toBe(true));

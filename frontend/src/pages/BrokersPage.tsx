@@ -91,6 +91,7 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
   const [dhanToken, setDhanToken] = useState('');
   const [dhanMpin, setDhanMpin] = useState('');
   const [dhanTotpKey, setDhanTotpKey] = useState('');
+  const [dhanLoginProblem, setDhanLoginProblem] = useState('');
   const [busy, setBusy] = useState('');
   const savedClientId = brokers.find((b) => b.slug === 'dhan')?.client_id;
   useEffect(() => { if (savedClientId) setClientId(savedClientId); }, [savedClientId]);          // prefill from the server's record
@@ -259,23 +260,37 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
     }
   }
 
+  /** What is wrong with the TOTP fields, in words: a greyed-out button never said. */
+  function totpFieldProblem(): string {
+    const key = dhanTotpKey.replace(/[\s=-]/g, '');
+    if (!clientId.trim()) return 'Enter your Dhan client ID.';
+    if (!/^\d{4,8}$/.test(dhanMpin.trim())) return 'Enter your Dhan MPIN (digits only).';
+    if (!key) return 'Enter the TOTP secret key.';
+    if (/^\d{6}$/.test(key)) return 'That is the 6-digit code. Enter the long TOTP secret key shown with the QR code when you set up TOTP.';
+    if (!/^[A-Za-z2-7]{16,128}$/.test(key)) return `That is not the TOTP secret key: it is at least 16 characters, letters and digits 2-7 only (you entered ${key.length}).`;
+    return '';
+  }
+
   async function setDhanAutoLogin(broker: Broker, on: boolean) {
+    const problem = on ? totpFieldProblem() : '';
+    setDhanLoginProblem(problem);
+    if (problem) return;
     setError('');
     setNotice('');
     setFailedBroker('');
     setBusy(broker.slug);
     try {
       await apiRequest('/brokers/dhan/auto-login', on
-        ? { method: 'POST', body: JSON.stringify({ mpin: dhanMpin, totp_secret: dhanTotpKey, client_id: clientId || undefined }) }
+        ? { method: 'POST', body: JSON.stringify({ mpin: dhanMpin.trim(), totp_secret: dhanTotpKey.trim(), client_id: clientId.trim() || undefined }) }
         : { method: 'DELETE' });
       await refresh();
       setNotice(on ? 'Hands-free login is on. Nexus logs in to Dhan by itself; you get a Telegram message only if that fails.' : 'Hands-free login is off and the stored MPIN and TOTP key are deleted.');
-    } catch (requestError) {
-      setFailedBroker(broker.slug);
-      setError(brokerErrorMessage(requestError));
-    } finally {
       setDhanMpin('');
       setDhanTotpKey('');
+    } catch (requestError) {
+      setFailedBroker(broker.slug);
+      setDhanLoginProblem(brokerErrorMessage(requestError));
+    } finally {
       setBusy('');
     }
   }
@@ -389,8 +404,8 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
           {clientIdField}
           <label className="broker-secret-field">Dhan MPIN<input type="password" inputMode="numeric" value={dhanMpin} onChange={(event) => setDhanMpin(event.target.value)} autoComplete="new-password" /></label>
           <label className="broker-secret-field">TOTP secret key<input type="password" value={dhanTotpKey} onChange={(event) => setDhanTotpKey(event.target.value)} autoComplete="new-password" /></label>
-          <button className="primary-button" type="submit" disabled={busy === broker.slug || !clientId || dhanMpin.length < 4 || dhanTotpKey.trim().length < 16}>Log in with TOTP</button>
-          <p className="broker-sync-time">The button turns on once all three fields are filled.</p>
+          <button className="primary-button" type="submit" disabled={busy === broker.slug}>{busy === broker.slug ? 'Logging in…' : 'Log in with TOTP'}</button>
+          {dhanLoginProblem && <p className="broker-sync-time" role="alert">{dhanLoginProblem}</p>}
         </form>
       )}
       {!broker.connected && (
