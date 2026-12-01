@@ -95,7 +95,7 @@ export type VersionRow = {
   version: number; created_at: string; source_type: string; definition: Definition | null; params: Record<string, unknown>;
   definition_hash: string | null; locked: boolean; has_source: boolean; source_filename: string | null;
 };
-export type InstrumentRow = { id: string; symbol: string; name: string; market: Market; currency: string; bars_1m: number; first_bar: string | null; last_bar: string | null };
+export type InstrumentRow = { id: string; symbol: string; name: string; market: Market; currency: string; venue?: string; bars_1m: number; first_bar: string | null; last_bar: string | null };
 
 export type Issue = { level: 'error' | 'warning'; message: string; where?: string };
 export type ValidateResult = {

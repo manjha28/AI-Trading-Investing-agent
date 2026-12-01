@@ -34,7 +34,7 @@ export function InstrumentPicker({ stored, market, chosen, onChange, window: win
   const known = useRef(new Map<string, Candidate>());
 
   const barsOf = useMemo(() => new Map(stored.map((i) => [i.id, i.bars_1m])), [stored]);
-  for (const i of stored) known.current.set(i.id, { id: i.id, symbol: i.symbol, name: i.name });
+  for (const i of stored) known.current.set(i.id, { id: i.id, symbol: i.symbol, name: i.name, venue: i.venue });
 
   // Local matches are instant; the provider search (the same endpoint as the global search bar) adds instruments we have no bars for yet.
   useEffect(() => {
@@ -54,9 +54,11 @@ export function InstrumentPicker({ stored, market, chosen, onChange, window: win
   const results: Candidate[] = useMemo(() => {
     const q = query.trim().toLowerCase();
     const local = stored.filter((i) => i.market === market && (!q || i.symbol.toLowerCase().includes(q) || i.name.toLowerCase().includes(q)))
-      .map((i) => ({ id: i.id, symbol: i.symbol, name: i.name }));
+      .map((i) => ({ id: i.id, symbol: i.symbol, name: i.name, venue: i.venue }));
     const seen = new Set(local.map((c) => c.id));
-    const extra = remote.filter((c) => !seen.has(c.id));
+    // an outside search result is only offered for a stock we do not already list: the same name on another exchange has no 1-minute data and was the wrong pick
+    const listed = new Set(stored.map((i) => i.symbol.toUpperCase().replace(/-EQ$/, '')));
+    const extra = remote.filter((c) => !seen.has(c.id) && !listed.has(c.symbol.toUpperCase().replace(/-EQ$/, '')));
     for (const c of extra) known.current.set(c.id, c);
     return [...local, ...extra].slice(0, MAX_RESULTS);
   }, [query, stored, remote, market]);
@@ -70,6 +72,8 @@ export function InstrumentPicker({ stored, market, chosen, onChange, window: win
   }, [open]);
 
   const toggle = (id: string) => onChange(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
+  // picking a stock clears the search and closes the list; the stock shows as a chip above the box
+  const pick = (id: string) => { const adding = !chosen.includes(id); toggle(id); if (adding) { setQuery(''); setOpen(false); } };
   const nameOf = (id: string) => known.current.get(id)?.symbol ?? id.slice(0, 8);
 
   // ── fetch on demand: the existing batch backfill endpoint, polled through the sync-jobs endpoint ──
@@ -110,7 +114,7 @@ export function InstrumentPicker({ stored, market, chosen, onChange, window: win
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setOpen(true); setActive((a) => Math.min(results.length - 1, Math.max(0, a + (e.key === 'ArrowDown' ? 1 : -1)))); }
-    else if (e.key === 'Enter') { e.preventDefault(); const c = results[active]; if (open && c) toggle(c.id); }
+    else if (e.key === 'Enter') { e.preventDefault(); const c = results[active]; if (open && c) pick(c.id); }
     else if (e.key === 'Escape') setOpen(false);
     else if (e.key === 'Backspace' && !query && chosen.length) onChange(chosen.slice(0, -1));
   };
@@ -131,8 +135,8 @@ export function InstrumentPicker({ stored, market, chosen, onChange, window: win
             const { item, fetchingNow } = rowState(c);
             const selected = chosen.includes(c.id);
             return (
-              <li key={c.id} role="option" aria-selected={selected} className={`${i === active ? 'sl-active' : ''}${selected ? ' sl-selected' : ''}`} onMouseEnter={() => setActive(i)} onMouseDown={(e) => { e.preventDefault(); toggle(c.id); }}>
-                <span className="sl-pick-sym">{selected ? '✓ ' : ''}{c.symbol}<small className="sl-muted"> {c.name !== c.symbol ? c.name : ''}</small></span>
+              <li key={c.id} role="option" aria-selected={selected} className={`${i === active ? 'sl-active' : ''}${selected ? ' sl-selected' : ''}`} onMouseEnter={() => setActive(i)} onMouseDown={(e) => { e.preventDefault(); pick(c.id); }}>
+                <span className="sl-pick-sym">{selected ? '✓ ' : ''}{c.symbol}<small className="sl-muted"> {c.name !== c.symbol ? c.name : ''}{c.venue ? ` · ${c.venue}` : ''}</small></span>
                 <span className="sl-pick-state">
                   {fetchingNow ? (
                     item?.status === 'waiting_rate_limit' && job?.pause

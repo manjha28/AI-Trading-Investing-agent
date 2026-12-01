@@ -232,9 +232,16 @@ def instruments(market: str | None = Query(default=None, pattern="^equity_in$"),
         s = stats.get(inst.id)
         if s is None and not query and prof.key == "equity_in":
             continue  # keep the picker usable: Indian equities only listed when they have 1m data, unless searched for
-        rows.append({"id": str(inst.id), "symbol": inst.symbol, "name": inst.display_name, "market": prof.key, "currency": inst.currency,
+        rows.append({"id": str(inst.id), "symbol": inst.symbol, "name": inst.display_name, "market": prof.key, "currency": inst.currency, "venue": inst.venue,
                      "bars_1m": s[0] if s else 0, "first_bar": s[1].isoformat() if s else None, "last_bar": s[2].isoformat() if s else None})
-    return rows[:300]
+    # One row per stock: the same symbol listed on several exchanges (NSE, BSE, XNSE, XETR...) is offered once, as the listing that has the most stored 1-minute data.
+    best: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        key = f"{row['market']}:{row['symbol'].upper().removesuffix('-EQ')}"
+        held = best.get(key)
+        if held is None or (row["bars_1m"], row["venue"] == "NSE") > (held["bars_1m"], held["venue"] == "NSE"):
+            best[key] = row
+    return sorted(best.values(), key=lambda r: r["symbol"])[:1500]
 
 
 @router.get("/data-quality/{instrument_id}")

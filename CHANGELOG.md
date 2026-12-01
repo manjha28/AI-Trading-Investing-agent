@@ -331,3 +331,4 @@
 - 2026-12-01: Opening-range backtests have a Target (x risk) box; the 1-minute downloader now fetches history older than what is stored.
 - 2026-12-01: The app page is no longer reused from the browser cache after a deploy.
 - 2026-12-01: Test one strategy checks each stock's data one at a time and keeps the result; a failed check is no longer shown as missing data; late-starting data is stated; reading 1-minute bars is faster.
+- 2026-12-01: Stock picker in backtests: one row per stock (the listing with 1-minute data), all stocks with data listed (was the first 300), venue shown, no other-exchange duplicates from outside search, list closes after a pick.

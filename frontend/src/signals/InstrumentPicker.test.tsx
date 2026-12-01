@@ -47,14 +47,25 @@ describe('InstrumentPicker search', () => {
     expect(api.mock.calls[0][0]).toBe('/market-data/instruments?query=tata&limit=20');       // the existing global-search endpoint
   });
 
+  it('does not offer another exchange\'s listing of a stock that is already listed with data', async () => {
+    api.mockResolvedValue([{ id: 'sbin-bse', symbol: 'SBIN', display_name: 'State Bank of India', venue: 'BSE' }]);
+    render(<Harness />);
+    open();
+    fireEvent.change(screen.getByLabelText('Search instruments'), { target: { value: 'sbin' } });
+    await waitFor(() => expect(api).toHaveBeenCalled());
+    expect(screen.getAllByRole('option', { name: /SBIN/ })).toHaveLength(1);
+  });
+
   it('supports multi-select with removable chips and keyboard navigation', async () => {
     api.mockResolvedValue([]);
     render(<Harness />);
     const input = screen.getByLabelText('Search instruments');
     open();
     fireEvent.mouseDown(screen.getByRole('option', { name: /SBIN/ }));
+    expect(screen.queryByRole('listbox')).toBeNull();                                       // picking closes the list and clears the search
+    open();
     fireEvent.mouseDown(screen.getByRole('option', { name: /JPL/ }));
-    expect(screen.getByLabelText('chosen')).toHaveTextContent('sbin,jpl');                  // two instruments without reopening anything
+    expect(screen.getByLabelText('chosen')).toHaveTextContent('sbin,jpl');
     expect(screen.getByRole('button', { name: 'Remove SBIN' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Remove SBIN' }));
     expect(screen.getByLabelText('chosen')).toHaveTextContent(/^jpl$/);
