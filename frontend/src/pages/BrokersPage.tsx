@@ -16,6 +16,7 @@ type Broker = {
   expires_at: string | null;
   last_synced_at: string | null;
   auto_renews?: boolean;
+  auto_login?: boolean;
 };
 type AngelOneMarketSource = {
   available: boolean;
@@ -87,6 +88,8 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [clientId, setClientId] = useState('');
   const [dhanToken, setDhanToken] = useState('');
+  const [dhanMpin, setDhanMpin] = useState('');
+  const [dhanTotpKey, setDhanTotpKey] = useState('');
   const [busy, setBusy] = useState('');
   const [failedBroker, setFailedBroker] = useState('');
   const [error, setError] = useState('');
@@ -252,6 +255,27 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
     }
   }
 
+  async function setDhanAutoLogin(broker: Broker, on: boolean) {
+    setError('');
+    setNotice('');
+    setFailedBroker('');
+    setBusy(broker.slug);
+    try {
+      await apiRequest('/brokers/dhan/auto-login', on
+        ? { method: 'POST', body: JSON.stringify({ mpin: dhanMpin, totp_secret: dhanTotpKey, client_id: clientId || undefined }) }
+        : { method: 'DELETE' });
+      await refresh();
+      setNotice(on ? 'Hands-free login is on. Nexus logs in to Dhan by itself; you get a Telegram message only if that fails.' : 'Hands-free login is off and the stored MPIN and TOTP key are deleted.');
+    } catch (requestError) {
+      setFailedBroker(broker.slug);
+      setError(brokerErrorMessage(requestError));
+    } finally {
+      setDhanMpin('');
+      setDhanTotpKey('');
+      setBusy('');
+    }
+  }
+
   async function sync(broker: Broker) {
     setError('');
     setNotice('');
@@ -376,7 +400,21 @@ export function BrokersPage({ portfolioId }: { portfolioId: string }) {
           {syncErrors[broker.slug] && <p className="broker-sync-time" role="alert">Account sync failed: {syncErrors[broker.slug]} Authentication status is shown separately above. Retry with Sync.</p>}
           <p className="broker-sync-time">Market data is separate from account sync; check the Market watch page for quote freshness and feed status.</p>
           {broker.expires_at && <p className="broker-sync-time">Session expiry: {formatIST(broker.expires_at)}{broker.auto_renews ? ' (renews automatically)' : ''}</p>}
-          {broker.slug === 'dhan' && broker.enabled && !broker.auto_renews && (
+          {broker.slug === 'dhan' && broker.enabled && broker.auto_login && (
+            <p className="broker-sync-time">Hands-free login is on. <button className="secondary-button" type="button" onClick={() => void setDhanAutoLogin(broker, false)} disabled={busy === broker.slug}>Turn off and delete MPIN and key</button></p>
+          )}
+          {broker.slug === 'dhan' && broker.enabled && !broker.auto_login && (
+            <details className="broker-sync-time">
+              <summary>Hands-free login (stay connected for good)</summary>
+              <p>Your MPIN and TOTP key are stored encrypted on your server and used to log in to Dhan automatically. Anyone who broke into the server could log in to your Dhan account.</p>
+              <p>Get the key on <a href="https://web.dhan.co" target="_blank" rel="noreferrer">web.dhan.co</a>: profile, DhanHQ Trading APIs, set up TOTP, and copy the text key shown with the QR code. Add the same key to your authenticator app too.</p>
+              {!broker.connected && <label className="broker-secret-field">Dhan client ID (if not entered above)<input value={clientId} onChange={(event) => setClientId(event.target.value)} autoComplete="off" /></label>}
+              <label className="broker-secret-field">Dhan MPIN<input type="password" inputMode="numeric" value={dhanMpin} onChange={(event) => setDhanMpin(event.target.value)} autoComplete="off" /></label>
+              <label className="broker-secret-field">TOTP secret key (not the 6-digit code)<input type="password" value={dhanTotpKey} onChange={(event) => setDhanTotpKey(event.target.value)} autoComplete="off" /></label>
+              <button className="secondary-button" type="button" onClick={() => void setDhanAutoLogin(broker, true)} disabled={busy === broker.slug || dhanMpin.length < 4 || dhanTotpKey.trim().length < 16}>Log in and keep me connected</button>
+            </details>
+          )}
+          {broker.slug === 'dhan' && broker.enabled && !broker.auto_renews && !broker.auto_login && (
             <details className="broker-sync-time">
               <summary>Stay connected (paste a token once)</summary>
               <p>The login button gives a session Dhan will not renew. A token from Dhan web is renewed for you, and this works on a phone.</p>

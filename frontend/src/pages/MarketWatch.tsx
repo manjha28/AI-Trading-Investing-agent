@@ -374,6 +374,14 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
       await loadUniverse();
     } catch (e) { setError(messageOf(e)); }
   }
+  // opening a stock fetches its dividends and splits (at most once a day on the server); the table reloads only if something new arrived
+  const openRow = useCallback((id: string) => {
+    setSelectedId(id);
+    void Promise.resolve(apiRequest<{ actions_inserted: number }>(`/corporate-actions/ingest/instruments/${id}`, { method: 'POST', body: '{}' }))
+      .then((r) => { if (r?.actions_inserted) void loadUniverse(); })
+      .catch(() => { /* the chart and prices do not depend on it */ });
+  }, [loadUniverse]);
+
   const toggleStar = useCallback((row: ViewRow) => {
     if (row.starred) void workspace.removeInstrumentFromWatchlist(row.instrument_id);
     else void workspace.addInstrumentToWatchlist(row.instrument_id, row.symbol);
@@ -457,7 +465,7 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
                   <th className="watch-num"><button type="button" onClick={() => sortBy('volume')}>Volume{arrow('volume')}</button></th>
                   <th className="watch-num">Last tick / close</th>
                 </tr></thead>
-                <tbody>{shown.map((r) => <WatchRow key={r.instrument_id} row={r} selected={r.instrument_id === selectedId} onSelect={setSelectedId} onToggleStar={toggleStar} />)}</tbody>
+                <tbody>{shown.map((r) => <WatchRow key={r.instrument_id} row={r} selected={r.instrument_id === selectedId} onSelect={openRow} onToggleStar={toggleStar} />)}</tbody>
               </table>
               {view.length > RENDER_LIMIT && <p className="crypto-sub">Showing the first {RENDER_LIMIT} of {view.length}. Narrow the search to see the rest.</p>}
               {view.length === 0 && <p className="table-empty">No symbols match these filters.</p>}

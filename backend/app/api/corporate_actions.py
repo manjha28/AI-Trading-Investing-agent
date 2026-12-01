@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -26,6 +26,7 @@ from app.db import get_db
 from app.models import (
     CorporateAction,
     CorporateActionApplication,
+    CorporateActionCoverage,
     Instrument,
     PortfolioTransaction,
     UserSession,
@@ -248,6 +249,31 @@ def ingest_yfinance_actions(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return sync_yfinance_corporate_actions(db, active_session.user_id)
+
+
+@router.post("/ingest/instruments/{instrument_id}")
+def ingest_instrument_actions(
+    instrument_id: UUID,
+    active_session: UserSession = Depends(require_verified_session),
+    _: UserSession = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Dividends and splits for one stock, fetched when the owner opens it. At most once a day per stock."""
+    from app import yahoo_guard
+
+    checked = db.scalar(select(CorporateActionCoverage.checked_at).where(
+        CorporateActionCoverage.user_id == active_session.user_id,
+        CorporateActionCoverage.instrument_id == instrument_id,
+        CorporateActionCoverage.source == "yfinance",
+    ))
+    if checked is not None:
+        checked = checked if checked.tzinfo else checked.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - checked < timedelta(hours=24):
+            return {"checked": False, "actions_inserted": 0}
+    if not yahoo_guard.allowed():
+        return {"checked": False, "actions_inserted": 0}
+    result = sync_yfinance_corporate_actions(db, active_session.user_id, instrument_ids={instrument_id})
+    return {"checked": result["instruments_checked"] > 0, "actions_inserted": result["actions_inserted"]}
 
 
 @router.post("", response_model=CorporateActionResponse, status_code=201)

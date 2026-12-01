@@ -56,6 +56,12 @@ Dhan only, within hard limits. Agents MAY build and maintain exactly this, and n
 - Every intent, decision, order request, broker response and fill is written to the append-only
   audit trail with the real broker reply; tokens are never logged.
 
+- Owner approval, 2026-12-01 (hands-free Dhan login; supersedes "no new credential storage" above for these two values only; the
+  owner chose "Fully hands-free" after being told that anyone who breaks into the server could then log in to the account): the Dhan
+  MPIN and TOTP secret may be stored, Fernet-encrypted inside the owner's Dhan broker credential, and used only to generate a new
+  access token. Saved only from a 2FA-verified session with CSRF and only after a successful login; never logged or returned;
+  deleted on disconnect or "Turn off"; automatic login stops after 2 refusals. Order limits and arming rules are unchanged.
+
 ### Owner-approved exception: Delta Exchange India live execution (approved by the owner, 2026-11-23)
 The owner approved building live order execution for Delta Exchange India, within hard limits. Agents MAY
 build and maintain exactly this, and nothing wider:

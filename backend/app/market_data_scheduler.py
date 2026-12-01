@@ -94,44 +94,18 @@ def _tracked_instrument_ids(db: Session, user_id: UUID) -> set[UUID]:
 
 
 def _sync_corporate_actions_sync() -> int:
-    """Two passes, no manual confirmation needed:
-    1. instruments you hold/watch/alert on: full action history per instrument (also marks coverage);
-    2. the rest of the market universe: recent dividends/splits in a few bulk requests, so an ex-date on
-       any listed symbol (e.g. a dividend on ONGC) adjusts its day change without anyone entering it."""
-    from app.api.market_data import _universe_instrument_ids
-    from app.corporate_action_service import (
-        PrefetchedActionsProvider, _yfinance_ticker, fetch_recent_actions, sync_yfinance_corporate_actions,
-    )
+    """Daily, for the instruments you hold, watch-list or alert on only (owner, 1 Dec 2026). Any other stock is fetched when you open it
+    (POST /corporate-actions/ingest/instruments/{id}); the former sweep of the whole market is gone."""
+    from app.corporate_action_service import sync_yfinance_corporate_actions
 
     from app import yahoo_guard
     if not yahoo_guard.allowed():
         return 0          # Yahoo is refusing this server; retried automatically after the cooldown
     inserted = 0
     with Session(engine) as db:
-        users = db.scalars(select(User.id).where(User.email_verified.is_(True))).all()
-        universe_ids = set(_universe_instrument_ids(db))
-        tickers: dict[str, UUID] = {}
-        for instrument in db.scalars(select(Instrument).where(Instrument.id.in_(list(universe_ids)))) if universe_ids else []:
+        for user_id in db.scalars(select(User.id).where(User.email_verified.is_(True))).all():
             try:
-                tickers[_yfinance_ticker(instrument)] = instrument.id
-            except ValueError:
-                continue
-        bulk_events, bulk_failed = fetch_recent_actions(list(tickers)) if tickers else ({}, set())
-        if tickers and len(bulk_failed) >= 0.8 * len(tickers):
-            yahoo_guard.trip()
-            return inserted
-        if tickers:
-            yahoo_guard.record(True)
-        for user_id in users:
-            try:
-                tracked = _tracked_instrument_ids(db, user_id)
-                inserted += sync_yfinance_corporate_actions(db, user_id, instrument_ids=tracked)["actions_inserted"]
-                rest = {iid for ticker, iid in tickers.items() if iid not in tracked}
-                if rest:
-                    inserted += sync_yfinance_corporate_actions(
-                        db, user_id, provider=PrefetchedActionsProvider(bulk_events, bulk_failed),
-                        instrument_ids=rest, record_coverage=False,
-                    )["actions_inserted"]
+                inserted += sync_yfinance_corporate_actions(db, user_id, instrument_ids=_tracked_instrument_ids(db, user_id))["actions_inserted"]
             except Exception as error:
                 db.rollback()
                 logger.warning("Corporate action sync failed user_id=%s error_class=%s", user_id, type(error).__name__)

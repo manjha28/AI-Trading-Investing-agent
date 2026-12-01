@@ -76,6 +76,8 @@ class DeltaResearchStore:
             raise RuntimeError(
                 f"Delta research schema {version} is newer than supported version 1"
             )
+        if version == 1:
+            return          # already set up: the collector opens the store for every live message, so the schema script must not run each time
         self.connection.execute("PRAGMA journal_mode = WAL")
         self.connection.executescript("""
             CREATE TABLE IF NOT EXISTS products (
@@ -332,7 +334,7 @@ class DeltaResearchStore:
         exchange_time: datetime | None = None,
     ) -> None:
         with self.connection:
-            self.connection.execute("""
+            inserted = self.connection.execute("""
                 INSERT INTO market_events
                 (product_id,symbol,event_type,received_at,exchange_time,payload_json)
                 VALUES (?,?,?,?,?,?)
@@ -341,12 +343,8 @@ class DeltaResearchStore:
                 _iso(exchange_time) if exchange_time else None,
                 json.dumps(payload, separators=(",", ":"), sort_keys=True, default=str),
             ))
-            self.connection.execute("""
-                DELETE FROM market_events
-                WHERE id NOT IN (
-                    SELECT id FROM market_events ORDER BY id DESC LIMIT 10000
-                )
-            """)
+            # keep the newest 10,000: ids only grow, so this is one index lookup (the former NOT IN scanned all 10,000 on every event)
+            self.connection.execute("DELETE FROM market_events WHERE id <= ?", (inserted.lastrowid - 10_000,))
 
     def save_health(
         self,

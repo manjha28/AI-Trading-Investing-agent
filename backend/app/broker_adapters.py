@@ -275,6 +275,54 @@ def dhan_token_renewable(token: str) -> bool:
     return jwt_claims(token).get("tokenConsumerType") != "APP"
 
 
+class _MaskDhanLogin(logging.Filter):
+    """Dhan takes the PIN and TOTP code in the URL, and httpx logs URLs: the query is cut out of every such line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        text = record.getMessage()
+        if "generateAccessToken" in text:
+            record.msg, record.args = re.sub(r"(generateAccessToken)\?[^\s\"']*", r"\1?***", text), ()
+        return True
+
+
+logging.getLogger("httpx").addFilter(_MaskDhanLogin())
+
+
+def dhan_totp_secret(value: str) -> str | None:
+    """The TOTP text key as Dhan shows it (spaces and case do not matter), or None when it is not one."""
+    secret = re.sub(r"[\s=-]", "", value or "").upper()
+    return secret if re.fullmatch(r"[A-Z2-7]{16,128}", secret) else None
+
+
+def dhan_pin_login(client_id: str, pin: str, totp_secret: str) -> tuple[str, datetime]:
+    """A new access token from client ID, PIN and the current TOTP code (owner approved storing both, 1 Dec 2026).
+    BrokerReconnectRequired means Dhan refused the details; BrokerAdapterError means try again later. Neither carries the PIN or code."""
+    from app.two_factor import code_for_counter
+
+    left = 30 - time.time() % 30
+    if left < 3:
+        time.sleep(left)          # a code that expires in flight would be refused as wrong
+    try:
+        response = httpx.post(
+            f"{DhanAdapter.auth_root}/app/generateAccessToken",
+            params={"dhanClientId": client_id, "pin": pin, "totp": code_for_counter(totp_secret, int(time.time() // 30))},
+            timeout=20.0,
+        )
+        payload = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise BrokerAdapterError("Dhan login did not complete") from None
+    data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+    token = data.get("accessToken") if isinstance(data, dict) else None
+    expires_at = jwt_expiry(str(token)) if token else None
+    if response.status_code < 400 and expires_at is not None:
+        return str(token), expires_at
+    said = str((data or {}).get("message") or (data or {}).get("errorMessage") or "") if isinstance(data, dict) else ""
+    said = said.replace(pin, "***")[:120]
+    if response.status_code == 429 or response.status_code >= 500 or "minute" in said.casefold():
+        raise BrokerAdapterError("Dhan login is temporarily unavailable")
+    raise BrokerReconnectRequired(said or "Dhan refused the login details")
+
+
 def clamp_to_token_expiry(token: str, expires_at: datetime) -> datetime:
     actual = jwt_expiry(token)
     return min(expires_at, actual) if actual is not None else expires_at

@@ -554,42 +554,41 @@ def test_fetch_recent_actions_parses_dividends_and_splits_and_reports_failed_tic
     assert failed == {"BROKEN.NS", "GONE.NS"}  # a failed chunk / empty result is "unknown", never "no actions"
 
 
-def test_universe_sweep_stores_new_ex_dates_without_marking_history_verified(client, test_engine, monkeypatch):
-    from app import market_data_scheduler
-    from app.models import InstrumentProviderIdentifier
+def test_daily_sync_covers_only_tracked_names_and_a_click_fetches_one_stock_once_a_day(client, test_engine, monkeypatch):
+    from app import corporate_action_service, market_data_scheduler
 
-    user_id, _ = seed_adjustment_instrument(client, test_engine)  # ALPHA: a watched/held instrument elsewhere
-    now = datetime(2026, 11, 20, tzinfo=timezone.utc)
-    with Session(test_engine) as db:
-        made = {}
-        for symbol in ("ONGC", "QUIETCO", "FAILCO"):
-            inst = Instrument(symbol=symbol, display_name=symbol, asset_class="equity", venue="NSE", currency="INR", country="IN",
-                              timezone="Asia/Kolkata", is_synthetic=False, relink_required=False, created_at=now)
-            db.add(inst)
-            db.flush()
-            db.add(InstrumentProviderIdentifier(instrument_id=inst.id, provider="dhan", provider_instrument_id=f"{len(made)}|NSE_EQ",
-                                                provider_symbol=symbol, is_verified=True, last_seen_at=now))
-            db.add(MarketBar(instrument_id=inst.id, interval="1d", timestamp=now, open=Decimal("1"), high=Decimal("1"), low=Decimal("1"),
-                             close=Decimal("1"), volume=Decimal("1"), source="dhan", retrieved_at=now, is_synthetic=False))
-            made[symbol] = inst.id
-        db.commit()
+    user_id, _ = seed_adjustment_instrument(client, test_engine)
+    asked: list[set] = []
 
-    def fake_fetch(tickers, **kwargs):
-        assert set(tickers) >= {"ONGC.NS", "QUIETCO.NS", "FAILCO.NS"}
-        return ({"ONGC.NS": [{"ex_date": date(2026, 11, 12), "action_type": "dividend", "ratio": None, "amount": Decimal("8")}],
-                 "QUIETCO.NS": []}, {"FAILCO.NS"})
+    def fake_sync(db, uid, **kwargs):
+        asked.append(kwargs["instrument_ids"])
+        return {"instruments_checked": 1, "actions_inserted": 0, "instruments_unverified": 0, "instruments": []}
 
     monkeypatch.setattr(market_data_scheduler, "engine", test_engine)
-    monkeypatch.setattr("app.corporate_action_service.fetch_recent_actions", fake_fetch)
-    monkeypatch.setattr(market_data_scheduler, "_tracked_instrument_ids", lambda db, uid: set())  # nothing held: no per-symbol network
+    monkeypatch.setattr(market_data_scheduler, "_tracked_instrument_ids", lambda db, uid: {"held"})
+    monkeypatch.setattr(corporate_action_service, "sync_yfinance_corporate_actions", fake_sync)
+    market_data_scheduler._sync_corporate_actions_sync()
+    assert asked == [{"held"}]          # no market-wide sweep
 
-    assert market_data_scheduler._sync_corporate_actions_sync() == 1
+    from app.api import corporate_actions as api
+    now = datetime.now(timezone.utc)
     with Session(test_engine) as db:
-        actions = db.scalars(select(CorporateAction).where(CorporateAction.instrument_id == made["ONGC"])).all()
-        assert [(a.action_type, a.ex_date, a.amount, a.source) for a in actions] == [("dividend", date(2026, 11, 12), Decimal("8"), "yfinance")]
-        assert actions[0].verified_at is not None
-        assert db.scalar(select(func.count(CorporateAction.id)).where(CorporateAction.instrument_id == made["QUIETCO"])) == 0
-        # a one-month look-back must not claim full-history coverage (backtests rely on that flag)
-        assert db.scalar(select(func.count(CorporateActionCoverage.id)).where(
-            CorporateActionCoverage.instrument_id.in_(list(made.values())))) == 0
-    assert market_data_scheduler._sync_corporate_actions_sync() == 0  # idempotent: nothing new the second time
+        clicked = db.scalars(select(Instrument.id)).first()
+
+    def click_fetch(db, uid, **kwargs):
+        asked.append(kwargs["instrument_ids"])
+        db.add(CorporateActionCoverage(user_id=uid, instrument_id=clicked, source="yfinance", status="verified", checked_at=now))
+        db.commit()
+        return {"instruments_checked": 1, "actions_inserted": 0}
+
+    monkeypatch.setattr(api, "sync_yfinance_corporate_actions", click_fetch)
+    monkeypatch.setattr("app.yahoo_guard.allowed", lambda: True)
+    user_id = __import__("uuid").UUID(str(user_id))
+    who = type("Who", (), {"user_id": user_id})()
+    with Session(test_engine) as db:
+        db.query(CorporateActionCoverage).delete()
+        db.commit()
+        assert api.ingest_instrument_actions(clicked, who, who, db)["checked"] is True
+        assert api.ingest_instrument_actions(clicked, who, who, db)["checked"] is False          # once a day
+    assert asked[1:] == [{clicked}]
+

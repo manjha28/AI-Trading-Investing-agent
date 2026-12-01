@@ -199,6 +199,15 @@ class DhanTokenRequest(BaseModel):
     access_token: str = Field(min_length=20, max_length=4000)
 
 
+class DhanAutoLoginRequest(BaseModel):
+    mpin: str = Field(pattern=r"^\d{4,8}$")
+    totp_secret: str = Field(min_length=16, max_length=200)
+    client_id: str | None = Field(default=None, max_length=80)
+
+
+DHAN_LOGIN_KEYS = ("login_pin", "totp_secret")
+
+
 class MirrorRow(BaseModel):
     kind: str
     symbol: str
@@ -394,6 +403,19 @@ def _mock_return_origin(request: Request) -> str:
     return origin
 
 
+def _keep_dhan_login(credential: BrokerCredential | None, tokens: dict[str, str]) -> dict[str, str]:
+    """A reconnect replaces the token but keeps the owner's hands-free login details, for the same Dhan account only."""
+    if credential is None:
+        return tokens
+    try:
+        held = decrypt_tokens(credential.encrypted_tokens)
+    except Exception:
+        return tokens
+    if held.get("client_id") != tokens.get("client_id"):
+        return tokens
+    return {**{key: held[key] for key in DHAN_LOGIN_KEYS if key in held}, **tokens}
+
+
 def _save_credential(
     db: Session,
     user_id: UUID,
@@ -408,6 +430,8 @@ def _save_credential(
         )
     )
     now = _now()
+    if slug == "dhan":
+        tokens = _keep_dhan_login(credential, tokens)
     if credential is None:
         credential = BrokerCredential(
             user_id=user_id,
@@ -1175,6 +1199,7 @@ def list_brokers(
             "last_synced_at": credential.last_synced_at if credential else None,
             "direct_login": False,
             "auto_renews": slug == "dhan" and credential is not None and not expired and _stored_dhan_renews(credential),
+            "auto_login": slug == "dhan" and credential is not None and _stored_dhan_auto_login(credential),
         })
     return result
 
@@ -1185,6 +1210,14 @@ def _stored_dhan_renews(credential: BrokerCredential) -> bool:
         return dhan_token_renewable(decrypt_tokens(credential.encrypted_tokens).get("access_token", ""))
     except Exception:          # an unreadable credential is simply not known to renew
         return False
+
+
+def _stored_dhan_auto_login(credential: BrokerCredential) -> bool:
+    try:
+        held = decrypt_tokens(credential.encrypted_tokens)
+    except Exception:
+        return False
+    return all(held.get(key) for key in DHAN_LOGIN_KEYS)
 
 
 @router.get("/connection-status")
@@ -1256,6 +1289,66 @@ async def save_dhan_web_token(
 
     reset_provider_circuit_breaker("dhan")
     return {"connected": True, "expires_at": expires_at, "auto_renews": True}
+
+
+@router.post("/dhan/auto-login")
+async def enable_dhan_auto_login(
+    request: Request,
+    response: Response,
+    active_session: UserSession = Depends(require_broker_access),
+    _: UserSession = Depends(require_csrf),
+    db: Session = Depends(get_db),
+):
+    """Owner approval of 1 Dec 2026: keep the Dhan MPIN and TOTP secret, encrypted, so the server can log in by itself.
+    They are proven by logging in once before anything is stored, and are never returned or logged."""
+    from app.broker_adapters import dhan_pin_login, dhan_totp_secret
+
+    response.headers["Cache-Control"] = "no-store"
+    _adapter("dhan")
+    _fernet()
+    try:          # parsed by hand so a validation error can never echo the details back
+        body = DhanAutoLoginRequest.model_validate(json.loads(await request.body()))
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValidationError):
+        raise HTTPException(status_code=422, detail="Enter your numeric Dhan MPIN and the TOTP text key") from None
+    secret = dhan_totp_secret(body.totp_secret)
+    if secret is None:
+        raise _broker_error(422, "dhan_totp_invalid", "That is not a TOTP secret key. Copy the text key Dhan shows when you set up TOTP, not the 6-digit code.")
+    user_id = _user_id(active_session)
+    existing = db.scalar(select(BrokerCredential).where(BrokerCredential.user_id == user_id, BrokerCredential.broker == "dhan"))
+    held: dict[str, str] = {}
+    if existing is not None:
+        try:
+            held = decrypt_tokens(existing.encrypted_tokens)
+        except Exception:
+            held = {}
+    client_id = held.get("client_id") or (body.client_id or "").strip()
+    if not client_id:
+        raise _broker_error(422, "dhan_client_id_required", "Enter your Dhan client ID.")
+    try:
+        token, expires_at = dhan_pin_login(client_id, body.mpin, secret)
+    except BrokerReconnectRequired as error:
+        raise _broker_error(422, "dhan_login_refused", f"Dhan refused the login: {error}. Nothing was saved.") from None
+    except BrokerAdapterError as error:
+        raise _broker_error(502, "broker_provider_error", f"{error}. Nothing was saved; try again in a few minutes.") from None
+    _save_credential(db, user_id, "dhan", {"access_token": token, "client_id": client_id, "login_pin": body.mpin, "totp_secret": secret}, expires_at)
+    from app.api.market_data import reset_provider_circuit_breaker
+
+    reset_provider_circuit_breaker("dhan")
+    logger.info("Dhan hands-free login enabled by the owner")
+    return {"connected": True, "expires_at": expires_at, "auto_login": True}
+
+
+@router.delete("/dhan/auto-login", status_code=204)
+def disable_dhan_auto_login(
+    active_session: UserSession = Depends(require_broker_access),
+    _: UserSession = Depends(require_csrf),
+    db: Session = Depends(get_db),
+):
+    credential = _credential(db, _user_id(active_session), "dhan")
+    held = decrypt_tokens(credential.encrypted_tokens)
+    credential.encrypted_tokens = encrypt_tokens({key: value for key, value in held.items() if key not in DHAN_LOGIN_KEYS})
+    db.commit()
+    logger.info("Dhan hands-free login removed by the owner")
 
 
 @router.post("/{slug}/connect")
@@ -1372,6 +1465,8 @@ def broker_callback(
         )
     )
     now = _now()
+    if slug == "dhan":
+        encrypted_tokens = encrypt_tokens(_keep_dhan_login(credential, tokens))
     if credential is None:
         credential = BrokerCredential(
             user_id=user_id,

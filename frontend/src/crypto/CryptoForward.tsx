@@ -25,9 +25,11 @@ type Forward = {
 const num = (v: string | null | undefined, digits = 2) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? '—' : Number(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : '—');
 const DIRECTIONS: Record<string, string> = { '-1': 'Sell only', '0': 'Both directions', '1': 'Buy only' };
+const VIEWS = [['tests', 'My tests'], ['live', 'Live orders'], ['studies', 'Paper studies'], ['scanner', 'Scanner']] as const;
 
 /** Paper forward test of the 5 EMA alert-candle strategy on a Delta perpetual. Hypothetical; no order is placed anywhere. */
 export function CryptoForward({ symbol, resolution }: { symbol: string; resolution: string }) {
+  const [view, setView] = useState<(typeof VIEWS)[number][0]>('tests');
   const [tests, setTests] = useState<Forward[]>([]);
   const [open, setOpen] = useState<Forward | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,6 +83,20 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
     <section className="crypto-forward" aria-label="Delta forward test">
       <h2>Forward test: 5 EMA alert candle</h2>
       <p className="crypto-sub">Hypothetical paper test on completed Delta candles, starting now. A paper test never mixes with real P&amp;L; whether it can send real orders is the Live switch and the state below. Fees are Delta&apos;s taker fee both ways plus slippage; GST and funding are not modelled. Decision support, not investment advice.</p>
+      {error && <p role="alert" className="crypto-error">{error}</p>}
+      {live && (
+        <div className="crypto-live" aria-label="Live order controls">          {/* status and the kill switch stay on every tab: stopping must always be one click */}
+          <h3>Live orders <ExecutionStateChip venue={live.execution} onChanged={() => void loadLive()} /></h3>
+          <p className="crypto-sub" data-testid="account-mode"><strong>{accountLine(live.execution)}</strong></p>
+          <p className="crypto-sub">{todayLine(live.execution)}</p>
+          {!live.execution.deployment_flag.enabled && <p className="crypto-sub">Live orders need DELTA_LIVE_EXECUTION_ENABLED set once on the server.</p>}
+          {live.armed && <button type="button" className="secondary-button" onClick={killSwitch} disabled={busy}>Kill switch: disarm and cancel unfilled orders</button>}
+        </div>
+      )}
+      <nav className="crypto-tabs" role="tablist" aria-label="Forward test sections">
+        {VIEWS.map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={view === id} className={view === id ? 'active' : ''} onClick={() => setView(id)}>{label}</button>)}
+      </nav>
+      {view === 'tests' && <>
       <form className="crypto-form" onSubmit={create}>
         <label>Contract<input value={symbol} readOnly aria-label="Contract" /></label>
         <label>Candle<select value={tf} onChange={(e) => setTf(e.target.value)}><option value="5m">5m</option><option value="15m">15m</option><option value="1h">1h</option></select></label>
@@ -89,27 +105,6 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
         <label>Contracts<input value={contracts} onChange={(e) => setContracts(e.target.value)} inputMode="numeric" /></label>
         <button className="primary-button" type="submit" disabled={busy}>{busy ? 'Working…' : 'Start paper test'}</button>
       </form>
-      {error && <p role="alert" className="crypto-error">{error}</p>}
-      {live && (
-        <div className="crypto-live" aria-label="Live order controls">
-          <h3>Live orders <ExecutionStateChip venue={live.execution} onChanged={() => void loadLive()} /></h3>
-          <p className="crypto-sub" data-testid="account-mode"><strong>{accountLine(live.execution)}</strong>. Limits: {live.limits.max_contracts} contract, leverage {live.limits.leverage}, daily loss cap {live.limits.max_daily_loss_usd} USD, notional cap {live.limits.max_notional_usd} USD.</p>
-          <p className="crypto-sub">{todayLine(live.execution)}</p>
-          {!live.execution.deployment_flag.enabled && <p className="crypto-sub">Live orders need DELTA_LIVE_EXECUTION_ENABLED set once on the server.</p>}
-          {live.armed && <button type="button" className="secondary-button" onClick={killSwitch} disabled={busy}>Kill switch: disarm and cancel unfilled orders</button>}
-          <p className="crypto-sub">Turn real orders on with the Live orders button on a test below. It is off again after every restart.</p>
-          <h4>Live order ledger (real orders only)</h4>
-          {orders.length === 0 ? <p className="crypto-sub">No order has been sent to Delta.</p> : (
-            <table className="crypto-table"><thead><tr><th>Time</th><th>Contract</th><th>Side</th><th>Lev</th><th>Status</th><th>Delta said</th></tr></thead>
-              <tbody>{orders.map((o) => <tr key={o.id}><td>{when(o.created_at)}</td><td>{o.symbol}</td><td>{o.side}</td><td>{o.leverage}x</td><td>{o.status}</td><td>{o.block_reason ?? '—'}</td></tr>)}</tbody></table>
-          )}
-          <h4>Blocked attempts (never sent to Delta)</h4>
-          {blocked.length === 0 ? <p className="crypto-sub">No attempt was blocked.</p> : (
-            <table className="crypto-table"><thead><tr><th>Time</th><th>Contract</th><th>Side</th><th>Why it was blocked</th></tr></thead>
-              <tbody>{blocked.map((o) => <tr key={o.id}><td>{when(o.created_at)}</td><td>{o.symbol}</td><td>{o.side}</td><td>{o.block_reason ?? '—'}</td></tr>)}</tbody></table>
-          )}
-        </div>
-      )}
       {tests.length === 0 ? <p className="crypto-sub">No forward tests yet.</p> : (
         <table className="crypto-table">
           <thead><tr><th>Test</th><th>Mode</th><th>Status</th><th>Trades</th><th>Win rate</th><th>Net P&amp;L (USD)</th><th>Updated</th><th /></tr></thead>
@@ -150,11 +145,25 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
           )}
         </div>
       )}
-      <FiveEmaFrozen />
-      <FailedBreakoutPaper />
-      <EpesPaper />
-      <R3PaperCard />
-      <CryptoScanner />
+      </>}
+      {view === 'live' && (live ? (
+        <div className="crypto-live">
+          <p className="crypto-sub">Limits: {live.limits.max_contracts} contract, leverage {live.limits.leverage}, daily loss cap {live.limits.max_daily_loss_usd} USD, notional cap {live.limits.max_notional_usd} USD.</p>
+          <p className="crypto-sub">Turn real orders on with the Live orders button on a test under My tests. It is off again after every restart.</p>
+          <h4>Live order ledger (real orders only)</h4>
+          {orders.length === 0 ? <p className="crypto-sub">No order has been sent to Delta.</p> : (
+            <table className="crypto-table"><thead><tr><th>Time</th><th>Contract</th><th>Side</th><th>Lev</th><th>Status</th><th>Delta said</th></tr></thead>
+              <tbody>{orders.map((o) => <tr key={o.id}><td>{when(o.created_at)}</td><td>{o.symbol}</td><td>{o.side}</td><td>{o.leverage}x</td><td>{o.status}</td><td>{o.block_reason ?? '—'}</td></tr>)}</tbody></table>
+          )}
+          <h4>Blocked attempts (never sent to Delta)</h4>
+          {blocked.length === 0 ? <p className="crypto-sub">No attempt was blocked.</p> : (
+            <table className="crypto-table"><thead><tr><th>Time</th><th>Contract</th><th>Side</th><th>Why it was blocked</th></tr></thead>
+              <tbody>{blocked.map((o) => <tr key={o.id}><td>{when(o.created_at)}</td><td>{o.symbol}</td><td>{o.side}</td><td>{o.block_reason ?? '—'}</td></tr>)}</tbody></table>
+          )}
+        </div>
+      ) : <p className="crypto-sub">Live order status is not available.</p>)}
+      {view === 'studies' && <><FiveEmaFrozen /><FailedBreakoutPaper /><EpesPaper /><R3PaperCard /></>}
+      {view === 'scanner' && <CryptoScanner />}
     </section>
   );
 }

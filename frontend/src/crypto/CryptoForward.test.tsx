@@ -73,6 +73,8 @@ describe('CryptoForward live controls', () => {
     expect(await screen.findByRole('button', { name: 'Live orders: OFF' })).toBeTruthy();
     expect(screen.getByText(/Today: 1 sent to Delta \(1 rejected by the broker\) · 2 blocked attempts \(never sent\)/)).toBeTruthy();
     expect(screen.queryByText(/Orders off/i)).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Live orders' }));
+    expect(screen.getByText(/Kill switch/)).toBeTruthy();
     const ledger = screen.getByRole('heading', { name: 'Live order ledger (real orders only)' }).nextElementSibling as HTMLElement;
     expect(within(ledger).getByText('BTCUSD')).toBeTruthy(); expect(within(ledger).getByText('insufficient_margin')).toBeTruthy(); expect(within(ledger).queryByText('ETHUSD')).toBeNull();
     const blocked = screen.getByRole('heading', { name: /Blocked attempts/ }).nextElementSibling as HTMLElement;

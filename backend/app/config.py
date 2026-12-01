@@ -246,7 +246,7 @@ class Settings(BaseSettings):
     news_ingest_enabled: bool = True                              # scheduled news + filings ingestion (rotating per-stock coverage)
     news_ingest_interval_seconds: int = 1800
     corporate_action_sync_enabled: bool = True                     # periodically ingest Yahoo dividends/splits for held and watched instruments
-    corporate_action_sync_interval_seconds: int = 7200   # an ex-date is picked up within ~2 hours, no manual step
+    corporate_action_sync_interval_seconds: int = 86400  # daily, held and watched names only; other stocks are fetched when opened
     universe_close_refresh_enabled: bool = True                    # keep Market watch daily closes current (Dhan history, bounded batches)
     universe_close_refresh_interval_seconds: int = Field(default=1200, ge=60, le=86400)
     derivatives_scheduler_enabled: bool = False                    # daily instrument-master refresh
