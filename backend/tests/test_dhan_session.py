@@ -130,6 +130,8 @@ def test_hands_free_login_is_proven_before_storing_and_survives_reconnect(client
     with Session(test_engine) as db:
         stored = db.scalars(select(BrokerCredential)).one()
         assert SEED not in stored.encrypted_tokens and brokers.decrypt_tokens(stored.encrypted_tokens)["totp_secret"] == SEED
+    row = next(b for b in client.get("/api/v1/brokers").json() if b["slug"] == "dhan")
+    assert row["client_id"] == "1000000001" and row["auto_login"] is True and SEED not in client.get("/api/v1/brokers").text
     assert client.delete("/api/v1/brokers/dhan/auto-login", headers=csrf(client)).status_code == 204
     with Session(test_engine) as db:
         assert "totp_secret" not in brokers.decrypt_tokens(db.scalars(select(BrokerCredential)).one().encrypted_tokens)

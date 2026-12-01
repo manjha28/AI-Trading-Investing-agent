@@ -10,6 +10,12 @@
 .broker-status.connected { color:var(--positive-bright); font-weight: 700; }
 .broker-sync-time { margin-top: 9px; }
 .broker-synthetic { margin: 13px 0 0; color:var(--caution-bright); font-size: 10.5px; font-weight: 800; letter-spacing: .6px; }
+.broker-login { display: grid; justify-items: start; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.broker-login h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.broker-login p { margin: 0; }
+.broker-login .broker-secret-field { width: 100%; }
+.broker-login button { min-height: 34px; padding: 7px 12px; font-size: 12px; }
+.broker-login button:disabled { cursor: not-allowed; opacity: .55; }
 .broker-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .broker-actions .primary-button,.broker-actions .secondary-button,.broker-table .secondary-button { min-height: 34px; padding: 7px 10px; font-size: 12px; }
 .broker-actions button:disabled,.broker-table button:disabled { cursor: not-allowed; opacity: .55; }

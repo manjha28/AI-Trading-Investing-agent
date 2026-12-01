@@ -1200,6 +1200,7 @@ def list_brokers(
             "direct_login": False,
             "auto_renews": slug == "dhan" and credential is not None and not expired and _stored_dhan_renews(credential),
             "auto_login": slug == "dhan" and credential is not None and _stored_dhan_auto_login(credential),
+            "client_id": _known_dhan_client_id(db, _user_id(active_session), credential) if slug == "dhan" else None,
         })
     return result
 
@@ -1218,6 +1219,18 @@ def _stored_dhan_auto_login(credential: BrokerCredential) -> bool:
     except Exception:
         return False
     return all(held.get(key) for key in DHAN_LOGIN_KEYS)
+
+
+def _known_dhan_client_id(db: Session, user_id: UUID, credential: BrokerCredential | None) -> str | None:
+    """To prefill the login fields (an account number, not a secret): from the saved connection, else the last login attempt."""
+    if credential is not None:
+        try:
+            return decrypt_tokens(credential.encrypted_tokens).get("client_id")
+        except Exception:
+            return None
+    attempts = db.scalars(select(BrokerOAuthState).where(BrokerOAuthState.user_id == user_id, BrokerOAuthState.broker == "dhan")
+                          .order_by(BrokerOAuthState.expires_at.desc()).limit(5))
+    return next((row.metadata_json["client_id"] for row in attempts if (row.metadata_json or {}).get("client_id")), None)
 
 
 @router.get("/connection-status")
