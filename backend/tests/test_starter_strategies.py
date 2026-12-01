@@ -56,7 +56,8 @@ def test_catalog_has_exactly_the_thirteen_strategies_and_each_validates():
         issues, req = validate_definition(d)
         assert req is not None, issues
         assert d.source.type == "starter" and d.source.provenance["performance"] == "not tested" and d.long_entry and d.short_entry
-        assert d.universe == [] and d.constraints.allow_short and d.stop.mode == "atr" and d.target.mode == "rr"
+        assert d.universe == [] and d.constraints.allow_short and d.target.mode == "rr"
+        assert d.stop.mode == ("level" if s["source"]["provenance"]["starter_key"] == "opening_range_breakout" else "atr")
         for decl in d.indicators:   # every parameter is a stored, validated library parameter
             ti.resolve_params(decl.indicator, decl.params)
 
@@ -67,7 +68,7 @@ def test_defaults_match_the_specification():
     assert (a["ema_fast"]["params"]["length"], a["ema_slow"]["params"]["length"], a["rsi"]["params"]["length"], a["vol_avg"]["params"]["length"]) == (9, 21, 14, 20)
     b = p("supertrend_ema")
     assert (b["ema_fast"]["params"]["length"], b["ema_slow"]["params"]["length"]) == (20, 50)
-    assert p("opening_range_breakout")["orb"]["params"]["minutes"] == 15 and p("opening_range_breakout")["orb"]["timeframe"] == "1m"
+    assert p("opening_range_breakout")["orb"]["params"]["minutes"] == 30 and p("opening_range_breakout")["orb"]["timeframe"] == "1m"
     c = p("bollinger_reversal")["bb"]["params"]
     assert (c["length"], c["multiplier"]) == (20, 2.0)
     assert p("adx_macd_momentum")["adx"]["params"]["length"] == 14 and p("adx_macd_momentum")["macd"]["params"] == {"fast": 12, "slow": 26, "signal": 9}
@@ -113,10 +114,12 @@ def test_opening_range_uses_nse_session_and_a_configurable_crypto_session():
     f = market(3)
     d = StrategyDefinition.model_validate(by_key("opening_range_breakout"))
     r = evaluate(d, f, EQUITY_IN)
-    orb = ti.compute("opening_range", f, {"minutes": 15}, ti.Ctx(EQUITY_IN, "1m"))
-    assert np.isnan(orb["high"][14]) and orb["high"][15] == f["high"].iloc[:15].max()       # 09:15-09:30 IST, available only after it completes
+    orb = ti.compute("opening_range", f, {"minutes": 30}, ti.Ctx(EQUITY_IN, "1m"))
+    assert np.isnan(orb["high"][29]) and orb["high"][30] == f["high"].iloc[:30].max()       # 09:15-09:45 IST, available only after it completes
     fired = np.flatnonzero(r.signals["long_entry"] | r.signals["short_entry"])
-    assert (fired % 375 >= 15).all()
+    assert (fired % 375 >= 30).all()
+    assert d.stop.mode == "level" and d.stop.long_level.output == "low" and d.stop.short_level.output == "high"
+    assert d.target.value == 2.0 and d.session.square_off == "15:15" and d.constraints.max_trades_per_day == 1
     crypto = market(3, tz_start="00:00", minutes=1440)
     default = ti.compute("opening_range", crypto, {"minutes": 60}, ti.Ctx(CRYPTO, "1m"))
     custom = ti.compute("opening_range", crypto, {"minutes": 60, "session_start": "13:30"}, ti.Ctx(CRYPTO, "1m"))

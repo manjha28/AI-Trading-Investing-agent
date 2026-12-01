@@ -325,3 +325,4 @@
 - 2026-12-01: Dhan hands-free login (owner-approved: MPIN and TOTP secret stored encrypted). Delta feed store no longer re-runs its schema or scans 10,000 rows per message. Corporate actions fetched on opening a stock, plus daily for held and watched names. Delta Forward test split into My tests, Live orders, Paper studies, Scanner.
 - 2026-12-01: Brokers, Dhan: TOTP login, web login and pasted token each have their own always-visible section and button; Dhan client ID is prefilled.
 - 2026-12-01: Brokers, Dhan TOTP login: the button is always clickable and says which field is wrong; failures show next to it and keep what was typed.
+- 2026-12-01: Built-in Opening Range Breakout now follows the owner rule: 09:15-09:45 range, first close outside it, stop at the other side of the range, target 2R, exit 15:15, one trade per stock per day (no volume or VWAP filter).

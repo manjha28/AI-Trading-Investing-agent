@@ -41,13 +41,18 @@ def _catalog() -> list[dict[str, Any]]:
     out.append(_spec("vwap_reversal", "VWAP Reversal", "Price crosses back through session VWAP with RSI 14 crossing 40 (long) or 60 (short) within the last 3 candles and a candle closing in the trade direction.", vr,
                      AND(cmp(P("close"), "crosses_above", I("vwap")), cmp(I("rsi"), "crosses_above", C(40), 3), cmp(P("close"), ">", P("open"))),
                      AND(cmp(P("close"), "crosses_below", I("vwap")), cmp(I("rsi"), "crosses_below", C(60), 3), cmp(P("close"), "<", P("open")))))
-    # 4 Opening range breakout
-    orb = [ind("orb", "opening_range", {"minutes": 15, "session_start": ""}, "1m"), ind("vwap", "vwap"), ind("vol_avg", "vol_sma", {"length": 20})]
-    out.append(_spec("opening_range_breakout", "Opening Range Breakout", "Close breaks the completed first-15-minute range (NSE 09:15 IST open) with volume above its 20-period average and price on the correct side of VWAP. "
-                     "For crypto set the opening_range session_start (HH:MM UTC) in the Builder; Indian hours are never assumed there.", orb,
-                     AND(cmp(P("close"), "crosses_above", I("orb", "high")), cmp(P("volume"), ">", I("vol_avg")), cmp(P("close"), ">", I("vwap"))),
-                     AND(cmp(P("close"), "crosses_below", I("orb", "low")), cmp(P("volume"), ">", I("vol_avg")), cmp(P("close"), "<", I("vwap"))),
-                     note="The range is only available after its 15 minutes have completed."))
+    # 4 Opening range breakout, the owner's rule (1 Dec 2026)
+    orb = [ind("orb", "opening_range", {"minutes": 30, "session_start": ""}, "1m")]
+    rule = _spec("opening_range_breakout", "Opening Range Breakout",
+                 "First candle to close outside the 09:15-09:45 range: long above it with the stop at the range low, short below it with the stop at the range high. "
+                 "Target 2 x risk, else exit at 15:15. One trade per stock per day.", orb,
+                 AND(cmp(P("close"), ">", I("orb", "high"))), AND(cmp(P("close"), "<", I("orb", "low"))),
+                 note="The range is only available after its 30 minutes have completed. For crypto set the opening_range session_start (HH:MM UTC) in the Builder.")
+    # ">" rather than "crosses above": the first candle after 09:45 has no earlier range value to cross from; the daily cap keeps it to one entry
+    rule.update(stop={"mode": "level", "value": 0, "atr_length": 14, "long_level": I("orb", "low"), "short_level": I("orb", "high")},
+                target={"mode": "rr", "value": 2.0, "atr_length": 14}, session={"no_entry_after": None, "square_off": "15:15"},
+                constraints={"allow_long": True, "allow_short": True, "max_trades_per_day": 1})
+    out.append(rule)
     # 5 EMA pullback
     pb = [ind("ema_fast", "ema", {"length": 20}), ind("ema_slow", "ema", {"length": 50}), ind("rsi", "rsi", {"length": 14}), ind("atr", "atr", {"length": 14})]
     tol = C(0.5)
