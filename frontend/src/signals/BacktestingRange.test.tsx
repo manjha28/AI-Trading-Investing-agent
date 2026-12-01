@@ -17,7 +17,7 @@ afterEach(cleanup);
 
 describe('Backtesting, opening range', () => {
   it('offers the buffer and the target for an opening-range strategy', async () => {
-    render(<Backtesting meta={{ cost_profiles: [] } as never} strategies={[strategy] as never} instruments={[]} onUsed={() => undefined} />);
+    render(<Backtesting meta={{ cost_profiles: [] } as never} strategies={[strategy] as never} instruments={[]} initialStrategyId={null} onUsed={() => undefined} />);
     const target = await screen.findByLabelText(/Target \(× risk\)/) as HTMLInputElement;
     expect(target.placeholder).toBe('2');
     expect((screen.getByLabelText(/Range buffer \(%\)/) as HTMLInputElement).placeholder).toBe('40');
