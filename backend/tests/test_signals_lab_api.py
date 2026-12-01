@@ -619,3 +619,22 @@ def test_dashboard_health_and_instrument_availability(client, engine):
     assert health["counts"]["total"] == 1 and health["data_health"][0]["symbol"] == "DASH"
     inst = client.get(f"{API}/instruments?market=equity_in").json()
     assert inst[0]["symbol"] == "DASH" and inst[0]["bars_1m"] == 375
+
+
+def test_a_backtest_can_set_the_opening_range_buffer_without_changing_the_saved_strategy(client, engine):
+    from app.services.starter_strategies import STARTERS
+
+    login(client, engine)
+    iid = add_inst(engine, "ORBT")
+    add_bars(engine, iid, datetime.fromisoformat("2025-01-06T03:45:00+00:00"), [100.0 + (k % 3) for k in range(375)])
+    orb = next(s for s in STARTERS if s["source"]["provenance"]["starter_key"] == "opening_range_breakout")
+    sid = post(client, "/strategies", {"definition": {**orb, "universe": [str(iid)]}}, 201).json()["id"]
+    body = {"strategy_id": sid, "instruments": [str(iid)], "config": {"start": "2025-01-06T00:00:00Z", "end": "2025-01-07T00:00:00Z"}}
+    run = post(client, "/backtests", {**body, "overrides": {"orb.buffer_pct": 15}}, 202).json()
+    stored = client.get(f"{API}/backtests/{run['id']}").json()
+    assert stored["config"]["_options"]["overrides"] == {"orb.buffer_pct": 15}
+    assert stored["definition_snapshot"]["indicators"][0]["params"]["buffer_pct"] == 15
+    saved = client.get(f"{API}/strategies/{sid}").json()["versions"][0]["definition"]
+    assert saved["indicators"][0]["params"]["buffer_pct"] == 40
+    post(client, "/backtests", {**body, "overrides": {"nope.buffer_pct": 5}}, 422)
+    post(client, "/backtests", {**body, "overrides": {"orb.buffer_pct": 900}}, 422)

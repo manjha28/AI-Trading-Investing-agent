@@ -31,7 +31,9 @@ from app.services.options_data import DbOptionData, coverage_report
 from app.services.timeframes import MINUTE, UnsupportedMarket, minutes_of, profile_for
 
 DEFAULT_WINDOW_DAYS = 30
-MAX_WINDOW_DAYS = 800
+MAX_WINDOW_DAYS = 1830          # five years (owner, 1 Dec 2026)
+LONG_WINDOW_DAYS = 800          # beyond this, fewer stocks: 1-minute data for 10 stocks over 5 years is already ~5 million candles in memory
+LONG_WINDOW_MAX_INSTRUMENTS = 10
 LIVE_STALE_MINUTES = {"equity_in": 10, "crypto": 5}
 # Live scans use the same missing-candle limit as backtests (5%): a signal is never shown as clean on data a backtest of the same window would refuse.
 LIVE_MAX_MISSING_PCT = DEFAULT_REFUSE_MISSING_PCT

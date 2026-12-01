@@ -10129,10 +10129,13 @@ def start_intraday_1m_backfill(
     selected_source = _selected_market_data_source(db, user_id, _available_market_data_sources(db, user_id))
     if selected_source != "dhan":
         raise HTTPException(status_code=409, detail="Dhan must be the selected market-data source to backfill 1-minute history.")
-    if body.end < body.start or (body.end - body.start).days > 400:
-        raise HTTPException(status_code=422, detail="Window must be 1-400 days and end on or after start.")
+    if body.end < body.start or (body.end - body.start).days > 1830:
+        raise HTTPException(status_code=422, detail="Window must be at most 5 years and end on or after start.")
+    if (body.end - body.start).days > 400 and len(set(body.instrument_ids)) > 10:
+        raise HTTPException(status_code=422, detail="Downloads longer than 400 days are limited to 10 stocks at a time (disk space).")
     ist = ZoneInfo("Asia/Kolkata")
-    start_utc = datetime.combine(body.start, datetime.min.time(), tzinfo=ist).astimezone(timezone.utc)
+    first_served = (datetime.now(ist) - timedelta(days=365 * 5)).date()          # Dhan serves intraday history for five years
+    start_utc = datetime.combine(max(body.start, first_served), datetime.min.time(), tzinfo=ist).astimezone(timezone.utc)
     end_utc = datetime.combine(body.end + timedelta(days=1), datetime.min.time(), tzinfo=ist).astimezone(timezone.utc)
     ordered_ids = list(dict.fromkeys(body.instrument_ids))
     instruments = [_get_instrument(db, instrument_id) for instrument_id in ordered_ids]

@@ -508,11 +508,12 @@ def _prev_day(df, ctx):
     return {k: mapped[k].to_numpy(float) for k in ("high", "low", "close")}
 
 
-@register("opening_range", "Opening range high/low", "price_action", {"minutes": P(15, 1, 240), "session_start": P("", kind="text")}, ("high", "low"),
-          "high/low of candles completed within the first `minutes` of the session; NaN until the range is complete",
+@register("opening_range", "Opening range high/low", "price_action", {"minutes": P(15, 1, 240), "session_start": P("", kind="text"), "buffer_pct": P(0.0, 0, 300, "float")},
+          ("high", "low", "upper", "lower"),
+          "high/low of candles completed within the first `minutes` of the session; NaN until the range is complete. upper/lower = high/low pushed out by buffer_pct% of the range height",
           lambda p: 1, notes="Equity: measured from the 09:15 IST open. Crypto has no exchange open: set session_start (HH:MM, UTC) to define the range; "
                              "blank means 00:00 UTC. A non-blank session_start also overrides the equity open.")
-def _orange(df, ctx, minutes, session_start=""):
+def _orange(df, ctx, minutes, session_start="", buffer_pct=0.0):
     keys = session_keys(df["time"], ctx.profile).to_numpy()
     local = df["time"].dt.tz_convert(ctx.profile.tz)
     start_min = ctx.profile.open_minute
@@ -537,7 +538,8 @@ def _orange(df, ctx, minutes, session_start=""):
             hi[i:j][after] = h[i:j][in_range].max()
             lo[i:j][after] = l[i:j][in_range].min()
         i = j
-    return {"high": hi, "low": lo}
+    pad = (hi - lo) * float(buffer_pct) / 100
+    return {"high": hi, "low": lo, "upper": hi + pad, "lower": lo - pad}
 
 
 @register("candle_shape", "Candle body/wick ratios", "price_action", {}, ("body_ratio", "upper_wick_ratio", "lower_wick_ratio", "direction"),

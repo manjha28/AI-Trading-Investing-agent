@@ -119,6 +119,10 @@ def test_opening_range_uses_nse_session_and_a_configurable_crypto_session():
     fired = np.flatnonzero(r.signals["long_entry"] | r.signals["short_entry"])
     assert (fired % 375 >= 30).all()
     line = orb["high"] + 0.4 * (orb["high"] - orb["low"])                                   # longs only beyond the 40% buffer
+    from app.services.intraday_strategy import apply_overrides
+    plain = evaluate(apply_overrides(d, {"orb.buffer_pct": 0}), f, EQUITY_IN)
+    assert plain.signals["long_entry"].sum() >= r.signals["long_entry"].sum()
+    assert (f["close"].to_numpy()[np.flatnonzero(plain.signals["long_entry"])] > orb["high"][np.flatnonzero(plain.signals["long_entry"])]).all()
     longs = np.flatnonzero(r.signals["long_entry"])
     assert (f["close"].to_numpy()[longs] > line[longs]).all()
     assert d.stop.mode == "level" and d.stop.long_level.output == "low" and d.stop.short_level.output == "high"

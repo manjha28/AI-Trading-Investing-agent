@@ -37,6 +37,7 @@ from app.services.intraday_strategy import OptionsUnderlying
 from app.services.bar_quality import clean_and_validate
 from app.services.intraday_backtest import BacktestConfig
 from app.services.intraday_strategy import (ENGINE_VERSION, SCHEMA_VERSION, StrategyDefinition, definition_hash, tunable_parameters, validate_definition)
+from app.services.intraday_strategy import apply_overrides as ti_apply_overrides
 from app.services.pine_import import SUPPORT_MATRIX, import_pine
 from app.services.starter_strategies import LABEL as STARTER_LABEL, STARTERS
 from app.services.timeframes import TIMEFRAME_MINUTES, UnsupportedMarket, profile_for
@@ -72,6 +73,7 @@ class BacktestBody(BaseModel):
     instruments: list[UUID] = Field(default_factory=list, max_length=50)
     config: dict[str, Any] = Field(default_factory=dict)
     options: dict[str, Any] = Field(default_factory=dict)
+    overrides: dict[str, float] = Field(default_factory=dict, max_length=10)          # "alias.param" for this run only, e.g. orb.buffer_pct
 
 
 class DuplicateBody(BaseModel):
@@ -236,7 +238,7 @@ def instruments(market: str | None = Query(default=None, pattern="^equity_in$"),
 
 
 @router.get("/data-quality/{instrument_id}")
-def data_quality(instrument_id: UUID, days: int = Query(default=30, ge=1, le=800), _: UserSession = Depends(require_verified_session),
+def data_quality(instrument_id: UUID, days: int = Query(default=30, ge=1, le=1830), _: UserSession = Depends(require_verified_session),
                  db: Session = Depends(get_db)) -> dict[str, Any]:
     inst = db.get(Instrument, instrument_id)
     if inst is None:
@@ -570,6 +572,15 @@ def start_backtest(body: BacktestBody, active_session: UserSession = Depends(req
     except ValidationError as e:
         raise HTTPException(422, detail={"code": "invalid_config", "errors": [{"where": ".".join(map(str, x["loc"])), "message": x["msg"]} for x in e.errors()]}) from None
     defn = StrategyDefinition.model_validate(v.definition)
+    snapshot, snapshot_hash = v.definition, v.definition_hash or definition_hash(v.definition)
+    if body.overrides:          # the run stores the definition it actually used; the saved version is not touched
+        try:
+            defn = ti_apply_overrides(defn, body.overrides)
+        except (ValueError, ValidationError) as e:
+            raise HTTPException(422, detail={"code": "invalid_backtest", "message": f"invalid setting: {str(e)[:200]}"}) from None
+        _check(defn)
+        snapshot = defn.model_dump(mode="json")
+        snapshot_hash = definition_hash(snapshot)
     try:
         insts = runner.resolve_instruments(db, defn, [str(i) for i in body.instruments], active_session.user_id)
         runner.window(cfg, _now())
@@ -579,6 +590,9 @@ def start_backtest(body: BacktestBody, active_session: UserSession = Depends(req
     now = _now()
     start, end = runner.window(cfg, now)
     cfg = cfg.model_copy(update={"start": start, "end": end})  # resolve the window now so the stored run is reproducible
+    if (end - start).days > runner.LONG_WINDOW_DAYS and len(insts) > runner.LONG_WINDOW_MAX_INSTRUMENTS:
+        raise HTTPException(422, detail={"code": "invalid_backtest", "message": f"Windows longer than {runner.LONG_WINDOW_DAYS} days can run on at most "
+                                         f"{runner.LONG_WINDOW_MAX_INSTRUMENTS} stocks at a time ({len(insts)} chosen)."})
     if defn.options is not None:
         cov, blockers = runner.options_blockers(db, defn, now)
         if blockers:
@@ -586,9 +600,9 @@ def start_backtest(body: BacktestBody, active_session: UserSession = Depends(req
     if v.locked_at is None:
         v.locked_at = now  # the version is now referenced by a backtest; its definition can never change (edits create a new version)
     cfg_dump = cfg.model_dump(mode="json")
-    cfg_dump["_options"] = body.options
+    cfg_dump["_options"] = {**body.options, **({"overrides": body.overrides} if body.overrides else {})}
     run = BacktestRun(user_id=active_session.user_id, strategy_id=s.id, strategy_version=v.version, kind=body.kind, status="queued", progress=0, config=cfg_dump,
-                      definition_snapshot=v.definition, definition_hash=v.definition_hash or definition_hash(v.definition), engine_version=ENGINE_VERSION,
+                      definition_snapshot=snapshot, definition_hash=snapshot_hash, engine_version=ENGINE_VERSION,
                       indicator_version=ti.INDICATOR_LIBRARY_VERSION, created_at=now)
     db.add(run)
     db.commit()
