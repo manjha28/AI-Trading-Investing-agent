@@ -15,9 +15,10 @@ from uuid import UUID, uuid4
 
 import pandas as pd
 from fastapi import HTTPException
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Instrument, User
+from app.models import Instrument, MarketBar, User
 from app.services.bar_quality import DEFAULT_REFUSE_MISSING_PCT, clean_and_validate
 from app.services.provider_coverage import describe, detect_unserved_tail, unserved_ranges
 from app.services.timeframes import UnsupportedMarket, profile_for
@@ -112,7 +113,10 @@ def _backfill_one(md: Any, db: Session, job_id: str, index: int, user: User, ins
         chunks.append((chunk_start, chunk_end))
         chunk_end = chunk_start
     fetched, failure = 0, None
-    if before["missing_minutes"] == 0 and before["status"] != "refuse":
+    # gaps are measured only between the first and last stored candle, so older history that was never fetched does not show up as missing
+    first = db.scalar(select(func.min(MarketBar.timestamp)).where(MarketBar.instrument_id == instrument.id, MarketBar.interval == "1m", MarketBar.is_synthetic.is_(False)))
+    starts_late = first is None or (first if first.tzinfo else first.replace(tzinfo=timezone.utc)) > start + timedelta(days=5)
+    if before["missing_minutes"] == 0 and before["status"] != "refuse" and not starts_late:
         chunks = []   # nothing missing in served minutes: no provider request is made
     for chunk_start, chunk_end in chunks:
         for attempt in range(len(RATE_LIMIT_PAUSES_SECONDS) + 1):

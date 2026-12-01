@@ -73,7 +73,7 @@ class BacktestBody(BaseModel):
     instruments: list[UUID] = Field(default_factory=list, max_length=50)
     config: dict[str, Any] = Field(default_factory=dict)
     options: dict[str, Any] = Field(default_factory=dict)
-    overrides: dict[str, float] = Field(default_factory=dict, max_length=10)          # "alias.param" for this run only, e.g. orb.buffer_pct
+    overrides: dict[str, float] = Field(default_factory=dict, max_length=10)          # "alias.param" for this run only, e.g. orb.buffer_pct; or target.rr
 
 
 class DuplicateBody(BaseModel):
@@ -575,7 +575,15 @@ def start_backtest(body: BacktestBody, active_session: UserSession = Depends(req
     snapshot, snapshot_hash = v.definition, v.definition_hash or definition_hash(v.definition)
     if body.overrides:          # the run stores the definition it actually used; the saved version is not touched
         try:
-            defn = ti_apply_overrides(defn, body.overrides)
+            indicator_params = {k: x for k, x in body.overrides.items() if k != "target.rr"}
+            defn = ti_apply_overrides(defn, indicator_params)
+            if "target.rr" in body.overrides:          # target as a multiple of the risk to the stop
+                rr = body.overrides["target.rr"]
+                if not 0.1 <= rr <= 20:
+                    raise ValueError("the target must be between 0.1 and 20 times the risk")
+                data = defn.model_dump(mode="json")
+                data["target"] = {**data["target"], "mode": "rr", "value": rr}
+                defn = StrategyDefinition.model_validate(data)
         except (ValueError, ValidationError) as e:
             raise HTTPException(422, detail={"code": "invalid_backtest", "message": f"invalid setting: {str(e)[:200]}"}) from None
         _check(defn)

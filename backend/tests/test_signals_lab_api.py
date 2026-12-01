@@ -638,3 +638,7 @@ def test_a_backtest_can_set_the_opening_range_buffer_without_changing_the_saved_
     assert saved["indicators"][0]["params"]["buffer_pct"] == 40
     post(client, "/backtests", {**body, "overrides": {"nope.buffer_pct": 5}}, 422)
     post(client, "/backtests", {**body, "overrides": {"orb.buffer_pct": 900}}, 422)
+    aimed = post(client, "/backtests", {**body, "overrides": {"target.rr": 1.5}}, 202).json()
+    used = client.get(f"{API}/backtests/{aimed['id']}").json()["definition_snapshot"]
+    assert used["target"]["value"] == 1.5 and used["indicators"][0]["params"]["buffer_pct"] == 40
+    post(client, "/backtests", {**body, "overrides": {"target.rr": 0}}, 422)

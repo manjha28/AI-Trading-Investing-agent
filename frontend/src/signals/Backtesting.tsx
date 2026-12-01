@@ -22,11 +22,9 @@ function isoDate(daysAgo: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** " · buffer 20%" when this run set its own opening-range buffer. */
-const bufferUsed = (run: unknown) => {
-  const found = Object.entries((run as { config?: { _options?: { overrides?: Record<string, number> } } }).config?._options?.overrides ?? {}).find(([k]) => k.endsWith('.buffer_pct'));
-  return found ? ` · buffer ${found[1]}%` : '';
-};
+/** " · buffer 20% · target 1.5R" for what this run set for itself. */
+const runSettings = (run: unknown) => Object.entries((run as { config?: { _options?: { overrides?: Record<string, number> } } }).config?._options?.overrides ?? {})
+  .map(([k, v]) => (k === 'target.rr' ? ` · target ${v}R` : k.endsWith('.buffer_pct') ? ` · buffer ${v}%` : ` · ${k} ${v}`)).join('');
 
 export function Backtesting({ meta, strategies, instruments, initialStrategyId, onUsed, onStoredChanged }: {
   meta: Meta; strategies: StrategyRow[]; instruments: InstrumentRow[]; initialStrategyId: string | null; onUsed: () => void; onStoredChanged?: () => void;
@@ -43,6 +41,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
   const [slip, setSlip] = useState('2');
   const [maxConc, setMaxConc] = useState('5');
   const [buffer, setBuffer] = useState('');          // opening-range buffer for this run; blank = the strategy's own
+  const [targetRr, setTargetRr] = useState('');      // opening-range target (x risk) for this run; blank = the strategy's own
   const [leverage, setLeverage] = useState('1');
   const [direction, setDirection] = useState('both');
   const [maxMissing, setMaxMissing] = useState('5');
@@ -108,7 +107,8 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
   // An opening-range strategy whose entry reads the buffered lines can have its buffer set per backtest.
   const range = (def?.indicators as { alias: string; indicator: string; params: Record<string, unknown> }[] | undefined)?.find((i) => i.indicator === 'opening_range');
   const buffered = !!range && JSON.stringify([def?.long_entry, def?.short_entry]).includes('"output":"upper"');
-  useEffect(() => { setBuffer(''); }, [sid, version]);
+  const target = def?.target as { mode?: string; value?: number } | undefined;
+  useEffect(() => { setBuffer(''); setTargetRr(''); }, [sid, version]);
   const isOptions = !!def?.options;
   const isEngine = (def?.source as { provenance?: { engine?: string } } | undefined)?.provenance?.engine === 'scalp_hold';
   useEffect(() => { if (isEngine && kind !== 'single' && kind !== 'walk_forward') setKind('single'); }, [isEngine, kind]);
@@ -169,7 +169,10 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
     if (isEngine) { const overrides = Object.fromEntries(Object.entries(engineParams).filter(([, v]) => v.trim() !== '')); if (Object.keys(overrides).length) opts.params = overrides; }
     if (options.parameters.trim()) opts.parameters = options.parameters.split(',').map((x) => x.trim()).filter(Boolean);
     try {
-      const overrides = buffered && range && buffer.trim() !== '' ? { [`${range.alias}.buffer_pct`]: Number(buffer) } : undefined;
+      const set: Record<string, number> = {};
+      if (buffered && range && buffer.trim() !== '') set[`${range.alias}.buffer_pct`] = Number(buffer);
+      if (range && targetRr.trim() !== '') set['target.rr'] = Number(targetRr);
+      const overrides = Object.keys(set).length ? set : undefined;
       const r = await lab<RunRow>('/backtests', { method: 'POST', body: { strategy_id: sid, version, kind, instruments: chosen, config: config(), options: opts, ...(overrides ? { overrides } : {}) } });
       setRun(r);
       poll(r.id);
@@ -241,11 +244,14 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
               </Field>
             )}
           </section>
-          {buffered && (
+          {range && (
             <section className="sl-form-section" aria-label="Opening range">
               <h4>Opening range</h4>
-              <Field label="Range buffer (%)" hint="How far beyond the range a candle must close, as a share of the range height. 0 = no buffer.">
+              {buffered && <Field label="Range buffer (%)" hint="How far beyond the range a candle must close, as a share of the range height. 0 = no buffer.">
                 <input type="number" min={0} max={300} step="5" value={buffer} placeholder={String(range?.params.buffer_pct ?? 0)} onChange={(e) => setBuffer(e.target.value)} />
+              </Field>}
+              <Field label="Target (× risk)" hint="2 means 1:2: the target is twice the distance to the stop. If it is not hit, the trade exits at the square-off time.">
+                <input type="number" min={0.1} max={20} step="0.1" value={targetRr} placeholder={target?.mode === 'rr' ? String(target.value) : 'strategy setting'} onChange={(e) => setTargetRr(e.target.value)} />
               </Field>
             </section>
           )}
@@ -311,7 +317,7 @@ export function Backtesting({ meta, strategies, instruments, initialStrategyId, 
                   <button key={v} type="button" className={(view === v || (!single && v === 'validation' && (view === 'summary' || view === 'results'))) ? 'active' : ''} onClick={() => setView(v)}>{v}</button>
                 ))}
               </nav>
-              <p className="sl-muted">{run.kind !== 'single' ? KIND_LABEL[run.kind as Kind] : 'Single run'} · strategy v{run.strategy_version}{bufferUsed(run)} · engine {run.engine_version} · indicators {run.indicator_version} · definition <code>{run.definition_hash.slice(0, 10)}</code></p>
+              <p className="sl-muted">{run.kind !== 'single' ? KIND_LABEL[run.kind as Kind] : 'Single run'} · strategy v{run.strategy_version}{runSettings(run)} · engine {run.engine_version} · indicators {run.indicator_version} · definition <code>{run.definition_hash.slice(0, 10)}</code></p>
               {single && single.options_report && view === 'options' && <OptionsReportView r={single.options_report} />}
               {single && view === 'results' && <><BacktestResults history={[run, ...history.filter((h) => h.id !== run.id && h.strategy_id === run.strategy_id)]} onCsv={exportReports} exporting={exporting} /><TradePlot trades={single.trades} /></>}
               {single && view === 'summary' && <Summary r={single} />}
