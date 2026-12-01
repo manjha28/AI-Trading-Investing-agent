@@ -43,10 +43,12 @@ def _catalog() -> list[dict[str, Any]]:
                      AND(cmp(P("close"), "crosses_below", I("vwap")), cmp(I("rsi"), "crosses_below", C(60), 3), cmp(P("close"), "<", P("open")))))
     # 4 Opening range breakout, the owner's rule (1 Dec 2026)
     orb = [ind("orb", "opening_range", {"minutes": 30, "session_start": ""}, "1m")]
+    # 40% buffer (owner, 1 Dec 2026): the close must clear the range by 0.4 x its height, to skip fake breakouts. The 0.4 is editable in the Builder.
+    buffer = A("*", A("-", I("orb", "high"), I("orb", "low")), C(0.4))
     rule = _spec("opening_range_breakout", "Opening Range Breakout",
-                 "First candle to close outside the 09:15-09:45 range: long above it with the stop at the range low, short below it with the stop at the range high. "
-                 "Target 2 x risk, else exit at 15:15. One trade per stock per day.", orb,
-                 AND(cmp(P("close"), ">", I("orb", "high"))), AND(cmp(P("close"), "<", I("orb", "low"))),
+                 "First candle to close beyond the 09:15-09:45 range by 40% of its height: long above with the stop at the range low, short below with the stop at the "
+                 "range high. Target 2 x risk, else exit at 15:15. One trade per stock per day.", orb,
+                 AND(cmp(P("close"), ">", A("+", I("orb", "high"), buffer))), AND(cmp(P("close"), "<", A("-", I("orb", "low"), buffer))),
                  note="The range is only available after its 30 minutes have completed. For crypto set the opening_range session_start (HH:MM UTC) in the Builder.")
     # ">" rather than "crosses above": the first candle after 09:45 has no earlier range value to cross from; the daily cap keeps it to one entry
     rule.update(stop={"mode": "level", "value": 0, "atr_length": 14, "long_level": I("orb", "low"), "short_level": I("orb", "high")},

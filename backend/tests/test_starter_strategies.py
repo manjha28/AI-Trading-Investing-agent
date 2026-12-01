@@ -118,6 +118,9 @@ def test_opening_range_uses_nse_session_and_a_configurable_crypto_session():
     assert np.isnan(orb["high"][29]) and orb["high"][30] == f["high"].iloc[:30].max()       # 09:15-09:45 IST, available only after it completes
     fired = np.flatnonzero(r.signals["long_entry"] | r.signals["short_entry"])
     assert (fired % 375 >= 30).all()
+    line = orb["high"] + 0.4 * (orb["high"] - orb["low"])                                   # longs only beyond the 40% buffer
+    longs = np.flatnonzero(r.signals["long_entry"])
+    assert (f["close"].to_numpy()[longs] > line[longs]).all()
     assert d.stop.mode == "level" and d.stop.long_level.output == "low" and d.stop.short_level.output == "high"
     assert d.target.value == 2.0 and d.session.square_off == "15:15" and d.constraints.max_trades_per_day == 1
     crypto = market(3, tz_start="00:00", minutes=1440)
