@@ -213,6 +213,9 @@ async def lifespan(_app: FastAPI):
     if run_background:
         from app.universe_quote_refresh import universe_quote_refresh_loop
         _leader(universe_quote_refresh_loop, 'universe_quotes')       # today's price for every Market watch stock, one bulk request a minute in market hours
+    if run_background:
+        from app.zone_live_refresh import zone_live_refresh_loop
+        _leader(zone_live_refresh_loop, 'zone_live')                 # session hours: newest completed 1-minute candles for the zone board's stocks, once a minute
     if settings.master_bar_refresh_enabled and run_background:
         from app.minute_bar_completion import minute_bar_completion_loop
         _leader(minute_bar_completion_loop, 'minute_completion')      # after the close: every stock's full 1-minute candles for the last few days

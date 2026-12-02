@@ -349,3 +349,4 @@
 - Forward record: per-confidence-band calibration table (predicted vs actual win rate, net R) and the High-vs-Low separation verdict now shown on the forward-record page.
 - Zone board page (Signals): order-block zones for tracked NSE stocks from stored Dhan 1-minute bars (completed 5m candles), market pulse dots and flow replay, bullish/bearish volume-at-price cards, zone chart with VWAP and swing levels, derivation, and a hidden-by-data-checks panel; zones are context, unvalidated, no orders.
 - Zone board: delivery % (NSE bhavcopy) and futures open interest chips, nightly Dhan futures-OI top-up for F&O stocks, and a pannable/zoomable chart with hover details, volume strip and keyboard control.
+- Zone board stays live in the session: a once-a-minute refresh of completed 1-minute candles for the board's stocks (read-only Dhan data) and a pre-built board cache so requests are instant.

@@ -317,3 +317,21 @@ def test_delivery_and_open_interest_are_current_only_for_the_board_session_and_n
         assert o["STALECO"]["current"] is False and o["STALECO"]["day"] == "2026-11-30"
         assert "NONE" not in o
         assert zc.delivery(db, ["GOODCO"], None) == {}
+
+
+# ---- live refresh (test data only; no network) ----
+def test_live_refresh_runs_only_in_session_and_asks_for_a_short_overlap():
+    from app import zone_live_refresh as zl
+    ist = zl.IST
+    at = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=ist).astimezone(timezone.utc)   # noqa: E731
+    assert zl.in_session(at(3, 9, 16)) and zl.in_session(at(3, 15, 36))                       # Thu 3 Dec
+    assert not zl.in_session(at(3, 9, 14)) and not zl.in_session(at(3, 15, 37))
+    assert not zl.in_session(at(5, 11, 0)) and not zl.in_session(at(6, 11, 0))                # Sat / Sun
+    s, e = zl.window(at(3, 11, 0), first_of_day=False)
+    assert e == at(3, 11, 0) and s == at(3, 10, 48)                                           # 12 minutes back
+    s, _ = zl.window(at(3, 9, 20), first_of_day=False)
+    assert s == at(3, 9, 15)                                                                  # never before the open
+    s, _ = zl.window(at(3, 14, 0), first_of_day=True)
+    assert s == at(3, 9, 15)                                                                  # the first pass of a day starts at the open
+    parts = zl._chunk(list(range(10)), 4)
+    assert sorted(x for p in parts for x in p) == list(range(10)) and len(parts) == 4

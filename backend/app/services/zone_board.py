@@ -35,7 +35,7 @@ from app.services.trading_calendar import TRADING, UNKNOWN, classify_day
 
 IST = ZoneInfo("Asia/Kolkata")
 DISCLAIMER = "Decision support, not investment advice. Zones are context, not signals or orders; hypothetical, never real portfolio P&L."
-CACHE_SECONDS = 60
+CACHE_SECONDS = 90
 SESSION_SLOTS = 75                       # 09:15 .. 15:25 five-minute candles
 
 
