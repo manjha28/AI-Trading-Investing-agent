@@ -1,0 +1,80 @@
+"""Order-block zone board API. Read-only: authenticated + email-verified, no mutations, nothing stored. Market data is shared; only the "held" flag and the holdings universe are per user
+(the caller's own open positions). Zones are context, not signals or orders (see services/zone_board.py). Decision support, not investment advice."""
+from __future__ import annotations
+
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.crypto_delta import require_verified_session
+from app.db import get_db
+from app.models import Instrument, Portfolio, PortfolioTransaction, UserSession
+from app.services import zone_board as zb
+
+router = APIRouter(prefix="/zone-board", tags=["zone-board"])
+Universe = Literal["all", "fno", "held"]
+HIDDEN_EXAMPLES = 12
+GRID = [f"{(555 + 5 * i) // 60:02d}:{(555 + 5 * i) % 60:02d}" for i in range(zb.SESSION_SLOTS)]
+
+
+def held_symbols(db: Session, user_id: UUID) -> set[str]:
+    """Symbols of the caller's own open positions (net quantity above zero in any of their portfolios)."""
+    from app.api.portfolio_transactions import calculate_portfolio_ledger
+    out: set[str] = set()
+    for pid in db.scalars(select(Portfolio.id).where(Portfolio.user_id == user_id)):
+        open_symbols = {sym for sym, pos in calculate_portfolio_ledger(db, user_id, pid).positions.items() if pos.quantity > 0}
+        if not open_symbols:
+            continue
+        ids = {r for r in db.scalars(select(PortfolioTransaction.instrument_id).where(PortfolioTransaction.portfolio_id == pid, PortfolioTransaction.symbol.in_(open_symbols),
+                                                                                    PortfolioTransaction.instrument_id.is_not(None)))}
+        out |= {s for s in db.scalars(select(Instrument.symbol).where(Instrument.id.in_(ids)))}
+    return out
+
+
+def _card(s: dict[str, Any], direction: str, held: set[str]) -> dict[str, Any]:
+    z = s["zones"][direction]
+    prof = (s.get("_detail") or {}).get("profile")
+    return {"symbol": s["symbol"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": s["symbol"] in held, "last": s["last"], "change_pct": s["change_pct"], "vwap": s["vwap"],
+            "zone": z, "profile": prof}
+
+
+@router.get("")
+def board(universe: Universe = Query(default="all"), active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    b = zb.get_board(db)
+    held = held_symbols(db, active_session.user_id)
+    stocks = b["stocks"]
+    counts = {"all": len(stocks), "fno": sum(1 for s in stocks.values() if s["fno"]), "held": sum(1 for s in stocks.values() if s["symbol"] in held)}
+    ranked = {d: zb.rank(b, d, universe, held) for d in ("bullish", "bearish")}
+    reasons: dict[str, int] = {}
+    for h in b["hidden"]:
+        reasons[h["reason"]] = reasons.get(h["reason"], 0) + 1
+    known = sum(1 for s in stocks.values() if s["sector"])
+    return {
+        "label": zb.DISCLAIMER, "state": b["state"], "built_at": b["built_at"], "params": b["params"],
+        "universe": {"selected": universe, "counts": counts, "note": "Tracked NSE equities with stored 1-minute bars; this is not an index constituent list."},
+        "pulse": zb.pulse(b, universe, held),
+        "bullish": [_card(s, "bullish", held) for s in ranked["bullish"][:zb.CFG.top_n]], "bullish_total": len(ranked["bullish"]),
+        "bearish": [_card(s, "bearish", held) for s in ranked["bearish"][:zb.CFG.top_n]], "bearish_total": len(ranked["bearish"]),
+        "grid": GRID,
+        "paths": [{"symbol": s["symbol"], "p": s["path"]} for s in stocks.values() if zb._in_universe(s, universe, held)],
+        "hidden": {"total": len(b["hidden"]), "by_reason": reasons, "examples": b["hidden"][:HIDDEN_EXAMPLES]},
+        "coverage": {"stocks_shown": len(stocks), "stocks_hidden": len(b["hidden"]), "sector_known_share": round(known / len(stocks), 3) if stocks else None,
+                     "volume_note": "Volume at price is built from 1-minute bars (an approximation)."},
+    }
+
+
+@router.get("/stocks/{symbol}")
+def stock(symbol: str, active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    b = zb.get_board(db)
+    sym = symbol.upper()
+    s = b["stocks"].get(sym)
+    if s is None:
+        why = next((h for h in b["hidden"] if h["symbol"].upper() == sym), None)
+        raise HTTPException(status_code=404, detail=f"{sym} is hidden by data checks: {why['detail']}" if why else f"{sym} is not on the zone board.")
+    held = held_symbols(db, active_session.user_id)
+    d = s["_detail"]
+    return {"label": zb.DISCLAIMER, "state": b["state"], "params": b["params"], "symbol": s["symbol"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": sym in held,
+            "last": s["last"], "day_open": s["day_open"], "change_pct": s["change_pct"], "vwap_last": s["vwap"], "live_zones": s["zones"], **d}

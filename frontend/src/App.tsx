@@ -1,4 +1,4 @@
-import { Activity, Bitcoin, TrendingUp, BookOpen, CircleAlert, Landmark, LogOut, PanelLeftClose, PanelLeftOpen, ShieldCheck, Target, Wallet } from 'lucide-react';
+import { Activity, Bitcoin, TrendingUp, BookOpen, CircleAlert, Landmark, Layers, LogOut, PanelLeftClose, PanelLeftOpen, ShieldCheck, Target, Wallet } from 'lucide-react';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import { marketStatusLabel } from './lib/priceStates';
@@ -24,6 +24,7 @@ const MarketWatch = lazy(() => import('./pages/MarketWatch').then((m) => ({ defa
 import { OverviewPage } from './pages/Overview';
 import { PortfolioSetupPage } from './pages/PortfolioSetup';
 const Research = lazy(() => import('./pages/Research').then((m) => ({ default: m.Research })));
+const ZoneBoardPage = lazy(() => import('./pages/ZoneBoard').then((m) => ({ default: m.ZoneBoardPage })));
 const ForwardRecordPage = lazy(() => import('./pages/ForwardRecord').then((m) => ({ default: m.ForwardRecordPage })));
 
 export default function App() {
@@ -204,6 +205,8 @@ export default function App() {
                   ? 'Research'
                   : activeView === 'signals'
                     ? 'Signals'
+                    : activeView === 'zone-board'
+                      ? 'Zone board'
                     : activeView === 'crypto-delta'
                       ? 'Crypto · Delta'
                       : activeView === 'market-watch'
@@ -232,6 +235,7 @@ export default function App() {
           <button className={activeView === 'market-watch' || activeView === 'market-data' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('market-watch')}><TrendingUp size={17} /><span>Market watch</span></button>
           <button className={activeView === 'research' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('research')}><BookOpen size={17} /><span>Research</span></button>
           <button className={activeView === 'signals' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('signals')}><Target size={17} /><span>Signals</span></button>
+          <button className={activeView === 'zone-board' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('zone-board')}><Layers size={17} /><span>Zone board</span></button>
           <button className={activeView === 'crypto-delta' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('crypto-delta')}><Bitcoin size={17} /><span>Crypto · Delta</span></button>
         </nav>
         <div className="sidebar-foot">
@@ -287,6 +291,8 @@ export default function App() {
           <Research focus={researchFocus} watchlist={workspace.watchlist} addInstrumentToWatchlist={workspace.addInstrumentToWatchlist} removeInstrumentFromWatchlist={workspace.removeInstrumentFromWatchlist} />
         ) : activeView === 'signals' ? (
           <SignalsWorkspace />
+        ) : activeView === 'zone-board' ? (
+          <ZoneBoardPage />
         ) : activeView === 'crypto-delta' ? (
           <CryptoDeltaPage />
         ) : activeView === 'market-watch' ? (

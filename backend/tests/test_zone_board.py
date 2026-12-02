@@ -1,0 +1,281 @@
+"""Order-block zone board. TEST DATA ONLY: hand-made candles and 1-minute bars in an in-memory database; nothing here flows into a runtime path."""
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.db import Base, get_db
+from app.main import app
+from app.models import Instrument, MarketBar, User
+from app.services import zone_board as zb
+
+IST = zb.IST
+WED = date(2026, 11, 18)          # a regular NSE trading day
+TUE = date(2026, 11, 17)
+
+
+def arrays(rows):
+    """rows: (open, high, low, close, volume) tuples -> numpy arrays o, h, l, c, v."""
+    a = np.array(rows, dtype=float)
+    return a[:, 0], a[:, 1], a[:, 2], a[:, 3], a[:, 4]
+
+
+def quiet(n, price=100.0):
+    """n small alternating candles (range 1.0) around ``price``."""
+    out = []
+    for i in range(n):
+        o, c = (price, price + 0.2) if i % 2 else (price + 0.2, price)
+        out.append((o, price + 0.6, price - 0.4, c, 1000.0))
+    return out
+
+
+def with_zone(after, impulse_volume=3000.0):
+    """20 quiet candles, a red candle (99-100), a big green impulse that closes beyond the prior highs, then ``after``."""
+    return quiet(20) + [(100.0, 100.2, 98.8, 99.0, 1000.0), (99.0, 103.2, 98.9, 103.0, impulse_volume)] + after
+
+
+def test_a_bullish_zone_is_the_last_red_candle_before_an_impulse_that_closes_beyond_structure():
+    o, h, l, c, v = arrays(with_zone(quiet(5, 103.5)))
+    zs = zb.find_zones(o, h, l, c, v, 1, 6)
+    assert len(zs) == 1
+    z = zs[0]
+    assert (z["bar"], z["impulse"], z["lo"], z["hi"]) == (20, 21, 99.0, 100.0)       # the body of the red candle
+    assert z["status"] == "fresh" and z["touch"] is None
+    assert z["range"] / z["atr"] >= zb.CFG.impulse_atr
+    assert z["vol_x"] == pytest.approx(3.0)
+
+
+def test_fresh_tested_and_mitigated_use_completed_candle_closes_only():
+    base = quiet(3, 103.5)
+    # a wick into the zone that closes back above it: tested, not mitigated
+    t = arrays(with_zone(base + [(103.0, 103.2, 99.6, 102.8, 1000.0)]))
+    assert zb.find_zones(*t, 1, 6)[0]["status"] == "tested"
+    # a wick below the zone that still closes above its low: tested
+    w = arrays(with_zone(base + [(103.0, 103.2, 97.0, 99.4, 1000.0)]))
+    assert zb.find_zones(*w, 1, 6)[0]["status"] == "tested"
+    # a close below the zone low: mitigated, and the candle is recorded
+    m = arrays(with_zone(base + [(103.0, 103.1, 97.5, 98.0, 1000.0)]))
+    z = zb.find_zones(*m, 1, 6)[0]
+    assert z["status"] == "mitigated" and z["touch"] == len(m[0]) - 1
+
+
+def test_a_weak_move_or_a_wick_only_break_is_not_an_impulse():
+    small = arrays(quiet(20) + [(100.0, 100.2, 98.8, 99.0, 1000.0), (99.0, 100.2, 98.9, 100.0, 1000.0)] + quiet(3, 100.5))     # range under 1.8 x ATR, close not beyond the highs
+    assert zb.find_zones(*small, 1, 6) == []
+    wick = arrays(quiet(20) + [(100.0, 100.2, 98.8, 99.0, 1000.0), (99.0, 105.0, 98.9, 99.8, 1000.0)] + quiet(3, 100.0))        # big range, but it closes back inside
+    assert zb.find_zones(*wick, 1, 6) == []
+
+
+def test_a_run_of_impulse_candles_counts_once_and_the_bearish_rule_mirrors():
+    run = arrays(quiet(20) + [(100.0, 100.2, 98.8, 99.0, 1000.0), (99.0, 103.2, 98.9, 103.0, 3000.0), (103.0, 107.2, 102.9, 107.0, 3000.0)] + quiet(3, 107.5))
+    assert len(zb.find_zones(*run, 1, 6)) == 1
+    bear = arrays(quiet(20) + [(100.0, 101.2, 99.8, 101.0, 1000.0), (101.0, 101.1, 96.8, 97.0, 3000.0)] + quiet(3, 96.5))      # green candle, then a big red impulse
+    zs = zb.find_zones(*bear, -1, 6)
+    assert len(zs) == 1 and (zs[0]["lo"], zs[0]["hi"]) == (100.0, 101.0) and zs[0]["status"] == "fresh"
+
+
+def test_candles_before_the_session_only_warm_up_and_never_make_a_zone():
+    o, h, l, c, v = arrays(with_zone(quiet(5, 103.5)))
+    assert zb.find_zones(o, h, l, c, v, 1, 25) == []          # the impulse is candle 21, before the session start at 25
+
+
+def test_prices_are_decimal_strings_built_from_strings_never_floats():
+    assert zb.px(1234.5) == "1234.50" and zb.px(0.1 + 0.2) == "0.30" and zb.px(None) is None and zb.px(float("nan")) is None
+    assert isinstance(zb.px(99.999), str) and Decimal(zb.px(99.999)) == Decimal("100.00")
+
+
+def test_volume_profile_spreads_volume_over_the_candle_range_and_splits_up_and_down():
+    o, h, l, c, v = (np.array(x, dtype=float) for x in ([10, 12], [11, 12], [10, 10], [11, 10], [100, 60]))   # an up minute 10-11, a down minute 12 -> 10
+    p = zb.volume_profile(o, h, l, c, v, 4)
+    assert abs(sum(p["up"]) - 100) <= 4 and abs(sum(p["down"]) - 60) <= 4        # nothing lost in the spreading (bins are rounded to whole shares)
+    assert p["up"][3] == 0 and p["down"][3] > 0                                  # the up minute never reaches the top bin; the down minute spans all four
+    assert len(p["up"]) == 4 and p["low"] == "10.00" and p["high"] == "12.00"
+    assert zb.volume_profile(o, h, l, c, np.zeros(2), 4) is None               # no volume: no profile, not a flat one
+    assert zb.volume_profile(np.array([5.0]), np.array([5.0]), np.array([5.0]), np.array([5.0]), np.array([9.0]), 4) is None
+
+
+def test_support_and_resistance_come_from_confirmed_swings_merged_and_nearest_first():
+    h = np.array([10, 11, 14, 11, 10, 11, 15, 11, 10, 11, 12, 11], dtype=float)
+    l = h - 1
+    lv = zb.swing_levels(h, l, 11.0)
+    assert [x["price"] for x in lv["resistance"]] == ["14.00", "15.00"]
+    assert all(x["kind"] in ("swing high", "session high") for x in lv["resistance"])
+    assert lv["support"] and Decimal(lv["support"][0]["price"]) < Decimal("11")
+
+
+def test_checks_report_unknown_as_none_not_false():
+    z = {"direction": 1, "lo": 99.0, "hi": 100.0, "status": "fresh", "vol_x": None}
+    checks = zb.zone_checks(z, 101.0, None, None)
+    by = {x["key"]: x["pass"] for x in checks}
+    assert by["impulse"] is True and by["fresh"] is True
+    assert by["impulse_volume"] is None and by["vwap_side"] is None and by["at_poc"] is None
+
+
+# ---- the feed state -------------------------------------------------------------------------------
+
+def _t(day, hh, mm):
+    return pd.Timestamp(datetime.combine(day, time(hh, mm), IST)).tz_convert("UTC")
+
+
+def test_the_board_says_live_only_when_a_bar_from_the_open_session_is_stored():
+    now = datetime.combine(WED, time(12, 0), IST).astimezone(timezone.utc)
+    assert zb.market_state(_t(WED, 11, 58), now)["feed"] == "live"
+    behind = zb.market_state(_t(TUE, 15, 29), now)
+    assert behind["feed"] == "behind" and "not live" in behind["note"]
+    after = datetime.combine(WED, time(18, 0), IST).astimezone(timezone.utc)
+    closed = zb.market_state(_t(TUE, 15, 29), after)
+    assert closed["feed"] == "closed" and "loaded after the close" in closed["note"]
+    saturday = datetime.combine(date(2026, 11, 21), time(12, 0), IST).astimezone(timezone.utc)
+    assert zb.market_state(_t(date(2026, 11, 20), 15, 29), saturday)["feed"] == "closed"
+    assert zb.market_state(None, now)["feed"] == "none"
+
+
+# ---- ranking and the pulse ------------------------------------------------------------------------
+
+def _stock(sym, dist, passed, fno=False, change=0.5, sector="Banks", direction="bullish"):
+    return {"symbol": sym, "name": sym, "fno": fno, "sector": sector, "change_pct": change, "zones": {direction: {"distance_pct": dist, "passed": passed}}}
+
+
+def test_rank_orders_by_distance_then_checks_and_drops_zones_beyond_the_cap():
+    board = {"stocks": {s["symbol"]: s for s in [_stock("A", 1.0, 2), _stock("B", 0.0, 1), _stock("C", 0.0, 4), _stock("D", 3.5, 5), _stock("E", 2.9, 3, fno=True)]}}
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["C", "B", "A", "E"]
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "fno", set())] == ["E"]
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "held", {"A", "D"})] == ["A"]
+    assert zb.rank(board, "bearish", "all", set()) == []
+
+
+def test_pulse_counts_stocks_from_the_open_and_names_unclassified_sectors_honestly():
+    board = {"stocks": {s["symbol"]: s for s in [_stock("A", 0, 0, change=1.0, sector="Banks"), _stock("B", 0, 0, change=2.0, sector="Banks"), _stock("C", 0, 0, change=0.4, sector="Banks"),
+                                                  _stock("D", 0, 0, change=-1.0, sector=None), _stock("E", 0, 0, change=-2.0, sector=None)]}}
+    p = zb.pulse(board, "all", set())
+    assert (p["up"], p["down"], p["total"]) == (3, 2, 5)
+    assert any(x["sector"] == "Unclassified" for x in p["sectors"])
+    assert p["leading"]["sector"] == "Banks" and p["lagging"]["sector"] == "Banks"      # "Unclassified" is never named a leader or laggard
+
+
+# ---- the whole board from stored bars -------------------------------------------------------------
+
+@pytest.fixture
+def engine():
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(eng)
+    yield eng
+    Base.metadata.drop_all(eng)
+    eng.dispose()
+
+
+def five(o, h, l, c, v):
+    """One 5-minute candle as five valid 1-minute rows that aggregate back to exactly (o, h, l, c, v)."""
+    return [(o, o, o, o, v / 5), (o, h, o, h, v / 5), (h, h, l, l, v / 5), (l, l, l, l, v / 5), (l, max(l, c), l, c, v / 5)]
+
+
+def session_rows(day, candles, first_minute=555):
+    rows = []
+    for k, cdl in enumerate(candles):
+        for m, r in enumerate(five(*cdl)):
+            ts = datetime.combine(day, time(0, 0), IST) + timedelta(minutes=first_minute + 5 * k + m)
+            rows.append((ts.astimezone(timezone.utc), *r))
+    return rows
+
+
+def add_instrument(db, symbol, kind="stock"):
+    i = Instrument(id=uuid4(), symbol=symbol, display_name=f"{symbol} Ltd", asset_class="equity", venue="NSE", currency="INR", country="IN", timezone="Asia/Kolkata", is_synthetic=False,
+                   relink_required=False, instrument_kind=kind, created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    db.add(i)
+    db.commit()
+    return i
+
+
+def add_bars(db, inst, rows):
+    for ts, o, h, l, c, v in rows:
+        db.add(MarketBar(id=uuid4(), instrument_id=inst.id, interval="1m", timestamp=ts, open=Decimal(str(o)), high=Decimal(str(h)), low=Decimal(str(l)), close=Decimal(str(c)), volume=Decimal(str(v)),
+                         source="dhan", retrieved_at=datetime(2026, 11, 18, 11, tzinfo=timezone.utc), is_synthetic=False))
+    db.commit()
+
+
+def today_candles():
+    """75 candles: quiet, a red candle at 99-100, a big green impulse, then quiet candles above the zone (a fresh bullish zone)."""
+    return quiet(30) + [(100.0, 100.2, 98.8, 99.0, 1000.0), (99.0, 103.2, 98.9, 103.0, 4000.0)] + quiet(43, 103.5)
+
+
+NOW = datetime.combine(WED, time(16, 30), IST).astimezone(timezone.utc)          # after the close on a trading day
+
+
+def test_the_board_finds_the_zone_and_hides_stocks_that_fail_the_data_checks_with_a_reason(engine):
+    with Session(engine) as db:
+        good, behind, thin, fund = (add_instrument(db, "GOODCO"), add_instrument(db, "BEHINDCO"), add_instrument(db, "THINCO"), add_instrument(db, "SOMEETF", kind="fund"))
+        tail = session_rows(TUE, quiet(18), first_minute=14 * 60)                              # the previous session's last 18 candles, from 14:00
+        add_bars(db, good, tail + session_rows(WED, today_candles()))
+        add_bars(db, behind, session_rows(TUE, today_candles()))                                # newest bars are from the previous session
+        add_bars(db, thin, tail + session_rows(WED, [(o, h, l, c, 0.0) for o, h, l, c, _ in today_candles()]))   # no volume at all
+        add_bars(db, fund, tail + session_rows(WED, today_candles()))                           # a fund is not a stock: never loaded
+        b = zb.build_board(db, NOW)
+    assert b["state"]["feed"] == "closed" and b["state"]["session_date"] == str(WED)
+    assert set(b["stocks"]) == {"GOODCO"}
+    reasons = {h["symbol"]: h["reason"] for h in b["hidden"]}
+    assert reasons == {"BEHINDCO": "behind", "THINCO": "thin_volume"}
+    s = b["stocks"]["GOODCO"]
+    z = s["zones"]["bullish"]
+    assert (z["lo"], z["hi"], z["status"]) == ("99.00", "100.00", "fresh")
+    assert isinstance(s["last"], str) and s["last"] == s["last"].strip() and Decimal(s["last"]) > 0
+    assert len(z["checks"]) == 5 and z["passed"] == sum(1 for c in z["checks"] if c["pass"])
+    assert z["reward_risk"] is None or z["reward_risk"] > 0                                  # geometry only, never negative or invented
+    assert z["next_level"] is None or Decimal(z["next_level"]["price"]) > Decimal(s["last"])
+    assert len(s["path"]) == zb.SESSION_SLOTS and s["path"][0] is not None and s["path"][-1] is not None
+    assert "bearish" not in s["zones"]
+    d = s["_detail"]
+    assert len(d["candles"]) == 75 and d["candles"][0]["t"].startswith(str(WED))                # only this session is charted; the previous tail is warm-up
+    assert d["zones"][0]["zone_index"] == 30 and d["zones"][0]["impulse_index"] == 31
+
+
+def test_nothing_is_invented_when_no_bars_are_stored(engine):
+    with Session(engine) as db:
+        b = zb.build_board(db, NOW)
+    assert b["stocks"] == {} and b["hidden"] == [] and b["state"]["feed"] == "none"
+
+
+# ---- the API --------------------------------------------------------------------------------------
+
+@pytest.fixture
+def client(engine):
+    def override():
+        with Session(engine) as s:
+            yield s
+    app.dependency_overrides[get_db] = override
+    zb.clear_cache()
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
+    zb.clear_cache()
+
+
+def login(client, engine, email="zone-owner@example.com"):
+    creds = {"email": email, "password": "correct-horse-battery"}
+    assert client.post("/api/v1/auth/register", json=creds).status_code == 202
+    assert client.post("/api/v1/auth/login", json=creds).status_code == 200
+    with Session(engine) as db:
+        db.scalar(select(User).where(User.email == email)).email_verified = True
+        db.commit()
+
+
+def test_the_routes_need_a_verified_session_and_only_read(client, engine):
+    assert client.get("/api/v1/zone-board").status_code in (401, 403)
+    assert client.get("/api/v1/zone-board/stocks/GOODCO").status_code in (401, 403)
+    login(client, engine)
+    assert client.post("/api/v1/zone-board").status_code == 405                       # no mutation on this resource
+    r = client.get("/api/v1/zone-board")
+    assert r.status_code == 200
+    body = r.json()
+    assert "Decision support, not investment advice" in body["label"]
+    assert body["bullish"] == [] and body["bearish"] == [] and body["universe"]["counts"] == {"all": 0, "fno": 0, "held": 0}
+    assert body["state"]["feed"] in ("none", "closed", "live", "behind")
+    assert client.get("/api/v1/zone-board?universe=nope").status_code == 422
+    missing = client.get("/api/v1/zone-board/stocks/NOPE")
+    assert missing.status_code == 404 and "not on the zone board" in missing.json()["detail"]

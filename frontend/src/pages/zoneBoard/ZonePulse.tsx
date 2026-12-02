@@ -1,0 +1,114 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { Board, Pulse, SectorRow } from './types';
+import { signed } from './types';
+
+const AXIS = 4;                                                  // the strip spans -4% .. +4%
+const clamp = (x: number, m: number) => Math.max(-m, Math.min(m, x));
+
+function Swarm({ points }: { points: Pulse['points'] }) {
+  const W = 900, x0 = 40, x1 = 860, y0 = 78;
+  const X = (p: number) => x0 + ((clamp(p, AXIS) + AXIS) / (2 * AXIS)) * (x1 - x0);
+  const bins: Record<number, number> = {};
+  const dots = [...points].sort((a, b) => a.pct - b.pct).map((p) => {
+    const k = Math.round(p.pct / 0.14);
+    bins[k] = (bins[k] ?? 0) + 1;
+    const n = bins[k];
+    return { ...p, cy: y0 + Math.ceil(n / 2) * 7 * (n % 2 ? -1 : 1) };
+  });
+  return (
+    <svg className="zb-swarm" viewBox={`0 0 ${W} 150`} role="img" aria-label="Every stock in the universe as a dot at its move from the day's open, from minus 4 to plus 4 percent">
+      <line x1={x0} x2={x1} y1={y0} y2={y0} stroke="var(--border-strong)" strokeWidth={1.5} />
+      {[-4, -3, -2, -1, 0, 1, 2, 3, 4].map((t) => <g key={t}><line x1={X(t)} x2={X(t)} y1={y0 - 4} y2={y0 + 4} stroke="var(--text-muted)" /><text x={X(t)} y={y0 + 18} textAnchor="middle">{t > 0 ? '+' : ''}{t}%</text></g>)}
+      {dots.map((d) => <circle key={d.symbol} cx={X(d.pct)} cy={d.cy} r={3} fill={d.pct >= 0 ? 'var(--positive)' : 'var(--negative)'} opacity={0.75}><title>{`${d.symbol} ${signed(d.pct)}`}</title></circle>)}
+    </svg>
+  );
+}
+
+function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
+  const T = grid.length;
+  const lastIdx = useMemo(() => paths.reduce((m, p) => { for (let i = p.p.length - 1; i >= 0; i -= 1) if (p.p[i] !== null) return Math.max(m, i); return m; }, 0), [paths]);
+  const [t, setT] = useState(lastIdx);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => { setT(lastIdx); }, [lastIdx]);
+  useEffect(() => {
+    if (!playing) return undefined;
+    const id = window.setInterval(() => setT((cur) => Math.min(lastIdx, cur + 1)), 70);
+    return () => window.clearInterval(id);
+  }, [playing, lastIdx]);
+  useEffect(() => { if (playing && t >= lastIdx) setPlaying(false); }, [playing, t, lastIdx]);
+
+  const H = 330, x0 = 56, x1 = 640, cx = 694, cw = 196, y0 = H / 2;
+  const X = (i: number) => x0 + (i / Math.max(1, T - 1)) * (x1 - x0);
+  const Y = (v: number) => y0 - (clamp(v, 4.2) / 4.2) * (H / 2 - 18);
+  const view = useMemo(() => {
+    const at = paths.filter((p) => p.p[t] !== null && p.p[t] !== undefined);
+    const rk = [...at].sort((a, b) => (b.p[t] as number) - (a.p[t] as number));
+    const d = (p: Board['paths'][number]) => p.p.slice(0, t + 1).map((v, i) => (v === null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`)).filter(Boolean).map((s, i) => `${i ? 'L' : 'M'}${s}`).join('');
+    return { rk, at, d, win: rk.slice(0, 6), los: rk.slice(-6).reverse() };
+  }, [paths, t]);
+  const link = (a: number, b: number, cy: number) => `M${a.toFixed(1)},${b.toFixed(1)} C${(a + 46).toFixed(1)},${b.toFixed(1)} ${cx - 46},${cy} ${cx},${cy}`;
+  const card = (p: Board['paths'][number], cy: number, up: boolean) => {
+    const v = p.p[t] as number;
+    const path = link(X(t), Y(v), cy);
+    const col = up ? 'var(--positive)' : 'var(--negative)';
+    return (
+      <g key={p.symbol}>
+        <path d={path} fill="none" stroke={col} strokeOpacity={0.5} />
+        <path className={`fl ${up ? 'up' : 'dn'}`} d={path} />
+        <rect x={cx} y={cy - 11} width={cw} height={22} rx={5} fill="var(--surface-1)" stroke={col} strokeOpacity={0.7} />
+        <text x={cx + 8} y={cy + 3.5} fill="var(--text)" fontWeight={600}>{p.symbol}</text>
+        <text x={cx + cw - 8} y={cy + 3.5} textAnchor="end" fill={col}>{signed(v)}</text>
+      </g>
+    );
+  };
+  return (
+    <div className="zb-flow">
+      <svg viewBox={`0 0 900 ${H}`} role="img" aria-label="Each stock's move from its open as a string; the strongest and weakest strings flow into ranked cards on the right">
+        {[-4, -2, 0, 2, 4].map((g) => <g key={g}><line x1={x0} x2={x1} y1={Y(g)} y2={Y(g)} stroke="var(--border)" strokeWidth={g === 0 ? 1.4 : 1} strokeDasharray={g === 0 ? undefined : '2 4'} /><text x={x0 - 6} y={Y(g) + 3} textAnchor="end">{g > 0 ? '+' : ''}{g}%</text></g>)}
+        {grid.map((label, i) => (label.endsWith(':15') && i % 12 === 0 ? <text key={label} x={X(i)} y={H - 4} textAnchor="middle">{label}</text> : null))}
+        {view.at.map((p) => <path key={p.symbol} d={view.d(p)} fill="none" stroke={(p.p[t] as number) >= 0 ? 'var(--positive)' : 'var(--negative)'} strokeOpacity={0.24} strokeWidth={0.8} />)}
+        {[...view.rk.slice(0, 16), ...view.rk.slice(-16)].map((p) => <path key={`f${p.symbol}`} className={`fl ${(p.p[t] as number) >= 0 ? 'up' : 'dn'}`} d={view.d(p)} />)}
+        {view.win.map((p, i) => card(p, 20 + i * 27, true))}
+        {view.los.map((p, i) => card(p, H - 20 - i * 27, false))}
+        <line x1={X(t)} x2={X(t)} y1={8} y2={H - 14} stroke="var(--text-faint)" strokeDasharray="3 3" />
+        <circle cx={x0} cy={y0} r={4} fill="var(--accent)" />
+      </svg>
+      <div className="zb-ctl">
+        <button type="button" onClick={() => { if (!playing && t >= lastIdx) setT(0); setPlaying((p) => !p); }}>{playing ? 'Pause' : 'Play replay'}</button>
+        <input type="range" min={0} max={lastIdx} value={t} aria-label="Replay time" onChange={(e) => { setPlaying(false); setT(Number(e.target.value)); }} />
+        <span>Replay to {grid[t] ?? '—'} IST</span>
+      </div>
+      <p className="zb-sub zb-ctl">Each string is one stock's move from its open, from completed 5-minute candles. Beads move along the 16 strongest and 16 weakest strings into the ranked cards, which re-rank at the replay time. Stocks with no candle at that time are left out.</p>
+    </div>
+  );
+}
+
+function SectorChip({ s }: { s: SectorRow }) {
+  const filled = Math.round(s.share_up * 10);
+  return (
+    <div className="zb-sector">
+      <b><span>{s.sector}</span><span className={(s.avg_pct ?? 0) >= 0 ? 'pos' : 'neg'}>{signed(s.avg_pct)}</span></b>
+      <div className="zb-seg10" aria-hidden="true">{Array.from({ length: 10 }, (_, i) => <i key={i} className={i < filled ? 'up' : ''} />)}</div>
+      <small>{s.n} stocks</small>
+    </div>
+  );
+}
+
+export function ZonePulse({ pulse, paths, grid }: { pulse: Pulse; paths: Board['paths']; grid: string[] }) {
+  const [view, setView] = useState<'dots' | 'flow'>('dots');
+  return (
+    <section className="zb-panel" aria-label="Market pulse">
+      <div className="zb-pulse-top">
+        <div><span className="zb-lab">Lagging sector</span><div className="zb-big neg">{pulse.lagging ? `${pulse.lagging.sector} ${signed(pulse.lagging.avg_pct)}` : '—'}</div></div>
+        <div><span className="zb-lab">Leading sector</span><div className="zb-big pos">{pulse.leading ? `${pulse.leading.sector} ${signed(pulse.leading.avg_pct)}` : '—'}</div></div>
+        <div className="zb-seg" role="group" aria-label="Pulse view">
+          <button type="button" aria-pressed={view === 'dots'} onClick={() => setView('dots')}>Dots</button>
+          <button type="button" aria-pressed={view === 'flow'} onClick={() => setView('flow')}>Flow replay</button>
+        </div>
+        <div className="zb-counts"><div><span className="zb-lab">Up from open</span><b className="pos">{pulse.up}</b></div><div><span className="zb-lab">Down from open</span><b className="neg">{pulse.down}</b></div></div>
+      </div>
+      {pulse.total === 0 ? <p className="zb-empty">No stock in this universe passed the data checks.</p> : view === 'dots' ? <Swarm points={pulse.points} /> : <Flow paths={paths} grid={grid} />}
+      <div className="zb-sectors">{pulse.sectors.map((s) => <SectorChip key={s.sector} s={s} />)}</div>
+    </section>
+  );
+}

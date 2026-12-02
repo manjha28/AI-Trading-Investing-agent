@@ -347,3 +347,4 @@
 - 2026-12-02: Delta backtest panel now also runs the scanner strategies (trend Donchian 4h, momentum 56, RSI-2, 9 EMA + VWAP retest, funding extreme) with parameters.
 - Delta backtest form: run one strategy on several contracts at once (one independent run per coin, comparison table).
 - Forward record: per-confidence-band calibration table (predicted vs actual win rate, net R) and the High-vs-Low separation verdict now shown on the forward-record page.
+- Zone board page (Signals): order-block zones for tracked NSE stocks from stored Dhan 1-minute bars (completed 5m candles), market pulse dots and flow replay, bullish/bearish volume-at-price cards, zone chart with VWAP and swing levels, derivation, and a hidden-by-data-checks panel; zones are context, unvalidated, no orders.

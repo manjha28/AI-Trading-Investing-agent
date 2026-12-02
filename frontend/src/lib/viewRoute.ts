@@ -1,5 +1,5 @@
 /** Each page has its own address (#/journal), so refresh, Back/Forward and bookmarks keep your place. */
-export const VIEWS = ['overview', 'journal', 'market-data', 'brokers', 'alerts', 'corporate-actions', 'research', 'signals', 'crypto-delta', 'market-watch'] as const;
+export const VIEWS = ['overview', 'journal', 'market-data', 'brokers', 'alerts', 'corporate-actions', 'research', 'signals', 'crypto-delta', 'market-watch', 'zone-board'] as const;
 export type View = (typeof VIEWS)[number];
 
 export function viewFromHash(hash: string): View | null {

@@ -1,0 +1,406 @@
+"""Order-block zone board: intraday supply/demand zones for the tracked NSE equities, computed deterministically in Python from stored Dhan 1-minute bars.
+
+Inputs are stored, non-synthetic 1-minute bars only. 5-minute candles are built with ``timeframes.aggregate`` (completed candles only, session-anchored), bars are checked with
+``bar_quality.clean_and_validate``, and staleness comes from ``intraday_runner.freshness_view`` (the one implementation). Nothing here fetches data and a model never emits a price or level.
+
+Zone rule (fixed in ``ZoneConfig`` and returned with every zone so the screen can show its derivation):
+  impulse   a 5-minute candle in the zone's direction whose range is at least ``impulse_atr`` x ATR(``atr_len``) of the candles before it and whose CLOSE is beyond the prior
+            ``break_bars`` candles' high (bullish) or low (bearish). A run of consecutive impulse candles counts once, at its first candle.
+  zone      the body of the last opposite-coloured candle within ``back_bars`` candles before the impulse.
+  status    fresh: no later candle has traded into the zone. tested: a later candle traded into it but no CLOSE went through it. mitigated: a later close went through the far edge.
+A zone is context, not an entry or an order: no stop, target or entry is produced, and no hit rate is claimed. Volume at price is built from the 1-minute bars by spreading each minute's volume
+over the price bins between its low and high (an approximation: tick volume is not stored) and splitting it up/down by the minute's close against its open.
+Hypothetical, never real P&L. Decision support, not investment advice.
+"""
+from __future__ import annotations
+
+import threading
+import time as _time
+from dataclasses import dataclass
+from datetime import datetime, time as dtime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+from sqlalchemy import Float, cast, func, select
+from sqlalchemy.orm import Session
+
+from app.models import Instrument, InstrumentSnapshot, MarketBar
+from app.services.bar_quality import DEFAULT_REFUSE_MISSING_PCT, clean_and_validate
+from app.services.intraday_runner import freshness_view
+from app.services.timeframes import EQUITY_IN, aggregate
+from app.services.trading_calendar import TRADING, UNKNOWN, classify_day
+
+IST = ZoneInfo("Asia/Kolkata")
+DISCLAIMER = "Decision support, not investment advice. Zones are context, not signals or orders; hypothetical, never real portfolio P&L."
+CACHE_SECONDS = 60
+SESSION_SLOTS = 75                       # 09:15 .. 15:25 five-minute candles
+
+
+@dataclass(frozen=True)
+class ZoneConfig:
+    impulse_atr: float = 1.8             # impulse range as a multiple of ATR
+    atr_len: int = 14
+    break_bars: int = 5                  # the close must be beyond the prior N candles' high / low
+    back_bars: int = 5                   # the zone candle is searched this far before the impulse
+    vol_x: float = 1.5                   # check: impulse volume vs its 20-candle average
+    bins: int = 26                       # volume-at-price bins over the session range
+    min_candles: int = 12                # fewer completed 5-minute candles than this: too early to judge
+    thin_zero_share: float = 0.20        # more zero-volume 5-minute candles than this: volume is not reliable, the stock is hidden
+    stale_minutes: int = 10              # live session: last 1-minute bar older than this is stale
+    max_distance_pct: float = 3.0        # a zone further than this from the last close is not listed
+    level_gap: float = 0.0025            # support / resistance levels closer than this are merged
+    top_n: int = 20
+
+
+CFG = ZoneConfig()
+
+
+def px(x: float | None) -> str | None:
+    """A price for display or storage: Decimal built from a string (never Decimal(float)), two places."""
+    if x is None or not np.isfinite(x):
+        return None
+    return str(Decimal(str(round(float(x), 4))).quantize(Decimal("0.01")))
+
+
+def pct(x: float | None, places: int = 2) -> float | None:
+    return None if x is None or not np.isfinite(x) else round(float(x), places)
+
+
+# --------------------------------------------------------------------------- pure computation
+
+
+def true_range(h: np.ndarray, l: np.ndarray, c: np.ndarray) -> np.ndarray:
+    prev = np.concatenate(([c[0]], c[:-1]))
+    return np.maximum.reduce([h - l, np.abs(h - prev), np.abs(l - prev)])
+
+
+def atr_before(tr: np.ndarray, i: int, n: int) -> float:
+    """Mean true range of the up-to-n candles BEFORE candle i (candle i itself is the impulse being measured)."""
+    seg = tr[max(1, i - n):i]
+    return float(seg.mean()) if len(seg) else 0.0
+
+
+def find_zones(o: np.ndarray, h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray, direction: int, start: int, cfg: ZoneConfig = CFG) -> list[dict[str, Any]]:
+    """Every zone of one direction (+1 bullish / -1 bearish) whose impulse is at candle ``start`` or later. Earlier candles only warm up ATR and the prior-extreme window."""
+    tr, up, zones, prev_imp = true_range(h, l, c), direction > 0, [], False
+    for i in range(max(start, cfg.break_bars + 1), len(c)):
+        a = atr_before(tr, i, cfg.atr_len)
+        coloured = c[i] > o[i] if up else c[i] < o[i]
+        prior = h[i - cfg.break_bars:i].max() if up else l[i - cfg.break_bars:i].min()
+        broke = c[i] > prior if up else c[i] < prior
+        rng = float(h[i] - l[i])
+        imp = bool(coloured and broke and a > 0 and rng >= cfg.impulse_atr * a)
+        if imp and not prev_imp:
+            vols = v[max(0, i - 20):i]
+            avg_v = float(vols.mean()) if len(vols) else 0.0
+            for k in range(i - 1, max(-1, i - 1 - cfg.back_bars), -1):
+                if (c[k] < o[k]) if up else (c[k] > o[k]):
+                    lo, hi = float(min(o[k], c[k])), float(max(o[k], c[k]))
+                    status, touch = "fresh", None
+                    for m in range(i + 1, len(c)):
+                        if up:
+                            if c[m] < lo:
+                                status, touch = "mitigated", m
+                                break
+                            if l[m] <= hi:
+                                status = "tested"
+                        else:
+                            if c[m] > hi:
+                                status, touch = "mitigated", m
+                                break
+                            if h[m] >= lo:
+                                status = "tested"
+                    zones.append({"direction": direction, "impulse": i, "bar": k, "lo": lo, "hi": hi, "status": status, "touch": touch, "atr": a, "range": rng,
+                                  "break_level": float(prior), "vol_x": (float(v[i]) / avg_v) if avg_v > 0 else None})
+                    break
+        prev_imp = imp
+    return zones
+
+
+def swing_levels(h: np.ndarray, l: np.ndarray, last: float, cfg: ZoneConfig = CFG) -> dict[str, list[dict[str, Any]]]:
+    """Support and resistance from confirmed swing points (two candles each side) plus the session high and low; nearest two each side of the last close, merged when within ``level_gap``."""
+    hi = [(float(h[i]), "swing high") for i in range(2, len(h) - 2) if h[i] > h[i - 1] and h[i] > h[i - 2] and h[i] >= h[i + 1] and h[i] >= h[i + 2]]
+    lo = [(float(l[i]), "swing low") for i in range(2, len(l) - 2) if l[i] < l[i - 1] and l[i] < l[i - 2] and l[i] <= l[i + 1] and l[i] <= l[i + 2]]
+    hi.append((float(h.max()), "session high"))
+    lo.append((float(l.min()), "session low"))
+
+    def pick(items: list[tuple[float, str]], above: bool) -> list[dict[str, Any]]:
+        ok = sorted([x for x in items if (x[0] > last * 1.0005 if above else x[0] < last * 0.9995)], key=lambda x: x[0] if above else -x[0])
+        out: list[tuple[float, str]] = []
+        for p, kind in ok:
+            if not out or abs(p - out[-1][0]) / p > cfg.level_gap:
+                out.append((p, kind))
+        return [{"price": px(p), "kind": kind} for p, kind in out[:2]]
+    return {"resistance": pick(hi, True), "support": pick(lo, False)}
+
+
+def vwap_series(h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray) -> list[float | None]:
+    cum_v = np.cumsum(v)
+    cum_pv = np.cumsum((h + l + c) / 3 * v)
+    return [float(pv / cv) if cv > 0 else None for pv, cv in zip(cum_pv, cum_v)]
+
+
+def volume_profile(o: np.ndarray, h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray, bins: int) -> dict[str, Any] | None:
+    lo, hi = float(l.min()), float(h.max())
+    if not (hi > lo) or v.sum() <= 0:
+        return None
+    step = (hi - lo) / bins
+    up, down = np.zeros(bins), np.zeros(bins)
+    for oo, hh, ll, cc, vv in zip(o, h, l, c, v):
+        if vv <= 0:
+            continue
+        a, b = min(bins - 1, int((ll - lo) / step)), min(bins - 1, int((hh - lo) / step))
+        share = vv / (b - a + 1)
+        if cc > oo:
+            up[a:b + 1] += share
+        elif cc < oo:
+            down[a:b + 1] += share
+        else:
+            up[a:b + 1] += share / 2
+            down[a:b + 1] += share / 2
+    poc = int((up + down).argmax())
+    return {"low": px(lo), "high": px(hi), "step": px(step) if step >= 0.005 else str(round(step, 6)), "up": [int(round(x)) for x in up], "down": [int(round(x)) for x in down], "poc": poc,
+            "poc_price": px(lo + (poc + 0.5) * step), "_lo": lo, "_step": step, "method": "Each minute's volume is spread over the bins between its low and high; up/down is the minute's close against its open. An approximation: tick volume is not stored."}
+
+
+def zone_checks(z: dict[str, Any], last: float, vwap_last: float | None, prof: dict[str, Any] | None, cfg: ZoneConfig = CFG) -> list[dict[str, Any]]:
+    bull = z["direction"] > 0
+    poc_ok = bool(prof and (z["lo"] - prof["_step"]) <= prof["_lo"] + (prof["poc"] + 0.5) * prof["_step"] <= (z["hi"] + prof["_step"]))
+    vwap_ok = None if vwap_last is None else (last > vwap_last if bull else last < vwap_last)
+    return [
+        {"key": "impulse", "label": f"Impulse range is at least {cfg.impulse_atr:g} x ATR({cfg.atr_len})", "pass": True},
+        {"key": "impulse_volume", "label": f"Impulse volume is at least {cfg.vol_x:g} x its 20-candle average", "pass": None if z["vol_x"] is None else z["vol_x"] >= cfg.vol_x},
+        {"key": "fresh", "label": "Zone is fresh: price has not traded back into it", "pass": z["status"] == "fresh"},
+        {"key": "vwap_side", "label": f"Price is on the {'upper' if bull else 'lower'} side of VWAP", "pass": vwap_ok},
+        {"key": "at_poc", "label": "Zone sits within one price bin of the volume point of control", "pass": poc_ok if prof else None},
+    ]
+
+
+def _zone_json(z: dict[str, Any], times: list[pd.Timestamp], last: float, checks: list[dict[str, Any]] | None, n: int, start: int) -> dict[str, Any]:
+    bull = z["direction"] > 0
+    dist = ((last - z["hi"]) if bull else (z["lo"] - last)) / last * 100
+    out = {"direction": "bullish" if bull else "bearish", "lo": px(z["lo"]), "hi": px(z["hi"]), "status": z["status"], "zone_index": z["bar"] - start, "impulse_index": z["impulse"] - start, "touch_index": None if z["touch"] is None else z["touch"] - start,
+           "zone_time": times[z["bar"]].isoformat(), "impulse_time": times[z["impulse"]].isoformat(),
+           "touch_time": None if z["touch"] is None else times[z["touch"]].isoformat(), "age_candles": n - 1 - z["bar"], "distance_pct": pct(max(0.0, dist)), "inside": bool(z["lo"] <= last <= z["hi"]),
+           "invalidation": px(z["lo"] if bull else z["hi"]), "atr": px(z["atr"]), "impulse_range": px(z["range"]), "range_x_atr": pct(z["range"] / z["atr"]) if z["atr"] else None,
+           "break_level": px(z["break_level"]), "volume_x": pct(z["vol_x"]) if z["vol_x"] is not None else None}
+    if checks is not None:
+        out["checks"] = checks
+        out["passed"] = sum(1 for x in checks if x["pass"])
+    return out
+
+
+def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG) -> dict[str, Any]:
+    """One stock from its cleaned 1-minute frame (the latest two sessions). Returns either {"hidden": reason, "detail": text} or the card and the full detail."""
+    day = frame1["time"].dt.tz_convert(IST).dt.date
+    session = day.iloc[-1]
+    today1 = frame1.loc[day == session].reset_index(drop=True)
+    c5 = aggregate(frame1, "5m", EQUITY_IN)
+    if c5.empty:
+        return {"hidden": "no_candles", "detail": "No completed 5-minute candle."}
+    c5day = c5["time"].dt.tz_convert(IST).dt.date
+    start = int(np.argmax((c5day == session).to_numpy()))
+    n_today = len(c5) - start
+    if n_today < cfg.min_candles:
+        return {"hidden": "too_early", "detail": f"Only {n_today} completed 5-minute candles this session; at least {cfg.min_candles} are needed."}
+    zero_share = float((c5["volume"].iloc[start:] <= 0).mean())
+    if zero_share > cfg.thin_zero_share:
+        return {"hidden": "thin_volume", "detail": f"{round(zero_share * 100)}% of this session's 5-minute candles have no volume (limit {round(cfg.thin_zero_share * 100)}%)."}
+    o, h, l, c, v = (c5[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close", "volume"))
+    times = list(c5["time"])
+    last = float(c[-1])
+    so, sh, sl, sc, sv = o[start:], h[start:], l[start:], c[start:], v[start:]
+    vw = vwap_series(sh, sl, sc, sv)
+    prof = volume_profile(*(today1[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close", "volume")), cfg.bins)
+    zones_all = {1: find_zones(o, h, l, c, v, 1, start, cfg), -1: find_zones(o, h, l, c, v, -1, start, cfg)}
+    lv = swing_levels(sh, sl, last, cfg)
+    live: dict[str, Any] = {}
+    all_zones = []
+    for d, zs in zones_all.items():
+        for z in zs:
+            all_zones.append(_zone_json(z, times, last, None, len(c), start))
+        cand = [z for z in zs if z["status"] != "mitigated"]
+        if cand:
+            z = min(cand, key=lambda q: (max(0.0, (last - q["hi"]) if d > 0 else (q["lo"] - last)), -q["bar"]))
+            zj = _zone_json(z, times, last, zone_checks(z, last, vw[-1], prof, cfg), len(c), start)
+            nxt = lv["resistance" if d > 0 else "support"]
+            risk = abs(last - float(zj["invalidation"]))
+            reward = abs(float(nxt[0]["price"]) - last) if nxt else 0.0
+            zj["next_level"] = nxt[0] if nxt else None
+            zj["reward_risk"] = round(reward / risk, 1) if risk > 0 and reward > 0 else None       # geometry only: distance to the next level over distance to the invalidation
+            live["bullish" if d > 0 else "bearish"] = zj
+    day_open = float(so[0])
+    path = [pct((x / day_open - 1) * 100, 3) for x in sc]
+    path += [None] * (SESSION_SLOTS - len(path))
+    p_clean = None if prof is None else {k: v_ for k, v_ in prof.items() if not k.startswith("_")}
+    card = {"last": px(last), "day_open": px(day_open), "change_pct": pct((last / day_open - 1) * 100), "vwap": px(vw[-1]), "zones": live, "path": path[:SESSION_SLOTS]}
+    detail = {"session_date": str(session), "candles": [{"t": times[start + i].isoformat(), "o": px(so[i]), "h": px(sh[i]), "l": px(sl[i]), "c": px(sc[i]), "v": int(sv[i])} for i in range(len(sc))],
+              "vwap": [px(x) for x in vw], "zones": all_zones, "levels": lv, "profile": p_clean,
+              "zero_volume_share": pct(zero_share * 100, 1)}
+    return {"card": card, "detail": detail}
+
+
+# --------------------------------------------------------------------------- market state
+
+
+def market_state(last_bar: pd.Timestamp | None, now: datetime, bars_in_session: int | None = None) -> dict[str, Any]:
+    """Whether the feed is live, closed, or behind, from the clock and the newest stored bar. The board never claims "live" unless a bar from the current session is stored."""
+    now_ist = now.astimezone(IST)
+    today = now_ist.date()
+    trading_today = classify_day(today, "equity_in") == TRADING
+    clock = now_ist.time()
+    open_now = trading_today and dtime(9, 15) <= clock < dtime(15, 30)
+    session = None if last_bar is None else last_bar.tz_convert(IST).date()
+    if session is None:
+        return {"feed": "none", "session_date": None, "market_open": open_now, "note": "No stored 1-minute bars."}
+    if open_now and session == today:
+        feed, note = "live", "Completed 5-minute candles from today's session."
+    elif open_now:
+        feed, note = "behind", f"The market is open but the newest stored bars are from {session:%d %b %Y}. The intraday feed is not connected, so these zones are from that session and are not live."
+    elif session == today or not trading_today:
+        feed, note = "closed", f"Market closed. Zones are from the {session:%d %b %Y} session."
+    else:
+        feed, note = "closed", f"Today's bars are loaded after the close. Zones are from the {session:%d %b %Y} session."
+    return {"feed": feed, "session_date": str(session), "market_open": open_now, "note": note}
+
+
+# --------------------------------------------------------------------------- loading and the cached board
+
+_cache: dict[str, Any] = {"at": 0.0, "board": None}
+_lock = threading.Lock()
+
+
+def _window_start(now: datetime) -> datetime:
+    """Start of the load window: 14:00 IST on the third most recent trading day (today counts). That covers the latest session, the one before it, and a tail of the one before that,
+    from the trading calendar rather than a scan of the bars table. 14:00 sits on a 5-minute candle boundary of the 09:15 session."""
+    d, found = now.astimezone(IST).date(), []
+    for _ in range(14):
+        if classify_day(d, "equity_in") == TRADING or (classify_day(d, "equity_in") == UNKNOWN and d.weekday() < 5):
+            found.append(d)
+            if len(found) == 3:
+                break
+        d -= timedelta(days=1)
+    return datetime.combine(found[-1] if found else d, dtime(14, 0), IST).astimezone(timezone.utc)
+
+
+def _load(db: Session, start: datetime) -> pd.DataFrame:
+    q = (select(MarketBar.instrument_id, MarketBar.timestamp, *(cast(getattr(MarketBar, k), Float) for k in ("open", "high", "low", "close", "volume")))
+         .join(Instrument, Instrument.id == MarketBar.instrument_id)
+         .where(MarketBar.interval == "1m", MarketBar.source == "dhan", MarketBar.is_synthetic.is_(False), MarketBar.timestamp >= start,
+                Instrument.asset_class == "equity", Instrument.country == "IN", Instrument.is_synthetic.is_(False), Instrument.instrument_kind == "stock"))
+    cols = list(zip(*db.execute(q).all()))
+    names = ["instrument_id", "time", "open", "high", "low", "close", "volume"]
+    frame = pd.DataFrame({n: (cols[i] if cols else []) for i, n in enumerate(names)})
+    frame["time"] = pd.to_datetime(frame["time"], utc=True)
+    return frame
+
+
+def _meta(db: Session, ids: list[Any]) -> tuple[dict[Any, Instrument], dict[Any, str | None], set[str]]:
+    from app.models.derivatives import DerivativeInstrument
+    inst = {i.id: i for i in db.scalars(select(Instrument).where(Instrument.id.in_(ids)))}
+    sectors = {r[0]: r[1] for r in db.execute(select(InstrumentSnapshot.instrument_id, InstrumentSnapshot.sector).where(InstrumentSnapshot.instrument_id.in_(ids)))}
+    fno = {str(s).upper() for s in db.scalars(select(DerivativeInstrument.underlying_symbol).where(DerivativeInstrument.category == "stock", DerivativeInstrument.has_futures.is_(True), DerivativeInstrument.status == "active"))}
+    return inst, sectors, fno
+
+
+def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG) -> dict[str, Any]:
+    now = now or datetime.now(timezone.utc)
+    base: dict[str, Any] = {"built_at": now.isoformat(), "state": market_state(None, now), "stocks": {}, "hidden": [], "params": _params(cfg)}
+    frame = _load(db, _window_start(now))
+    if frame.empty:
+        return base
+    frame["_date"] = frame["time"].dt.tz_convert(IST).dt.date
+    last_by = frame.groupby("instrument_id")["_date"].max()
+    per_date = last_by.value_counts()
+    need = min(10, int(last_by.size))
+    session = max([d for d, n in per_date.items() if n >= need] or [last_by.max()])
+    state = market_state(frame.loc[frame["_date"] == session, "time"].max(), now)
+    base["state"] = state
+    inst, sectors, fno = _meta(db, list(last_by.index))
+    pd_now = pd.Timestamp(now)
+    for iid, g in frame.groupby("instrument_id", sort=False):
+        i = inst.get(iid)
+        if i is None:
+            continue
+        sym = i.symbol
+        days = sorted(g["_date"].unique())
+        if days[-1] != session:
+            base["hidden"].append({"symbol": sym, "reason": "behind", "detail": f"Newest bars are from {days[-1]:%d %b %Y}, not {session:%d %b %Y}."})
+            continue
+        cols = ["time", "open", "high", "low", "close", "volume"]
+        clean, report = clean_and_validate(g.loc[g["_date"] == session, cols].reset_index(drop=True), EQUITY_IN, now=pd_now, max_missing_pct=DEFAULT_REFUSE_MISSING_PCT)
+        if report["status"] == "refuse":
+            base["hidden"].append({"symbol": sym, "reason": "incomplete", "detail": "; ".join(report.get("issues", []))[:200]})
+            continue
+        last_close = clean["time"].iloc[-1] + pd.Timedelta(minutes=1)
+        if state["feed"] == "live":
+            fv = freshness_view({"last_bar_close": last_close.isoformat(), "stale_after_minutes": cfg.stale_minutes}, now)
+            if fv["state"] != "fresh":
+                base["hidden"].append({"symbol": sym, "reason": "stale", "detail": f"Last 1-minute bar closed {fv['age_minutes']} minutes ago (limit {cfg.stale_minutes})."})
+                continue
+        elif last_close.tz_convert(IST).time() < dtime(15, 28):
+            base["hidden"].append({"symbol": sym, "reason": "partial_session", "detail": f"The session's bars stop at {last_close.tz_convert(IST):%H:%M}, before the close."})
+            continue
+        prev = [d for d in days if d < session]
+        warm = g.loc[g["_date"] == prev[-1], cols] if prev else g.iloc[0:0][cols]
+        warm = warm[(warm[["open", "high", "low", "close"]] > 0).all(axis=1) & (warm["high"] >= warm["low"]) & (warm["volume"] >= 0)]
+        res = analyse_stock(pd.concat([warm, clean], ignore_index=True).sort_values("time", kind="stable").reset_index(drop=True), cfg)
+        if "hidden" in res:
+            base["hidden"].append({"symbol": sym, "reason": res["hidden"], "detail": res["detail"]})
+            continue
+        base["stocks"][sym] = {"instrument_id": str(iid), "symbol": sym, "name": i.display_name, "sector": sectors.get(iid) or None, "fno": sym.upper() in fno,
+                               **res["card"], "_detail": res["detail"], "_report": {k: report.get(k) for k in ("missing_pct", "zero_volume_bars", "status")}}
+    return base
+
+
+def _params(cfg: ZoneConfig) -> dict[str, Any]:
+    return {"impulse_atr": cfg.impulse_atr, "atr_len": cfg.atr_len, "break_bars": cfg.break_bars, "back_bars": cfg.back_bars, "volume_x": cfg.vol_x, "profile_bins": cfg.bins,
+            "max_distance_pct": cfg.max_distance_pct, "thin_zero_share": cfg.thin_zero_share, "stale_minutes": cfg.stale_minutes, "candle": "5m"}
+
+
+def get_board(db: Session, now: datetime | None = None) -> dict[str, Any]:
+    """The computed board, cached for ``CACHE_SECONDS`` (the computation reads every tracked stock's last two sessions). One build at a time; concurrent callers wait for it."""
+    with _lock:
+        if _cache["board"] is not None and _time.monotonic() - _cache["at"] < CACHE_SECONDS:
+            return _cache["board"]
+        board = build_board(db, now)
+        _cache.update(at=_time.monotonic(), board=board)
+        return board
+
+
+def clear_cache() -> None:
+    with _lock:
+        _cache.update(at=0.0, board=None)
+
+
+def rank(board: dict[str, Any], direction: str, universe: str, held: set[str], cfg: ZoneConfig = CFG) -> list[dict[str, Any]]:
+    """Stocks with a live zone of this direction within ``max_distance_pct`` of the last close, nearest first, then more checks passed."""
+    out = []
+    for s in board["stocks"].values():
+        if not _in_universe(s, universe, held):
+            continue
+        z = s["zones"].get(direction)
+        if z is None or z["distance_pct"] is None or z["distance_pct"] > cfg.max_distance_pct:
+            continue
+        out.append(s)
+    out.sort(key=lambda s: (s["zones"][direction]["distance_pct"], -s["zones"][direction]["passed"], s["symbol"]))
+    return out
+
+
+def _in_universe(s: dict[str, Any], universe: str, held: set[str]) -> bool:
+    return universe == "all" or (universe == "fno" and s["fno"]) or (universe == "held" and s["symbol"] in held)
+
+
+def pulse(board: dict[str, Any], universe: str, held: set[str]) -> dict[str, Any]:
+    """Market picture over the stocks in the universe: up/down counts from the day's open, sector averages (coarse classification, 'Unclassified' where unknown), leaders and laggards."""
+    rows = [s for s in board["stocks"].values() if _in_universe(s, universe, held) and s["change_pct"] is not None]
+    by: dict[str, list[float]] = {}
+    for s in rows:
+        by.setdefault(s["sector"] or "Unclassified", []).append(s["change_pct"])
+    sectors = sorted(({"sector": k, "avg_pct": pct(sum(v) / len(v)), "share_up": round(sum(1 for x in v if x >= 0) / len(v), 3), "n": len(v)} for k, v in by.items()), key=lambda x: -x["avg_pct"])
+    known = [x for x in sectors if x["sector"] != "Unclassified" and x["n"] >= 3]
+    return {"up": sum(1 for s in rows if s["change_pct"] >= 0), "down": sum(1 for s in rows if s["change_pct"] < 0), "total": len(rows), "sectors": sectors,
+            "leading": known[0] if known else None, "lagging": known[-1] if known else None, "points": [{"symbol": s["symbol"], "pct": s["change_pct"]} for s in rows]}

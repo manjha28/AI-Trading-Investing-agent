@@ -496,7 +496,7 @@ export function useWorkspace() {
   const [csvContent, setCsvContent] = useState('');
   const [csvPreview, setCsvPreview] = useState<CsvImportPreview | null>(null);
   const [importingCsv, setImportingCsv] = useState(false);
-  const [activeView, setActiveView] = useState<'overview' | 'journal' | 'market-data' | 'brokers' | 'alerts' | 'corporate-actions' | 'research' | 'signals' | 'crypto-delta' | 'market-watch'>(
+  const [activeView, setActiveView] = useState<'overview' | 'journal' | 'market-data' | 'brokers' | 'alerts' | 'corporate-actions' | 'research' | 'signals' | 'crypto-delta' | 'market-watch' | 'zone-board'>(
     () => new URLSearchParams(window.location.search).has('broker_connected') ? 'brokers' : viewFromHash(window.location.hash) ?? 'overview',
   );
   useEffect(() => {                                              // keep the address in step with the page
