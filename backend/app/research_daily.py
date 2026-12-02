@@ -146,6 +146,8 @@ def _blue_sky_review_once_a_day(now: datetime) -> None:
             price_crosscheck.log_nightly(db)          # Dhan vs NSE bhavcopy closes: flags stocks off by more than 1% (excluded from backtests)
             from app.services import delivery_ingest
             delivery_ingest.log_nightly(db)           # Phase 7b: delivery % from the NSE full bhavcopy (last 5 sessions, tracked symbols)
+            from app.services import futures_oi_topup
+            futures_oi_topup.start_thread()           # zone board: daily futures open interest for F&O stocks (Dhan data requests only), in its own thread
             for user_id in db.scalars(select(User.id).where(User.email_verified.is_(True))).all():
                 _start_nse_nightly(user_id)               # NSE shareholding + filed results (flags off in code, on in the owner's .env); its own slow, polite thread
                 shadow_outcomes.log_review(db, user_id)

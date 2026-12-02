@@ -8,7 +8,10 @@ export type Zone = {
   checks?: Check[]; passed?: number; next_level?: Level | null; reward_risk?: number | null;
 };
 export type Profile = { low: string; high: string; step: string; up: number[]; down: number[]; poc: number; poc_price: string; method: string };
-export type Card = { symbol: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; vwap: string | null; zone: Zone; profile: Profile | null };
+export type Delivery = { pct: string; day: string; current: boolean; prior_avg: string | null; prior_n: number };
+export type OpenInterest = { oi: number; day: string; current: boolean; change_pct: number | null; note: string | null };
+export type Context = { delivery: Delivery | null; oi: OpenInterest | null };
+export type Card = { symbol: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null };
 export type Feed = 'live' | 'behind' | 'closed' | 'none';
 export type State = { feed: Feed; session_date: string | null; market_open: boolean; note: string };
 export type Universe = 'all' | 'fno' | 'held';
@@ -22,13 +25,13 @@ export type Board = {
   pulse: Pulse; bullish: Card[]; bullish_total: number; bearish: Card[]; bearish_total: number;
   grid: string[]; paths: { symbol: string; p: (number | null)[] }[];
   hidden: { total: number; by_reason: Record<string, number>; examples: Hidden[] };
-  coverage: { stocks_shown: number; stocks_hidden: number; sector_known_share: number | null; volume_note: string };
+  coverage: { stocks_shown: number; stocks_hidden: number; sector_known_share: number | null; volume_note: string; delivery_latest: string | null; oi_latest: string | null };
 };
 export type Candle = { t: string; o: string; h: string; l: string; c: string; v: number };
 export type Detail = {
   label: string; state: State; params: Params; symbol: string; name: string; sector: string | null; fno: boolean; held: boolean;
   last: string; day_open: string; change_pct: number | null; vwap_last: string | null; live_zones: Partial<Record<'bullish' | 'bearish', Zone>>;
-  session_date: string; candles: Candle[]; vwap: (string | null)[]; zones: Zone[]; levels: { resistance: Level[]; support: Level[] }; profile: Profile | null; zero_volume_share: number | null;
+  context?: Context; session_date: string; candles: Candle[]; vwap: (string | null)[]; zones: Zone[]; levels: { resistance: Level[]; support: Level[] }; profile: Profile | null; zero_volume_share: number | null;
 };
 
 /** Indian digit grouping applied to a decimal STRING (never through a float): "1234567.5" -> "12,34,567.5". */
@@ -43,3 +46,10 @@ export function groupIN(value: string | null | undefined): string {
 export const signed = (x: number | null | undefined, places = 2) => (x === null || x === undefined ? '—' : `${x >= 0 ? '+' : ''}${x.toFixed(places)}%`);
 export const istTime = (iso: string) => new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }).format(new Date(iso));
 export const num = (s: string | null | undefined) => (s === null || s === undefined ? NaN : Number(s));        // geometry only: positions on a chart, never a displayed money figure
+
+const dayLabel = (d: string) => new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
+/** Delivery % as text: "72.3%" for the board session, "72.3% (01 Dec)" when it is an older session's figure, "—" when none is stored. */
+export const deliveryText = (d: Delivery | null | undefined) => (d ? `${d.pct}%${d.current ? '' : ` (${dayLabel(d.day)})`}` : '—');
+export const deliveryVsAvg = (d: Delivery | null | undefined) => (d && d.current && d.prior_avg ? `${d.pct}% vs ${d.prior_avg}% avg of last ${d.prior_n}` : null);
+/** Open interest in lakh/crore contracts-count terms is NOT converted; shown as the stored contract count with Indian grouping. */
+export const oiText = (o: OpenInterest | null | undefined) => (o ? `${groupIN(String(o.oi))}${o.change_pct === null ? '' : ` (${signed(o.change_pct, 1)})`}${o.current ? '' : ` · ${dayLabel(o.day)}`}` : '—');

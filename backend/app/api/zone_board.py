@@ -6,13 +6,14 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.crypto_delta import require_verified_session
 from app.db import get_db
 from app.models import Instrument, Portfolio, PortfolioTransaction, UserSession
 from app.services import zone_board as zb
+from app.services import zone_context as zc
 
 router = APIRouter(prefix="/zone-board", tags=["zone-board"])
 Universe = Literal["all", "fno", "held"]
@@ -34,11 +35,17 @@ def held_symbols(db: Session, user_id: UUID) -> set[str]:
     return out
 
 
-def _card(s: dict[str, Any], direction: str, held: set[str]) -> dict[str, Any]:
+def _session(b: dict[str, Any]):
+    from datetime import date
+    d = b["state"].get("session_date")
+    return date.fromisoformat(d) if d else None
+
+
+def _card(s: dict[str, Any], direction: str, held: set[str], ctx: dict[str, Any] | None = None) -> dict[str, Any]:
     z = s["zones"][direction]
     prof = (s.get("_detail") or {}).get("profile")
     return {"symbol": s["symbol"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": s["symbol"] in held, "last": s["last"], "change_pct": s["change_pct"], "vwap": s["vwap"],
-            "zone": z, "profile": prof}
+            "zone": z, "profile": prof, "context": (ctx or {}).get(s["symbol"])}
 
 
 @router.get("")
@@ -52,17 +59,20 @@ def board(universe: Universe = Query(default="all"), active_session: UserSession
     for h in b["hidden"]:
         reasons[h["reason"]] = reasons.get(h["reason"], 0) + 1
     known = sum(1 for s in stocks.values() if s["sector"])
+    shown = {s["symbol"] for d in ("bullish", "bearish") for s in ranked[d][:zb.CFG.top_n]}
+    ctx = zc.attach(db, sorted(shown), _session(b), {x["symbol"] for x in stocks.values() if x["fno"]})
     return {
         "label": zb.DISCLAIMER, "state": b["state"], "built_at": b["built_at"], "params": b["params"],
         "universe": {"selected": universe, "counts": counts, "note": "Tracked NSE equities with stored 1-minute bars; this is not an index constituent list."},
         "pulse": zb.pulse(b, universe, held),
-        "bullish": [_card(s, "bullish", held) for s in ranked["bullish"][:zb.CFG.top_n]], "bullish_total": len(ranked["bullish"]),
-        "bearish": [_card(s, "bearish", held) for s in ranked["bearish"][:zb.CFG.top_n]], "bearish_total": len(ranked["bearish"]),
+        "bullish": [_card(s, "bullish", held, ctx) for s in ranked["bullish"][:zb.CFG.top_n]], "bullish_total": len(ranked["bullish"]),
+        "bearish": [_card(s, "bearish", held, ctx) for s in ranked["bearish"][:zb.CFG.top_n]], "bearish_total": len(ranked["bearish"]),
         "grid": GRID,
         "paths": [{"symbol": s["symbol"], "p": s["path"]} for s in stocks.values() if zb._in_universe(s, universe, held)],
         "hidden": {"total": len(b["hidden"]), "by_reason": reasons, "examples": b["hidden"][:HIDDEN_EXAMPLES]},
         "coverage": {"stocks_shown": len(stocks), "stocks_hidden": len(b["hidden"]), "sector_known_share": round(known / len(stocks), 3) if stocks else None,
-                     "volume_note": "Volume at price is built from 1-minute bars (an approximation)."},
+                     "volume_note": "Volume at price is built from 1-minute bars (an approximation).",
+                     "delivery_latest": (lambda r: r.isoformat() if r else None)(db.scalar(select(func.max(zc.DeliveryPercentage.session_date)))), "oi_latest": (lambda r: r.isoformat() if r else None)(zc.newest_oi_day(db))},
     }
 
 
@@ -77,4 +87,4 @@ def stock(symbol: str, active_session: UserSession = Depends(require_verified_se
     held = held_symbols(db, active_session.user_id)
     d = s["_detail"]
     return {"label": zb.DISCLAIMER, "state": b["state"], "params": b["params"], "symbol": s["symbol"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": sym in held,
-            "last": s["last"], "day_open": s["day_open"], "change_pct": s["change_pct"], "vwap_last": s["vwap"], "live_zones": s["zones"], **d}
+            "last": s["last"], "day_open": s["day_open"], "change_pct": s["change_pct"], "vwap_last": s["vwap"], "live_zones": s["zones"], "context": zc.attach(db, [s["symbol"]], _session(b), {s["symbol"]} if s["fno"] else set())[s["symbol"]], **d}

@@ -129,3 +129,13 @@
 .zb-hidden-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-3); padding: 3px 0; }
 .zb-hidden-list b { color: var(--text); font: 500 var(--fs-2) var(--font-mono); }
 .zb-foot { margin: 0; color: var(--text-faint); font-size: var(--fs-2); }
+
+/* chart interaction */
+.zb-chartbox { min-width: 0; }
+.zb-chartbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: 0 var(--space-4) var(--space-1); color: var(--text-faint); font-size: var(--fs-1); }
+.zb-chartbar span { margin-right: auto; }
+.zb-chartbar button { min-width: 30px; min-height: 28px; padding: 0 var(--space-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-2); font-size: var(--fs-2); }
+.zb-chartbar button:disabled { opacity: .4; cursor: not-allowed; }
+.zb-chart.interactive { cursor: grab; touch-action: pan-y; user-select: none; }
+.zb-chart.interactive:active { cursor: grabbing; }
+.zb-chart.interactive:focus-visible { outline: 3px solid var(--caution); outline-offset: 2px; }

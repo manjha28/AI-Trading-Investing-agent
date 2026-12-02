@@ -279,3 +279,41 @@ def test_the_routes_need_a_verified_session_and_only_read(client, engine):
     assert client.get("/api/v1/zone-board?universe=nope").status_code == 422
     missing = client.get("/api/v1/zone-board/stocks/NOPE")
     assert missing.status_code == 404 and "not on the zone board" in missing.json()["detail"]
+
+
+# ---- delivery % and futures open interest (test data only) ----
+def _oi_rows(db, symbol, series):
+    import uuid
+    from app.models.derivatives import DerivativeContract, FuturesCandle1d
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    cid = uuid.uuid4()
+    db.add(DerivativeContract(id=cid, exchange="NSE", segment="NSE_FNO", master_segment="D", instrument_type="FUTSTK", security_id=f"S{symbol}", underlying_symbol=symbol, trading_symbol=f"{symbol}-DEC",
+                              expiry=date(2026, 12, 29), status="active", valid_from=now, first_seen_at=now, last_seen_at=now, spec_hash="x", master_version="t", ingested_at=now))
+    for day, oi in series:
+        db.add(FuturesCandle1d(exchange="NSE", segment="NSE_FNO", security_id=f"S{symbol}", series_kind="provider_rolled", expiry_code=0, day=day, open=1, high=1, low=1, close=1, volume=1,
+                               open_interest=oi, retrieved_at=now))
+
+
+def test_delivery_and_open_interest_are_current_only_for_the_board_session_and_never_invented(engine):
+    from app.models.delivery import DeliveryPercentage
+    from app.services import zone_context as zc
+    s1, s0, s2 = date(2026, 12, 2), date(2026, 12, 1), date(2026, 11, 30)
+    with Session(engine) as db:
+        for i, p in enumerate(["40", "50", "60", "50"]):
+            db.add(DeliveryPercentage(symbol="GOODCO", session_date=date(2026, 11, 26) + timedelta(days=i), series="EQ", deliv_per=Decimal(p)))
+        db.add(DeliveryPercentage(symbol="GOODCO", session_date=s1, series="EQ", deliv_per=Decimal("72.34")))
+        db.add(DeliveryPercentage(symbol="OLDCO", session_date=s0, series="EQ", deliv_per=Decimal("30")))
+        _oi_rows(db, "GOODCO", [(s0, 1000), (s1, 1100)])
+        _oi_rows(db, "ROLLCO", [(s0, 1000), (s1, 300)])
+        _oi_rows(db, "STALECO", [(s2, 500)])
+        db.commit()
+        d = zc.delivery(db, ["GOODCO", "OLDCO", "NONE"], s1)
+        assert d["GOODCO"] == {"pct": "72.3", "day": "2026-12-02", "current": True, "prior_avg": "50.0", "prior_n": 4}
+        assert d["OLDCO"]["current"] is False and d["OLDCO"]["prior_avg"] is None                  # one stored session: no average claimed
+        assert "NONE" not in d                                                                       # unknown is absent, never zero
+        o = zc.open_interest(db, ["GOODCO", "ROLLCO", "STALECO", "NONE"], s1)
+        assert o["GOODCO"]["change_pct"] == 10.0 and o["GOODCO"]["current"] is True
+        assert o["ROLLCO"]["change_pct"] is None and "roll" in o["ROLLCO"]["note"]
+        assert o["STALECO"]["current"] is False and o["STALECO"]["day"] == "2026-11-30"
+        assert "NONE" not in o
+        assert zc.delivery(db, ["GOODCO"], None) == {}

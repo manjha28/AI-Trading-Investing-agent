@@ -4,7 +4,7 @@ import { ZoneChart } from './zoneBoard/ZoneChart';
 import { ZonePulse } from './zoneBoard/ZonePulse';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
 import type { Board, Card, Detail, Universe, Zone } from './zoneBoard/types';
-import { groupIN, signed } from './zoneBoard/types';
+import { deliveryText, deliveryVsAvg, groupIN, oiText, signed } from './zoneBoard/types';
 import './zoneBoard/zoneBoard.css';
 
 type Dir = 'bullish' | 'bearish';
@@ -39,6 +39,8 @@ function MiniCard({ card, rank, dir, selected, onPick }: { card: Card; rank: num
         <div className="zb-chips">
           <span className="zb-chip">Zone checks {passed}/5</span>
           {card.fno && <span className="zb-chip">F&amp;O</span>}
+          <span className="zb-chip" title="Delivery % from the NSE bhavcopy">Delivery {deliveryText(card.context?.delivery)}</span>
+          {card.fno && <span className="zb-chip" title="Daily futures open interest, Dhan near-month series">OI {oiText(card.context?.oi)}</span>}
           {card.held && <span className="zb-chip">You hold this</span>}
           {card.sector && <span className="zb-chip">{card.sector}</span>}
         </div>
@@ -89,7 +91,7 @@ function DetailPanel({ detail, dir, rank, total }: { detail: Detail; dir: Dir; r
   const sup = detail.levels.support.map((x) => groupIN(x.price)).join(' · ') || '—';
   const res = detail.levels.resistance.map((x) => groupIN(x.price)).join(' · ') || '—';
   const stats: [string, React.ReactNode][] = [
-    ['Price', `${groupIN(detail.last)} INR`], ['Move from open', signed(detail.change_pct)], ['Rank', rank ? `#${rank} of ${total}` : '—'], ['Zone checks', `${z.passed ?? 0} of 5`],
+    ['Price', `${groupIN(detail.last)} INR`], ['Move from open', signed(detail.change_pct)], ['Rank', rank ? `#${rank} of ${total}` : '—'], ['Delivery %', deliveryVsAvg(detail.context?.delivery) ?? deliveryText(detail.context?.delivery)], ['Futures OI', detail.fno ? oiText(detail.context?.oi) : 'Not an F&O stock'], ['Zone checks', `${z.passed ?? 0} of 5`],
     ['VWAP', groupIN(detail.vwap_last)], ['Order-block zone', `${groupIN(z.lo)} – ${groupIN(z.hi)}`], [bull ? 'S1 · S2' : 'R1 · R2', bull ? sup : res], ['Distance', z.inside || z.distance_pct === 0 ? 'inside zone' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`],
     [bull ? 'R1 · R2' : 'S1 · S2', bull ? res : sup], ['Next-level R:R (geometry)', z.reward_risk ? `1 : ${z.reward_risk}` : '—'], ['Rule', `WATCH · ${bull ? 'BULLISH' : 'BEARISH'}${rank ? ` #${rank}` : ''}`],
     ['Status', <span key="s" className={`zb-status ${z.status}`}>{z.status}</span>],
@@ -215,7 +217,9 @@ export function ZoneBoardPage() {
                     <tr><td>Zone rule</td><td>Impulse of at least {board.params.impulse_atr} × ATR({board.params.atr_len}) closing beyond the prior {board.params.break_bars} candles; the zone is the body of the last opposite candle within {board.params.back_bars} candles before it. Zones further than {board.params.max_distance_pct}% from the last close are not listed.</td></tr>
                     <tr><td>Volume at price</td><td>{board.coverage.volume_note} Stocks with more than {Math.round(board.params.thin_zero_share * 100)}% zero-volume 5-minute candles are hidden as thin.</td></tr>
                     <tr><td>Universe</td><td>{board.universe.note} Sector is a coarse classification and is known for {board.coverage.sector_known_share === null ? '—' : `${Math.round(board.coverage.sector_known_share * 100)}%`} of the stocks shown; the rest are "Unclassified".</td></tr>
-                    <tr><td>Not included yet</td><td>Delivery %, futures open interest and a live refresh during the session. They are not estimated; they will appear only when stored.</td></tr>
+                    <tr><td>Delivery %</td><td>NSE full bhavcopy, published after the close. Latest stored session: {board.coverage.delivery_latest ? sessionLabel(board.coverage.delivery_latest) : '—'}. Shown as a dash when the board session has none; an older figure is dated, never passed off as current.</td></tr>
+                    <tr><td>Futures open interest</td><td>Dhan daily futures candles (near-month series), topped up nightly. Latest stored day: {board.coverage.oi_latest ? sessionLabel(board.coverage.oi_latest) : '—'}. The one-day change is hidden when it is large enough to be a contract roll.</td></tr>
+                    <tr><td>Not included yet</td><td>A live refresh during the session. Nothing is estimated.</td></tr>
                   </tbody>
                 </table></div>
               </section>

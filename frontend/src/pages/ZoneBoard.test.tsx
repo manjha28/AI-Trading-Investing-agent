@@ -15,7 +15,7 @@ const zone = (direction: 'bullish' | 'bearish', o: Partial<Zone> = {}): Zone => 
   checks: [{ key: 'impulse', label: 'Impulse range is at least 1.8 x ATR(14)', pass: true }, { key: 'at_poc', label: 'Zone sits within one price bin of the volume point of control', pass: null }], passed: 3, next_level: { price: '104.00', kind: 'swing high' }, reward_risk: 2.5, ...o,
 });
 const profile = { low: '98.00', high: '104.00', step: '0.23', up: [5, 9, 3, 1], down: [2, 4, 1, 0], poc: 1, poc_price: '99.00', method: 'approximation' };
-const card = (symbol: string, direction: 'bullish' | 'bearish', o: Partial<Card> = {}): Card => ({ symbol, name: `${symbol} Ltd`, sector: 'Industrials', fno: false, held: false, last: '101.50', change_pct: 1.25, vwap: '100.80', zone: zone(direction), profile, ...o });
+const card = (symbol: string, direction: 'bullish' | 'bearish', o: Partial<Card> = {}): Card => ({ symbol, name: `${symbol} Ltd`, sector: 'Industrials', fno: false, held: false, last: '101.50', change_pct: 1.25, vwap: '100.80', zone: zone(direction), profile, context: { delivery: { pct: '72.3', day: '2026-12-02', current: true, prior_avg: '50.0', prior_n: 8 }, oi: { oi: 1250000, day: '2026-11-04', current: false, change_pct: null, note: null } }, ...o });
 const board = (o: Partial<Board> = {}): Board => ({
   label: 'Decision support, not investment advice.', built_at: '2026-12-02T10:00:00+00:00', state: { feed: 'closed', session_date: '2026-12-02', market_open: false, note: 'Market closed. Zones are from the 02 Dec 2026 session.' },
   params: { impulse_atr: 1.8, atr_len: 14, break_bars: 5, back_bars: 5, volume_x: 1.5, profile_bins: 26, max_distance_pct: 3, thin_zero_share: 0.2, stale_minutes: 10, candle: '5m' },
@@ -25,13 +25,13 @@ const board = (o: Partial<Board> = {}): Board => ({
   grid: Array.from({ length: 75 }, (_, i) => `${String(Math.floor((555 + 5 * i) / 60)).padStart(2, '0')}:${String((555 + 5 * i) % 60).padStart(2, '0')}`),
   paths: [{ symbol: 'AAA', p: [0, 0.4, 1.2, ...Array(72).fill(null)] }, { symbol: 'BBB', p: [0, -0.3, -0.8, ...Array(72).fill(null)] }],
   hidden: { total: 2, by_reason: { behind: 1, thin_volume: 1 }, examples: [{ symbol: 'OLDCO', reason: 'behind', detail: 'Newest bars are from 01 Dec 2026, not 02 Dec 2026.' }, { symbol: 'THINCO', reason: 'thin_volume', detail: '40% of this session\'s 5-minute candles have no volume (limit 20%).' }] },
-  coverage: { stocks_shown: 3, stocks_hidden: 2, sector_known_share: 0.6, volume_note: 'Volume at price is built from 1-minute bars (an approximation).' }, ...o,
+  coverage: { stocks_shown: 3, stocks_hidden: 2, sector_known_share: 0.6, volume_note: 'Volume at price is built from 1-minute bars (an approximation).', delivery_latest: '2026-12-02', oi_latest: '2026-11-04' }, ...o,
 });
 const detail = (symbol: string, direction: 'bullish' | 'bearish'): Detail => ({
-  label: 'x', state: board().state, params: board().params, symbol, name: `${symbol} Ltd`, sector: 'Industrials', fno: false, held: symbol === 'AAA', last: '101.50', day_open: '99.50', change_pct: 1.25, vwap_last: '100.80',
-  live_zones: { [direction]: zone(direction) }, session_date: '2026-12-02',
-  candles: Array.from({ length: 12 }, (_, i) => ({ t: `2026-12-02T0${3 + Math.floor((45 + 5 * i) / 60)}:${String((45 + 5 * i) % 60).padStart(2, '0')}:00+00:00`, o: '100.00', h: '101.00', l: '99.50', c: i % 2 ? '100.40' : '100.10', v: 1000 })),
-  vwap: Array(12).fill('100.20'), zones: [zone(direction)], levels: { resistance: [{ price: '104.00', kind: 'swing high' }], support: [{ price: '98.50', kind: 'swing low' }] }, profile, zero_volume_share: 0,
+  label: 'x', state: board().state, params: board().params, symbol, name: `${symbol} Ltd`, sector: 'Industrials', fno: true, held: symbol === 'AAA', last: '101.50', day_open: '99.50', change_pct: 1.25, vwap_last: '100.80',
+  live_zones: { [direction]: zone(direction) }, context: { delivery: { pct: '72.3', day: '2026-12-02', current: true, prior_avg: '50.0', prior_n: 8 }, oi: null }, session_date: '2026-12-02',
+  candles: Array.from({ length: 30 }, (_, i) => ({ t: `2026-12-02T0${3 + Math.floor((45 + 5 * i) / 60)}:${String((45 + 5 * i) % 60).padStart(2, '0')}:00+00:00`, o: '100.00', h: '101.00', l: '99.50', c: i % 2 ? '100.40' : '100.10', v: 1000 })),
+  vwap: Array(30).fill('100.20'), zones: [zone(direction)], levels: { resistance: [{ price: '104.00', kind: 'swing high' }], support: [{ price: '98.50', kind: 'swing low' }] }, profile, zero_volume_share: 0,
 });
 const route = (b: Board) => (path: string) => {
   if (path.startsWith('/zone-board/stocks/')) {
@@ -67,6 +67,34 @@ describe('ZoneBoardPage', () => {
     expect(within(d).getByText('1 : 2.5')).toBeTruthy();
     expect(within(d).getByText(/volume point of control \(unknown: not enough data\)/)).toBeTruthy();          // an unknown check says unknown, not failed
     expect(within(d).getByText(/no entry, stop or target is drawn/)).toBeTruthy();
+  });
+
+  it('shows delivery % and open interest with their dates; an old OI day is dated and an unknown one is a dash', async () => {
+    mockApi.mockImplementation(route(board()));
+    render(<ZoneBoardPage />);
+    const d = await screen.findByRole('region', { name: 'AAA zone chart' });
+    expect(within(d).getByText('72.3% vs 50.0% avg of last 8')).toBeTruthy();
+    expect(within(d).getByText('—', { selector: 'dd' })).toBeTruthy();                           // OI unknown for the selected stock: a dash, never zero
+    expect(screen.getAllByText(/Delivery 72.3%/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/Latest stored day: 04 Nov 2026/)).toBeTruthy();
+  });
+
+  it('the chart pans and zooms: buttons and keys change what is visible, reset restores it', async () => {
+    mockApi.mockImplementation(route(board()));
+    render(<ZoneBoardPage />);
+    const d = await screen.findByRole('region', { name: 'AAA zone chart' });
+    const svg = within(d).getByRole('img', { name: /completed 5-minute candles/ });
+    const reset = within(d).getByRole('button', { name: 'Reset' }) as HTMLButtonElement;
+    expect(reset.disabled).toBe(true);                                                           // nothing zoomed yet
+    fireEvent.click(within(d).getByRole('button', { name: 'Zoom in' }));
+    expect(reset.disabled).toBe(false);
+    fireEvent.keyDown(svg, { key: 'ArrowLeft' });
+    fireEvent.keyDown(svg, { key: '0' });
+    expect(reset.disabled).toBe(true);
+    fireEvent.keyDown(svg, { key: '+' });
+    expect(reset.disabled).toBe(false);
+    fireEvent.click(reset);
+    expect(reset.disabled).toBe(true);
   });
 
   it('picking another card loads that stock; a bearish pick draws the bearish chart', async () => {
