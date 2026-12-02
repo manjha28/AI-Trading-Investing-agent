@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import get_active_session, require_csrf
 from app.config import settings
+from app.crypto_delta.five_ema_backtest import run_five_ema_backtest
+from app.crypto_delta.scanner_strategies import SCANNER_STRATEGIES, funding_context
 from app.crypto_delta.backtest import MAX_BARS, ContractSpec, _plain, run_backtest
 from app.crypto_delta.candles import (
     MAX_SYNC_DAYS, RESOLUTION_SECONDS, SYMBOL_PATTERN, CandleDataError, find_gaps, load_candles, sync_candles,
@@ -27,6 +29,7 @@ from app.delta_research.store import DeltaResearchStore
 from app.models import UserSession
 from app.models.crypto_delta import CryptoBacktestRun, CryptoForwardTest
 
+STRATEGIES.update(SCANNER_STRATEGIES)      # the Delta scanner's strategies are backtestable here too
 router = APIRouter(prefix="/crypto-delta", tags=["crypto-delta"])
 DISCLAIMER = "Decision support, not investment advice. Backtests are hypothetical."
 Resolution = str
@@ -341,12 +344,27 @@ def create_backtest(
         raise HTTPException(status_code=422, detail=f"sizing_mode {payload.sizing_mode} needs {payload.sizing_mode} to be set.")
     if payload.sizing_mode == "contracts" and spec.position_size_limit and payload.contracts > spec.position_size_limit:
         raise HTTPException(status_code=422, detail=f"{symbol} allows at most {spec.position_size_limit} contracts per position.")
+    if strategy.id == "funding_extreme":
+        try:
+            import pandas as pd
+            from app.delta_lab import data as lab_data
+            fd = lab_data.fetch_candles(f"FUNDING:{symbol}", "1h", int((start - timedelta(days=60)).timestamp()), int(end.timestamp()))
+        except Exception:
+            raise HTTPException(status_code=502, detail="Delta funding history is unreachable; the funding strategy cannot run without it.") from None
+        if len(fd) < 24 * 30:
+            raise HTTPException(status_code=409, detail="Funding history for this contract is too short for the funding strategy.")
+        funding_context.set(fd[["time", "close"]])
     try:
-        result = run_backtest(
-            candles, resolution, strategy, params, spec,
-            initial_capital=payload.initial_capital, contracts=payload.contracts, slippage_bps=payload.slippage_bps,
-            leverage=payload.leverage, sizing_mode=payload.sizing_mode, sizing_value=sizing_value,
-        )
+        if strategy.runner == "five_ema":
+            if payload.sizing_mode != "contracts":
+                raise ValueError("This strategy trades a fixed number of contracts (as the forward test does); set position size to contracts. Leverage is not applied.")
+            result = run_five_ema_backtest(candles, resolution, params, spec, initial_capital=payload.initial_capital, contracts=payload.contracts, slippage_bps=payload.slippage_bps)
+        else:
+            result = run_backtest(
+                candles, resolution, strategy, params, spec,
+                initial_capital=payload.initial_capital, contracts=payload.contracts, slippage_bps=payload.slippage_bps,
+                leverage=payload.leverage, sizing_mode=payload.sizing_mode, sizing_value=sizing_value,
+            )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     duplicate = _recent_identical_run(db, active_session.user_id, strategy.id, symbol, resolution, params, payload.days, result["assumptions"], now)

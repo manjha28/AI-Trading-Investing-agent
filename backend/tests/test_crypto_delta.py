@@ -136,7 +136,7 @@ def jumpy(n: int, res: str = "15m") -> list[Candle]:
 def test_strategies_emit_targets_from_data_up_to_each_bar_only():
     bars = wave(300)
     overrides = {"donchian_breakout": {"entry_period": 10, "exit_period": 5}}  # channel shorter than the test wave
-    for strategy in STRATEGIES.values():
+    for strategy in (s for s in STRATEGIES.values() if s.runner is None and s.id in {"ema_cross", "rsi_reversion", "donchian_breakout"}):   # runner strategies carry their own entries and stops
         params = resolve_params(strategy, overrides.get(strategy.id, {}))
         bars = jumpy(300) if strategy.id == "donchian_breakout" else wave(300)
         full = strategy.targets(bars, params)
@@ -341,7 +341,7 @@ def test_candles_strategies_and_contract_endpoints(client, engine, delta_store):
     spec = client.get("/api/v1/crypto-delta/contracts/testusd").json()
     assert spec["taker_fee_rate"] == "0.0005" and spec["quote_currency"] == "USD" and spec["source"] == "Delta Exchange product data"
     strategies = client.get("/api/v1/crypto-delta/strategies").json()
-    assert {s["id"] for s in strategies["strategies"]} == {"ema_cross", "rsi_reversion", "donchian_breakout"}
+    assert {s["id"] for s in strategies["strategies"]} == {"ema_cross", "rsi_reversion", "donchian_breakout", "five_ema_alert", "trend_donchian_4h", "momentum_56d", "rsi2_daily", "ema9_vwap_retest", "funding_extreme"}
     assert "15m" in strategies["resolutions"]
     stored = client.get("/api/v1/crypto-delta/candles", params={"symbol": "testusd", "resolution": "15m", "limit": 100}).json()
     assert stored["count"] == 100 and stored["source"] == "delta_rest_history" and stored["candles"][0]["open"]
@@ -690,3 +690,78 @@ def test_watch_rows_carry_ticker_columns_and_unknown_stays_null(tmp_path):
     a, b = items["AAAUSD"]["ticker"], items["BBBUSD"]["ticker"]
     assert a["ltp_change_24h"] == "11.1" and a["funding_rate"] == "0.01" and a["oi_value_usd"] == "123456" and a["best_bid"] == "9.9"
     assert b["funding_rate"] is None and b["oi_value_usd"] is None and b["best_bid"] is None            # unknown is null, never zero
+
+
+def test_five_ema_alert_backtest_uses_the_forward_rule_and_is_customisable():
+    # TEST DATA: a rising wave then a drop, so a sell alert forms above a lagging EMA and is later broken.
+    from app.crypto_delta.five_ema_backtest import run_five_ema_backtest
+    strat = STRATEGIES["five_ema_alert"]
+    # rising run (each candle wholly above its lagging EMA = sell alerts), then a sharp fall that breaks the alert lows, then the mirror
+    path = [100 + 2 * i for i in range(40)] + [180 - 3 * i for i in range(60)] + [0 + 0 for _ in range(0)]
+    path = path[:100] + [path[99] + 3 * i for i in range(1, 60)]
+    candles = [candle(i, p, p + 0.5, p - 0.5, p + 0.2, res="15m") for i, p in enumerate(path)]
+    base = dict(initial_capital=D("1000"), contracts=D("2"), slippage_bps=D("1"))
+    r1 = run_five_ema_backtest(candles, "15m", resolve_params(strat, {"direction": 0}), SPEC, **base)
+    r2 = run_five_ema_backtest(candles, "15m", resolve_params(strat, {"direction": 0, "rr": "1"}), SPEC, **base)
+    assert r1["hypothetical"] and r1["metrics"]["closed_trades"] > 0
+    assert r1["trades"] != r2["trades"]                                            # rr changes the outcome
+    assert {t["side"] for t in run_five_ema_backtest(candles, "15m", resolve_params(strat, {"direction": 1}), SPEC, **base)["trades"]} <= {"long"}
+    assert Decimal(r1["metrics"]["total_fees"]) > 0
+    with pytest.raises(ValueError):
+        run_five_ema_backtest(candles, "15m", resolve_params(strat, {}), SPEC, **{**base, "contracts": D("1.5")})
+    with pytest.raises(ParamError):
+        resolve_params(strat, {"direction": 2})
+
+
+def _series(n: int, res: str = "4h") -> list[Candle]:
+    """TEST DATA: trending, mean-reverting noise with volume, deterministic."""
+    import math
+    out = []
+    for i in range(n):
+        p = 100 + 0.05 * i + 8 * math.sin(i / 9) + 3 * math.sin(i / 3.1)
+        out.append(candle(i, p - 0.3, p + 1.2, p - 1.2, p + 0.3, res=res, v=str(10 + i % 7)))
+    return out
+
+
+def test_scanner_strategies_match_the_frozen_scanner_rules_at_default_parameters():
+    import numpy as np
+    from app.crypto_delta.scanner_strategies import SCANNER_STRATEGIES
+    from app.delta_scanner import ema9_vwap
+    from app.delta_scanner.trend_strategies import _arrays, positions
+
+    def frozen_targets(trades, n):
+        out = [0] * n
+        for a, side, b, *_ in trades:
+            for j in range(a - 1, n if b is None else b - 1):
+                out[j] = side
+        return out
+
+    for key, res in (("trend_donchian_4h", "4h"), ("momentum_56d", "1d"), ("rsi2_daily", "1d")):
+        bars = _series(700, res)
+        strat = SCANNER_STRATEGIES[key]
+        got = strat.targets(bars, resolve_params(strat, {}))
+        _, o, h, lo, c, atr = _arrays(bars)
+        assert got == frozen_targets(positions(key, o, h, lo, c, atr), len(bars)), key
+        assert any(got), key
+    bars = _series(900, "3m")
+    strat = SCANNER_STRATEGIES["ema9_vwap_retest"]
+    o, h, lo, c, v = (np.array([float(getattr(x, k)) for x in bars]) for k in ("open", "high", "low", "close", "volume"))
+    want = frozen_targets(ema9_vwap.positions([x.open_time for x in bars], o, h, lo, c, v), len(bars))
+    assert strat.targets(bars, resolve_params(strat, {})) == want
+
+
+def test_scanner_strategies_run_on_the_engine_and_funding_needs_its_data():
+    import pandas as pd
+    from app.crypto_delta.scanner_strategies import SCANNER_STRATEGIES, funding_context
+    bars = _series(700, "1d")
+    for key in ("trend_donchian_4h", "momentum_56d", "rsi2_daily"):
+        strat = SCANNER_STRATEGIES[key]
+        result = run_backtest(bars, "1d", strat, resolve_params(strat, {}), SPEC, initial_capital=D("100000"), contracts=D("1"), slippage_bps=D("1"))
+        assert result["hypothetical"] and result["metrics"]["closed_trades"] > 0, key
+    funding = SCANNER_STRATEGIES["funding_extreme"]
+    with pytest.raises(ValueError):
+        funding.targets(bars, resolve_params(funding, {}))
+    hourly = _series(1500, "1h")
+    times = [t for t in (int(b.open_time.timestamp()) for b in hourly) if t % 28800 == 0]
+    funding_context.set(pd.DataFrame({"time": times, "close": [0.01 + 0.05 * ((i * 7) % 10) / 10 for i in range(len(times))]}))
+    assert any(funding.targets(hourly, resolve_params(funding, {"funding_percentile": "0.8"})))

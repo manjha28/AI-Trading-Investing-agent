@@ -29,6 +29,7 @@ class Strategy:
     params: list[ParamSpec]
     targets: Callable[[list[Candle], dict[str, Any]], list[int]]
     warmup: Callable[[dict[str, Any]], int] = field(default=lambda p: 0)
+    runner: str | None = None   # set for a strategy with its own entry/stop rules (not a target-position series); the API then calls that runner
 
 
 RISK_PARAMS = [
@@ -119,6 +120,15 @@ STRATEGIES: dict[str, Strategy] = {
         "Long when the close breaks the prior N-bar high, short on a break of the prior N-bar low; exit on the shorter channel.",
         [ParamSpec("entry_period", "Entry channel (bars)", "int", 40, 5, 400), ParamSpec("exit_period", "Exit channel (bars)", "int", 20, 3, 200), *RISK_PARAMS],
         _donchian, lambda p: p["entry_period"],
+    ),
+    "five_ema_alert": Strategy(
+        "five_ema_alert", "5 EMA alert candle (the forward-test rule)",
+        "A candle wholly above the EMA is a sell alert (below: buy alert); a later candle breaking the alert's low (high) enters at that level. "
+        "Stop at the alert candle's far extreme, target at R times the stop distance. Same code as the Delta forward test.",
+        [ParamSpec("ema", "EMA period", "int", 5, 2, 200), ParamSpec("rr", "Target (× stop distance)", "decimal", Decimal("3"), Decimal("0.5"), Decimal("20")),
+         ParamSpec("direction", "Direction (-1 sell only, 0 both, 1 buy only)", "int", -1, -1, 1),
+         ParamSpec("stop_buffer_pct", "Stop buffer beyond the alert extreme (%)", "decimal", Decimal("0"), Decimal("0"), Decimal("5"))],
+        lambda candles, p: [0] * len(candles), lambda p: p["ema"] * 3, runner="five_ema",
     ),
 }
 

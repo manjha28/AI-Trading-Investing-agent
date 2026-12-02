@@ -305,6 +305,12 @@
 - 2026-11-27: research only: spot price/volume features for NIFTY/BANKNIFTY/SENSEX do not predict beyond costs out of sample (app/equity_lab/spot_*.py, reports/2026-11-27-spot-driven-option-strategy.md); no paper test, nothing deployed.
 - 2026-11-29: VM deployment stack (deploy/vm: compose, Caddy, backup, deploy scripts) and SCHEDULER_DISABLED (default off); no cutover, Fly unchanged.
 - 2026-11-30: Dhan login failures now log Dhan's own error code and message (no tokens).
+- 2026-11-27: research only: index scalp rule backtested on Delta BTC/ETH options (app/delta_lab/option_scalp.py); not profitable after costs.
+- 2026-11-27: research only: literature shortlist (reports/literature_shortlist.md); no variant passes; nothing deployed.
+- 2026-11-27: research only: last week's strategies re-run with limit-order fills and costs (reports/limit_order_rerun.md); nothing passes; nothing deployed.
+- 2026-11-29: research only: intraday short straddle on NIFTY/SENSEX, strikes within ±4 only (partial download), reports/2026-11-26-short-straddle.md; no variant passes; nothing deployed.
+- 2026-11-30: research only: 9 EMA + VWAP retest with 3/5/7/9 EMA (reports/2026-11-30-ema-vwap-lengths.md); none works after costs; nothing added to live.
+- 2026-11-30: production moved to the GCP VM (https://finbyte-nexus.duckdns.org); Fly.io apps, volume, IPs and Managed Postgres permanently deleted on the owner's instruction (reports/2026-11-30-vm-setup.md).
 - 2026-11-30: Delta live report updates every 2 seconds (balance, positions, orders, unrealised P&L); history re-read once a minute or when a position or order changes.
 - 30 Nov 2026: Delta live report: "Realised today" is now the Indian day (was UTC), and the whole-account total says which date Delta's records start from.
 - 30 Nov 2026: Delta order punching: price re-checked at the moment of sending; a filled position without stop and target is closed reduce-only; Live tests run by their own loop seconds after the candle close; report warns on any unprotected position and shows Delta's actual stop/target.
@@ -316,8 +322,13 @@
 - 30 Nov 2026: Test one strategy is laid out like the crypto Strategy Lab (setup, opened result, previous backtests with open and delete); the list no longer loads whole results.
 - 30 Nov 2026: Alpha Discovery Lab stages 1-4 (research only): sources, strategy catalogue and frozen design; nothing tested.
 - 30 Nov 2026: EPES research design frozen (two score versions); not run.
+- 2026-11-30: Research reports (option scalps, short straddle, EMA/VWAP lengths, limit-order rerun, literature shortlist) and the equity_lab code behind the last two. Hypothetical results; no dedicated tests for this code; datasets held privately.
 - 2026-11-30: Delta stop-entry fix: no bracket fields on the waiting order; stop and target added to the position after the fill, read back, else closed; passed triggers skipped; untriggered orders read with states=open,pending.
 - 2026-11-30: Delta live back to entry at candle close with stop and target attached (waiting stop entry withdrawn); Telegram alert if they are missing; one-click Live orders toggle, off after every start; Delta paper tests run in their own loop; simulated order steps on paper trades.
+- 2026-11-30: Research: 5 EMA short-only backtest with midpoint stop variants (hypothetical; all lose after costs). Not committed.
+- 2026-11-30: Research: 5 EMA short diagnostics and single filters on training data only; cumulative P&L relabelled in the midpoint report. Not committed.
+- 2026-11-30: Research: failed-breakout study; F1/F3/F4 reproduced and judged before costs; ratio-direction experiment. Not committed.
+- 2026-11-30: Research: final 5 EMA short edge diagnostic (verdict B, inconclusive). Not committed.
 - 2026-11-30: 5 EMA short study (verdict B, inconclusive) and its frozen PAPER-ONLY forward test (5R, 6R) on the Crypto Delta Forward test tab; migration 0083; cannot send orders.
 - 2026-11-30: Failed-breakout study and its frozen PAPER-ONLY short test (3R, all eligible Delta perpetuals) on the Forward test tab; migration 0084; cannot send orders.
 - 2026-11-30: EPES version A paper-only test (all definitions, timeframes, exits) started on the owner's instruction before any research verdict; cannot send orders.
@@ -332,3 +343,5 @@
 - 2026-12-01: The app page is no longer reused from the browser cache after a deploy.
 - 2026-12-01: Test one strategy checks each stock's data one at a time and keeps the result; a failed check is no longer shown as missing data; late-starting data is stated; reading 1-minute bars is faster.
 - 2026-12-01: Stock picker in backtests: one row per stock (the listing with 1-minute data), all stocks with data listed (was the first 300), venue shown, no other-exchange duplicates from outside search, list closes after a pick.
+- 2026-12-02: Delta crypto backtest gains 5 EMA alert strategy (same replay as the forward test) with ema/rr/direction/stop-buffer params.
+- 2026-12-02: Delta backtest panel now also runs the scanner strategies (trend Donchian 4h, momentum 56, RSI-2, 9 EMA + VWAP retest, funding extreme) with parameters.
