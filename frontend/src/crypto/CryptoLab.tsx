@@ -21,6 +21,7 @@ type Run = {
   data_quality?: Record<string, unknown>; trades?: Trade[]; equity?: { time: string; equity: string }[]; label?: string;
 };
 
+const MAX_COINS = 10;
 type SizingMode = 'contracts' | 'notional_usd' | 'risk_pct';
 const SIZING_LABEL: Record<SizingMode, string> = { contracts: 'Fixed contracts', notional_usd: 'USD notional per trade', risk_pct: '% of equity risked to the stop' };
 const plain = (value: unknown) => (value === null || value === undefined || value === '' ? '—' : String(value));
@@ -49,6 +50,8 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
   const [run, setRun] = useState<Run | null>(null);
   const [candles, setCandles] = useState<Candles | null>(null);
   const [history, setHistory] = useState<Run[]>([]);
+  const [extraSymbols, setExtraSymbols] = useState('');
+  const [batch, setBatch] = useState<{ symbol: string; run?: Run; error?: string }[]>([]);
 
   const strategy = meta?.strategies.find((item) => item.id === strategyId);
 
@@ -127,16 +130,34 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
         const raw = values[spec.key] ?? spec.default;
         params[spec.key] = spec.kind === 'bool' ? raw === 'true' : spec.kind === 'int' ? Number(raw) : raw.trim();
       }
-      const result = await apiRequest<Run>('/crypto-delta/backtests', {
-        method: 'POST',
-        body: JSON.stringify({
-          strategy_id: strategy.id, symbol: symbol.trim().toUpperCase(), resolution, days: Number(days), params,
-          contracts: contracts.trim(), initial_capital: capital.trim(), slippage_bps: slippage.trim(), leverage: leverage.trim(),
-          sizing_mode: sizingMode, ...(sizingMode === 'notional_usd' ? { notional_usd: sizingValue.trim() } : sizingMode === 'risk_pct' ? { risk_pct: sizingValue.trim() } : {}),
-        }),
-      });
-      setRun(result);
-      await Promise.all([loadCandlesFor(result), refreshHistory()]);
+      const sizing = sizingMode === 'notional_usd' ? { notional_usd: sizingValue.trim() } : sizingMode === 'risk_pct' ? { risk_pct: sizingValue.trim() } : {};
+      const symbols = Array.from(new Set([symbol, ...extraSymbols.split(/[\s,;]+/)].map((x) => x.trim().toUpperCase()).filter(Boolean))).slice(0, MAX_COINS);
+      const results: { symbol: string; run?: Run; error?: string }[] = [];
+      setBatch([]);
+      // One independent run per coin (each with the full starting capital), one after another so Delta's candle service is not hammered.
+      for (const sym of symbols) {
+        try {
+          const result = await apiRequest<Run>('/crypto-delta/backtests', {
+            method: 'POST',
+            body: JSON.stringify({
+              strategy_id: strategy.id, symbol: sym, resolution, days: Number(days), params,
+              contracts: contracts.trim(), initial_capital: capital.trim(), slippage_bps: slippage.trim(), leverage: leverage.trim(),
+              sizing_mode: sizingMode, ...sizing,
+            }),
+          });
+          results.push({ symbol: sym, run: result });
+        } catch (e) {
+          results.push({ symbol: sym, error: messageOf(e) });
+        }
+        setBatch([...results]);
+      }
+      const first = results.find((r) => r.run)?.run;
+      if (first) {
+        setRun(first);
+        await loadCandlesFor(first);
+      }
+      if (symbols.length === 1 && results[0].error) setError(results[0].error);
+      await refreshHistory();
     } catch (e) {
       setError(messageOf(e));
       void refreshHistory();
@@ -185,6 +206,7 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
         <form className="crypto-form" onSubmit={(event) => void submit(event)}>
           <label>Strategy<select value={strategyId} onChange={(event) => setStrategyId(event.target.value)}>{meta?.strategies.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
           <label>Contract<input value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} required /></label>
+          <label>More contracts (optional, comma-separated, up to {MAX_COINS - 1})<input value={extraSymbols} onChange={(event) => setExtraSymbols(event.target.value.toUpperCase())} placeholder="ETHUSD, SOLUSD" aria-label="More contracts" /></label>
           <label>Candle size<select value={resolution} onChange={(event) => setResolution(event.target.value)}>{RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}</select></label>
           <label>History (days)<input value={days} onChange={(event) => setDays(event.target.value)} inputMode="numeric" /></label>
           <label>Leverage (max {contract?.max_leverage ?? '—'}x)<input value={leverage} onChange={(event) => setLeverage(event.target.value)} inputMode="decimal" aria-label="Leverage" /></label>
@@ -209,6 +231,19 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
         )}
         {error && <p className="error-message" role="alert">{error}</p>}
       </section>
+
+      {batch.length > 1 && (
+        <section className="data-section" aria-label="Backtest comparison">
+          <div className="section-heading"><div><p className="eyebrow">MULTI-COIN</p><h3>Same strategy, one run per contract</h3></div></div>
+          <p className="crypto-sub">Each contract is an independent hypothetical run with its own starting capital, so the rows are not added into one portfolio figure. Click a row to open its full result.</p>
+          <table className="data-table">
+            <thead><tr><th>Contract</th><th>Net P&amp;L (USD)</th><th>Return</th><th>Trades</th><th>Win rate</th><th>Max drawdown</th></tr></thead>
+            <tbody>{batch.map((b) => b.run
+              ? <tr key={b.symbol} onClick={() => void open(b.run!.id)} style={{ cursor: 'pointer' }}><td>{b.symbol}</td><td className={tone(b.run.metrics.net_pnl)}>{dash(b.run.metrics.net_pnl)}</td><td>{dash(b.run.metrics.return_pct, '%')}</td><td>{dash(b.run.metrics.closed_trades)}</td><td>{dash(b.run.metrics.win_rate_pct, '%')}</td><td>{dash(b.run.metrics.max_drawdown_pct, '%')}</td></tr>
+              : <tr key={b.symbol}><td>{b.symbol}</td><td colSpan={5} className="negative">{b.error}</td></tr>)}</tbody>
+          </table>
+        </section>
+      )}
 
       {run && m && (
         <section className="data-section" aria-label="Backtest result">

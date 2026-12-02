@@ -345,3 +345,5 @@
 - 2026-12-01: Stock picker in backtests: one row per stock (the listing with 1-minute data), all stocks with data listed (was the first 300), venue shown, no other-exchange duplicates from outside search, list closes after a pick.
 - 2026-12-02: Delta crypto backtest gains 5 EMA alert strategy (same replay as the forward test) with ema/rr/direction/stop-buffer params.
 - 2026-12-02: Delta backtest panel now also runs the scanner strategies (trend Donchian 4h, momentum 56, RSI-2, 9 EMA + VWAP retest, funding extreme) with parameters.
+- Delta backtest form: run one strategy on several contracts at once (one independent run per coin, comparison table).
+- Forward record: per-confidence-band calibration table (predicted vs actual win rate, net R) and the High-vs-Low separation verdict now shown on the forward-record page.

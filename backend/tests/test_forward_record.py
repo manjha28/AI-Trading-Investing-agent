@@ -124,3 +124,13 @@ def test_a_live_separating_horizon_drops_the_not_yet_separating_label():
         assert "Unproven" not in wc.score("swing", b, m)["band_label"]
     finally:
         wc.LIVE_SEPARATING.clear()
+
+
+def test_by_band_reports_predicted_against_actual_per_stored_band_and_omits_empty_bands():
+    t = lambda band, pred, out, r: {"band": band, "predicted": pred, "outcome": out, "net_r": r}  # noqa: E731 - test data
+    rows = [t("High", 0.7, "t1", 1.0), t("High", 0.7, "stop", -1.0), t("Low", 0.3, "stop", -1.0), t("High", 0.7, "t1", 1.0)]
+    out = fr.by_band(rows)
+    assert set(out) == {"High", "Low"}
+    assert out["High"]["trades"] == 3 and out["High"]["t1_hits"] == 2 and out["High"]["avg_predicted"] == 0.7
+    assert out["Low"]["hit_rate"] == 0.0
+    assert fr.by_band([]) == {}

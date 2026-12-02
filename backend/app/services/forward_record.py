@@ -83,6 +83,20 @@ def _reliability(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
 MIN_BAND_TRADES = 100
 
 
+def by_band(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per stored confidence band (High / Medium / Low / none stored): resolved trades, the average win probability that was stored BEFORE the outcome, the actual T1-before-stop rate with its Wilson interval, and net R.
+    Predicted above actual means the engine is over-confident in that band. Bands with no trades are omitted; a missing band is unknown, never zero."""
+    out: dict[str, Any] = {}
+    for name in ("High", "Medium", "Low", None):
+        part = [t for t in trades if t.get("band") == name]
+        if not part:
+            continue
+        preds = [t["predicted"] for t in part if t.get("predicted") is not None]
+        out[name or "none_stored"] = {**_stats(part), "avg_predicted": round(sum(preds) / len(preds), 4) if preds else None}
+    return out
+
+
+
 def band_separation(trades: list[dict[str, Any]]) -> dict[str, Any]:
     """Does the stored confidence band separate outcomes in the LIVE shadow record? True only when High's mean net R beats Low's with NON-overlapping 95% intervals and each band has at least 100 resolved trades."""
     hi, lo = [t["net_r"] for t in trades if t.get("band") == "High"], [t["net_r"] for t in trades if t.get("band") == "Low"]
@@ -132,6 +146,7 @@ def short_horizon(db: Any, user_id: Any, now: datetime) -> dict[str, Any]:
                      "not_blue_sky": _stats([t for t in ht if not t["blue_sky"]])}
             if scope == "episodes":
                 block["reliability"] = _reliability(ht)
+                block["by_band"] = by_band(ht)
                 block["band_separation"] = band_separation(ht)
             out["by_horizon"].setdefault(h, {})[scope] = block
     out["first_signal"] = None if not rows else str(rows[0].as_of)
