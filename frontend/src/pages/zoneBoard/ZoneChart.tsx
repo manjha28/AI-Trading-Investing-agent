@@ -164,7 +164,7 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
             return (
               <g key={x.t} opacity={hv !== null && hv !== i ? 0.85 : 1}>
                 <line x1={X(i)} x2={X(i)} y1={Y(g.h[i])} y2={Y(g.l[i])} stroke={col} />
-                <rect x={X(i) - bw / 2} y={Y(Math.max(g.o[i], g.cl[i]))} width={bw} height={Math.max(1, Math.abs(Y(g.o[i]) - Y(g.cl[i])))} fill={col} />
+                <rect x={X(i) - bw / 2} y={Y(Math.max(g.o[i], g.cl[i]))} width={bw} height={Math.max(1, Math.abs(Y(g.o[i]) - Y(g.cl[i])))} fill={up ? 'none' : col} stroke={col} strokeWidth={1.2} />
                 <rect x={X(i) - bw / 2} y={volTop + (1 - g.v[i] / range.vmax) * VOL} width={bw} height={Math.max(1, (g.v[i] / range.vmax) * VOL)} fill={col} opacity={0.55} />
               </g>
             );

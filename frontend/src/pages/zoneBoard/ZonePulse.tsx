@@ -20,12 +20,13 @@ function Swarm({ points }: { points: Pulse['points'] }) {
     <div className="zb-scroll">
       <svg className="zb-swarm" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Every stock in the universe as a dot at its move from the day's open, from minus 4 to plus 4 percent. Select a dot to read its symbol.">
         <text x={x0} y={18} className="zb-pick">{chosen ? `${chosen.symbol}  ${signed(chosen.pct)}` : 'Select a dot to see the stock'}</text>
+        <text x={x1} y={18} textAnchor="end">filled dot = up from open · ring = down from open</text>
         <line x1={x0} x2={x1} y1={axis} y2={axis} stroke="var(--border-strong)" strokeWidth={1.5} />
         <line x1={X(0)} x2={X(0)} y1={26} y2={axis} stroke="var(--border)" strokeDasharray="3 4" />
         {[-4, -3, -2, -1, 0, 1, 2, 3, 4].map((t) => <g key={t}><line x1={X(t)} x2={X(t)} y1={axis} y2={axis + 5} stroke="var(--text-muted)" /><text x={X(t)} y={axis + 22} textAnchor="middle">{t > 0 ? '+' : ''}{t}%</text></g>)}
         {dots.map((d) => (
-          <circle key={d.symbol} cx={X(d.pct)} cy={d.cy} r={d.symbol === pick ? R + 2 : R} fill={d.pct >= 0 ? 'var(--positive)' : 'var(--negative)'} opacity={pick && d.symbol !== pick ? 0.45 : 0.85}
-            stroke={d.symbol === pick ? 'var(--text)' : 'none'} strokeWidth={1.5} role="button" tabIndex={0} aria-label={`${d.symbol} ${signed(d.pct)}`} style={{ cursor: 'pointer' }}
+          <circle key={d.symbol} cx={X(d.pct)} cy={d.cy} r={d.symbol === pick ? R + 2 : R} fill={d.pct >= 0 ? 'var(--positive)' : 'none'} opacity={pick && d.symbol !== pick ? 0.45 : 0.9}
+            stroke={d.symbol === pick ? 'var(--text)' : d.pct >= 0 ? 'none' : 'var(--negative)'} strokeWidth={d.symbol === pick ? 1.5 : 1.6} role="button" tabIndex={0} aria-label={`${d.symbol} ${signed(d.pct)}`} style={{ cursor: 'pointer' }}
             onClick={() => setPick(d.symbol === pick ? null : d.symbol)} onMouseEnter={() => setPick(d.symbol)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setPick(d.symbol); }}><title>{`${d.symbol} ${signed(d.pct)}`}</title></circle>
         ))}
       </svg>

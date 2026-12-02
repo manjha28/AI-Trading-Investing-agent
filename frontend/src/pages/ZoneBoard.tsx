@@ -112,7 +112,7 @@ function DetailPanel({ detail, dir, rank, total, onOpen }: { detail: Detail; dir
         {onOpen && detail.instrument_id && <button type="button" className="secondary-button zb-open" onClick={() => onOpen(detail.instrument_id as string)}>Open stock page</button>}
       </div>
       <ZoneChart detail={detail} direction={dir} />
-      <div className="zb-legend"><span className="z">{bull ? 'Bullish' : 'Bearish'} zone</span><span className="v">VWAP</span><span className="l">Support / resistance (swing levels)</span><span className="i">Invalidation</span></div>
+      <div className="zb-legend"><span className="z">{bull ? 'Bullish' : 'Bearish'} zone</span><span className="k">Hollow candle = closed up, solid = closed down</span><span className="v">VWAP</span><span className="l">Support / resistance (swing levels)</span><span className="i">Invalidation</span></div>
       <dl className="zb-stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       {detail.held && <p className="zb-hold"><strong>You hold this stock.</strong> It sits {z.inside || z.distance_pct === 0 ? 'inside' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`} a {dir} zone. This is context, not an order.</p>}
       <p className="zb-note"><strong>{z.status[0].toUpperCase() + z.status.slice(1)}.</strong> {z.status === 'fresh' ? 'No later candle has traded into the zone.' : 'A later candle traded into the zone but no close went through it.'} A zone is context, not a signal: no entry, stop or target is drawn, and no hit rate is claimed until this rule has a measured record (100 or more resolved trades with a 95% interval above zero). {detail.state.feed === 'live' ? '' : `These are ${sessionLabel(detail.session_date)} session candles.`}</p>

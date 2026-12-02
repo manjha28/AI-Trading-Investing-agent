@@ -19,6 +19,18 @@ export default defineConfig(() => {
 			css: { include: [/signals\.css/] },
 			include: ['src/**/*.test.{ts,tsx}'],
 		},
+		build: {
+			rollupOptions: {
+				output: {
+					// Libraries change rarely, so they get their own files: a deploy re-downloads the app code, not the chart library or React.
+					manualChunks(id: string) {
+						if (id.includes('node_modules/lightweight-charts')) return 'charts';
+						if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react';
+						return undefined;
+					},
+				},
+			},
+		},
 		server: {
 			host: '0.0.0.0',
 			port: 5173,

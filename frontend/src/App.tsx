@@ -1,5 +1,7 @@
 import { Activity, Bitcoin, TrendingUp, BookOpen, CircleAlert, Landmark, Layers, LogOut, PanelLeftClose, PanelLeftOpen, ShieldCheck, Target, Wallet } from 'lucide-react';
 import { Suspense, lazy, useEffect, useState } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { GettingStarted, TodayPanel } from './components/OverviewToday';
 import { apiRequest } from './api';
 import { marketStatusLabel } from './lib/priceStates';
 import { useExecutionState } from './hooks/useExecutionState';
@@ -251,7 +253,7 @@ export default function App() {
         <header className="workspace-header">
           <HeaderSearch value={marketQuery} onChange={setMarketQuery} onSearch={(q) => { setWatchSearch((current) => ({ q, n: current.n + 1 })); setActiveView('market-watch'); }} />
           <div className="header-actions">
-            {sessionVerified && <span className={[executionStates?.dhan, executionStates?.delta].some((v) => v && v.effective.state !== 'OFF') ? 'header-orders armed' : 'header-orders'} aria-label="Live orders"><ExecutionStateChip venue={executionStates?.dhan} /><ExecutionStateChip venue={executionStates?.delta} /></span>}
+            {sessionVerified && <span className={[executionStates?.dhan, executionStates?.delta].some((v) => v && v.effective.state !== 'OFF') ? 'header-orders armed' : 'header-orders'} aria-label="Live orders"><span className="header-orders-label">Live orders</span>{executionStates?.dhan || executionStates?.delta ? <><ExecutionStateChip venue={executionStates?.dhan} /><ExecutionStateChip venue={executionStates?.delta} /></> : <ExecutionStateChip venue={null} />}</span>}
             <button className="header-menu-button" type="button" aria-expanded={headerMenuOpen} aria-label="Menu" onClick={() => setHeaderMenuOpen((open) => !open)}>☰</button>
             <AlertsBell refreshKey={bellKey} onOpenStock={(id) => openStock(id)} onOpenResearch={(id) => { setResearchFocus((cur) => ({ instrumentId: id, nonce: (cur?.nonce ?? 0) + 1 })); setActiveView('research'); }} />
             <div className={headerMenuOpen ? "header-menu open" : "header-menu"}>
@@ -284,7 +286,24 @@ export default function App() {
           </section>
         )}
 
+        <ErrorBoundary key={activeView} label={pageTitle}>
         <Suspense fallback={<p className="ui-muted" role="status" aria-busy="true">Loading…</p>}>
+        {activeView === 'overview' && sessionVerified && (
+          <>
+            <GettingStarted
+              facts={{ twoFactorEnabled: !!twoFactorStatus?.enabled, brokerConnected: hasConnectedBroker, hasPortfolio: portfolios.length > 0, hasWatchlist: workspace.watchlist.length > 0 }}
+              go={(target) => {
+                if (target === 'security' || target === 'brokers') setActiveView('brokers');
+                else if (target === 'portfolio') document.querySelector('main form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                else setActiveView(target);
+              }}
+            />
+            <TodayPanel
+              onOpenResearch={(id) => { setResearchFocus((cur) => ({ instrumentId: id, nonce: (cur?.nonce ?? 0) + 1 })); setActiveView('research'); }}
+              onSeeAll={() => setActiveView('research')}
+            />
+          </>
+        )}
         {typeof window !== 'undefined' && window.location.hash === '#forward-record' ? (
           <ForwardRecordPage />
         ) : activeView === 'research' ? (
@@ -361,6 +380,7 @@ export default function App() {
         ) : null}
         <footer className="workspace-footer"><span>Data entered by you · {portfolios.length} portfolio{portfolios.length === 1 ? '' : 's'}</span></footer>
         </Suspense>
+        </ErrorBoundary>
       </main>
       <MobileNav activeView={activeView} setActiveView={setActiveView} onSignOut={signOut} />
     </div>

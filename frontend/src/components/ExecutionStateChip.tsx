@@ -25,7 +25,7 @@ export function ExecutionStateChip({ venue, onChanged }: { venue: VenueState | n
   };
   return (
     <span className="live-switch">
-      <button type="button" disabled={busy} title={explainState(venue)} style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', font: 'inherit' }}
+      <button type="button" className="live-switch-plain" disabled={busy} title={explainState(venue)}
         aria-pressed={venue.venue === 'delta' ? s === 'LIVE' : undefined}
         onClick={() => {
           if (venue.venue === 'delta') { void run(s === 'LIVE' ? 'disarm' : 'arm'); return; }   // one click, no dialog

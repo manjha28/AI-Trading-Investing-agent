@@ -136,3 +136,6 @@
 .live-switch-btn.is-on { border-color: var(--negative); color: var(--negative); }
 .live-switch-error { color: var(--negative); font-size: var(--fs-2); }
 .live-switch-unarm { margin-left: var(--space-1); background: transparent; color: var(--negative); border: 1px solid var(--negative); border-radius: var(--radius-md); padding: 2px var(--space-2); font: inherit; font-size: var(--fs-2); font-weight: 600; cursor: pointer; }
+
+.live-switch-plain { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
+.live-switch-plain:disabled { cursor: progress; }

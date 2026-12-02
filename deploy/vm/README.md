@@ -18,6 +18,7 @@ Shorthand used below (on the VM):
 
        */5 * * * * /opt/nexus/repo/deploy/vm/duckdns.sh
        0 21 * * *  /opt/nexus/repo/deploy/vm/backup.sh >> /opt/nexus/backups/backup.log 2>&1
+       0 */6 * * * /opt/nexus/repo/deploy/vm/disk-alert.sh >> /opt/nexus/backups/disk-alert.log 2>&1
 
 ## Deploy
 From the Codespace, after pushing: `NEXUS_VM=nexus@<VM address> deploy/vm/deploy.sh <name>.duckdns.org [branch, default main]` (SSH key `~/.ssh/nexus_vm`, or `NEXUS_KEY`).
