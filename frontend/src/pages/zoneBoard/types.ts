@@ -11,7 +11,7 @@ export type Profile = { low: string; high: string; step: string; up: number[]; d
 export type Delivery = { pct: string; day: string; current: boolean; prior_avg: string | null; prior_n: number };
 export type OpenInterest = { oi: number; day: string; current: boolean; change_pct: number | null; note: string | null };
 export type Context = { delivery: Delivery | null; oi: OpenInterest | null };
-export type Card = { symbol: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null };
+export type Card = { symbol: string; instrument_id: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null };
 export type Feed = 'live' | 'behind' | 'closed' | 'none';
 export type State = { feed: Feed; session_date: string | null; market_open: boolean; note: string };
 export type Universe = 'all' | 'fno' | 'held';
@@ -29,7 +29,7 @@ export type Board = {
 };
 export type Candle = { t: string; o: string; h: string; l: string; c: string; v: number };
 export type Detail = {
-  label: string; state: State; params: Params; symbol: string; name: string; sector: string | null; fno: boolean; held: boolean;
+  label: string; state: State; params: Params; symbol: string; instrument_id?: string; name: string; sector: string | null; fno: boolean; held: boolean;
   last: string; day_open: string; change_pct: number | null; vwap_last: string | null; live_zones: Partial<Record<'bullish' | 'bearish', Zone>>;
   context?: Context; session_date: string; candles: Candle[]; vwap: (string | null)[]; zones: Zone[]; levels: { resistance: Level[]; support: Level[] }; profile: Profile | null; zero_volume_share: number | null;
 };
@@ -50,6 +50,15 @@ export const num = (s: string | null | undefined) => (s === null || s === undefi
 const dayLabel = (d: string) => new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
 /** Delivery % as text: "72.3%" for the board session, "72.3% (01 Dec)" when it is an older session's figure, "—" when none is stored. */
 export const deliveryText = (d: Delivery | null | undefined) => (d ? `${d.pct}%${d.current ? '' : ` (${dayLabel(d.day)})`}` : '—');
-export const deliveryVsAvg = (d: Delivery | null | undefined) => (d && d.current && d.prior_avg ? `${d.pct}% vs ${d.prior_avg}% avg of last ${d.prior_n}` : null);
+export const deliveryVsAvg = (d: Delivery | null | undefined) => (d && d.current && d.prior_avg ? `${d.pct}% (avg ${d.prior_avg}%)` : null);
 /** Open interest in lakh/crore contracts-count terms is NOT converted; shown as the stored contract count with Indian grouping. */
 export const oiText = (o: OpenInterest | null | undefined) => (o ? `${groupIN(String(o.oi))}${o.change_pct === null ? '' : ` (${signed(o.change_pct, 1)})`}${o.current ? '' : ` · ${dayLabel(o.day)}`}` : '—');
+
+export const OI_MAX_AGE_DAYS = 3;
+/** Whole days between the stored OI day and the board session. Unknown (no OI, no session) is null, never zero. */
+export function oiAgeDays(o: OpenInterest | null | undefined, session: string | null | undefined): number | null {
+  if (!o || !session) return null;
+  return Math.round((Date.parse(`${session}T00:00:00Z`) - Date.parse(`${o.day}T00:00:00Z`)) / 86_400_000);
+}
+/** OI is shown only when it is at most three days older than the board session; older figures would read as current positioning. */
+export const oiUsable = (o: OpenInterest | null | undefined, session: string | null | undefined) => { const a = oiAgeDays(o, session); return a !== null && a <= OI_MAX_AGE_DAYS; };

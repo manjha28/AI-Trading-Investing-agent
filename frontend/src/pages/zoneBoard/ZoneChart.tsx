@@ -4,7 +4,7 @@ import { groupIN, istTime, num } from './types';
 
 type Dir = 'bullish' | 'bearish';
 const MIN_VISIBLE = 12;
-const W = 780, H = 460, PL = 8, PR = 74, PT = 14, PB = 24, VOL = 54;
+const W = 640, H = 540, PL = 8, PR = 68, PT = 14, PB = 26, VOL = 64;     // drawn close to its on-screen width, so 12px labels stay about 12px
 const PLOT_W = W - PL - PR;
 
 /** The selected stock's completed 5-minute candles with VWAP, its zones, swing support / resistance and the invalidation line. Drag to pan, scroll or +/- to zoom, hover for the candle's figures.
@@ -115,10 +115,10 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
   const hNote = hv === null ? null : primary && hv === primary.zone_index ? 'Order-block candle' : primary && hv === primary.impulse_index ? 'Impulse candle' : null;
   const lines = hv === null ? [] : [
     `${istTime(c[hv].t)} IST${hNote ? ` · ${hNote}` : ''}`,
-    `O ${groupIN(c[hv].o)}  H ${groupIN(c[hv].h)}`, `L ${groupIN(c[hv].l)}  C ${groupIN(c[hv].c)}`,
-    `Vol ${c[hv].v.toLocaleString('en-IN')}   VWAP ${hVwap ? groupIN(hVwap) : '—'}`,
+    `O ${groupIN(c[hv].o)}   H ${groupIN(c[hv].h)}`, `L ${groupIN(c[hv].l)}   C ${groupIN(c[hv].c)}`,
+    `Vol ${c[hv].v.toLocaleString('en-IN')}`, `VWAP ${hVwap ? groupIN(hVwap) : '—'}`,
   ];
-  const tipW = 176, tipH = 14 * lines.length + 10;
+  const tipW = 214, tipH = 17 * lines.length + 12;
   const tipX = hx + 14 + tipW > right ? hx - 14 - tipW : hx + 14;
   const zoomed = n < N;
 
@@ -185,16 +185,16 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
         </g>
         <text x={PL + 2} y={volTop + 9} opacity={0.8}>volume</text>
         <line x1={PL} x2={right} y1={yLast} y2={yLast} stroke="var(--text)" strokeWidth={0.7} strokeDasharray="2 3" />
-        <rect x={right + 2} y={yLast - 9} width={68} height={18} rx={3} fill="var(--text)" />
-        <text x={right + 36} y={yLast + 4} textAnchor="middle" fill="var(--bg)">{groupIN(detail.last)}</text>
+        <rect x={right + 2} y={yLast - 9} width={PR - 4} height={18} rx={3} fill="var(--text)" />
+        <text x={right + (PR - 4) / 2 + 2} y={yLast + 4} textAnchor="middle" fill="var(--bg)">{groupIN(detail.last)}</text>
         {hv !== null && (
           <g pointerEvents="none">
             <line x1={hx} x2={hx} y1={PT} y2={H - PB} stroke="var(--text-muted)" strokeWidth={0.8} />
             <line x1={PL} x2={right} y1={Y(g.cl[hv])} y2={Y(g.cl[hv])} stroke="var(--text-muted)" strokeWidth={0.6} strokeDasharray="2 3" />
-            <rect x={right + 2} y={Y(g.cl[hv]) - 9} width={68} height={18} rx={3} fill="var(--info)" />
-            <text x={right + 36} y={Y(g.cl[hv]) + 4} textAnchor="middle" fill="var(--bg)">{groupIN(c[hv].c)}</text>
+            <rect x={right + 2} y={Y(g.cl[hv]) - 9} width={PR - 4} height={18} rx={3} fill="var(--info)" />
+            <text x={right + (PR - 4) / 2 + 2} y={Y(g.cl[hv]) + 4} textAnchor="middle" fill="var(--bg)">{groupIN(c[hv].c)}</text>
             <rect x={tipX} y={PT + 6} width={tipW} height={tipH} rx={5} fill="var(--surface-1)" stroke="var(--border-strong)" />
-            {lines.map((t, i) => <text key={i} x={tipX + 8} y={PT + 20 + i * 14} fill={i === 0 ? 'var(--text)' : 'var(--text-muted)'} fontWeight={i === 0 ? 600 : 400}>{t}</text>)}
+            {lines.map((t, i) => <text key={i} x={tipX + 8} y={PT + 23 + i * 17} fill={i === 0 ? 'var(--text)' : 'var(--text-muted)'} fontWeight={i === 0 ? 600 : 400}>{t}</text>)}
           </g>
         )}
       </svg>

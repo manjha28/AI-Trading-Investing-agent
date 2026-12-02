@@ -44,7 +44,7 @@ def _session(b: dict[str, Any]):
 def _card(s: dict[str, Any], direction: str, held: set[str], ctx: dict[str, Any] | None = None) -> dict[str, Any]:
     z = s["zones"][direction]
     prof = (s.get("_detail") or {}).get("profile")
-    return {"symbol": s["symbol"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": s["symbol"] in held, "last": s["last"], "change_pct": s["change_pct"], "vwap": s["vwap"],
+    return {"symbol": s["symbol"], "instrument_id": s["instrument_id"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": s["symbol"] in held, "last": s["last"], "change_pct": s["change_pct"], "vwap": s["vwap"],
             "zone": z, "profile": prof, "context": (ctx or {}).get(s["symbol"])}
 
 
@@ -86,5 +86,5 @@ def stock(symbol: str, active_session: UserSession = Depends(require_verified_se
         raise HTTPException(status_code=404, detail=f"{sym} is hidden by data checks: {why['detail']}" if why else f"{sym} is not on the zone board.")
     held = held_symbols(db, active_session.user_id)
     d = s["_detail"]
-    return {"label": zb.DISCLAIMER, "state": b["state"], "params": b["params"], "symbol": s["symbol"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": sym in held,
+    return {"label": zb.DISCLAIMER, "state": b["state"], "params": b["params"], "symbol": s["symbol"], "instrument_id": s["instrument_id"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": sym in held,
             "last": s["last"], "day_open": s["day_open"], "change_pct": s["change_pct"], "vwap_last": s["vwap"], "live_zones": s["zones"], "context": zc.attach(db, [s["symbol"]], _session(b), {s["symbol"]} if s["fno"] else set())[s["symbol"]], **d}

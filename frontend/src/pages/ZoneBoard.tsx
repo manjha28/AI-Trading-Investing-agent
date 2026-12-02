@@ -4,7 +4,7 @@ import { ZoneChart } from './zoneBoard/ZoneChart';
 import { ZonePulse } from './zoneBoard/ZonePulse';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
 import type { Board, Card, Detail, Universe, Zone } from './zoneBoard/types';
-import { deliveryText, deliveryVsAvg, groupIN, oiText, signed } from './zoneBoard/types';
+import { deliveryText, deliveryVsAvg, groupIN, oiText, oiUsable, signed } from './zoneBoard/types';
 import './zoneBoard/zoneBoard.css';
 
 type Dir = 'bullish' | 'bearish';
@@ -18,7 +18,7 @@ const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message :
 const when = (iso: string) => new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }).format(new Date(iso));
 const sessionLabel = (d: string | null) => (d ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`)) : '—');
 
-function MiniCard({ card, rank, dir, selected, onPick }: { card: Card; rank: number; dir: Dir; selected: boolean; onPick: () => void }) {
+function MiniCard({ card, rank, dir, selected, session, onPick }: { card: Card; rank: number; dir: Dir; selected: boolean; session: string | null; onPick: () => void }) {
   const z = card.zone;
   const passed = z.passed ?? 0;
   const distance = z.inside || z.distance_pct === 0 ? 'inside zone' : `${(z.distance_pct ?? 0).toFixed(2)}% ${dir === 'bullish' ? 'above' : 'below'}`;
@@ -32,15 +32,15 @@ function MiniCard({ card, rank, dir, selected, onPick }: { card: Card; rank: num
         </div>
         <span className="zb-rk">{String(rank).padStart(2, '0')}</span>
       </div>
-      <div className="zb-dots" title={`${passed} of 5 zone checks`} aria-hidden="true">{Array.from({ length: 5 }, (_, i) => <i key={i} className={i < passed ? 'on' : ''} />)}</div>
+      <div className="zb-dots" title={`${passed} of 5 zone checks pass`}>{Array.from({ length: 5 }, (_, i) => <i key={i} className={i < passed ? 'on' : ''} aria-hidden="true" />)}<span className="zb-dots-n">{passed}/5 checks</span></div>
       <ZoneProfile card={card} big={rank === 1} />
-      <div className="zb-info"><span>{distance}</span><span>{z.status} · {z.age_candles} candles old</span></div>
+      <div className="zb-info"><span>{distance}</span><span>{z.status} · {z.age_candles} candles</span></div>
       {rank === 1 && (
         <div className="zb-chips">
           <span className="zb-chip">Zone checks {passed}/5</span>
           {card.fno && <span className="zb-chip">F&amp;O</span>}
           <span className="zb-chip" title="Delivery % from the NSE bhavcopy">Delivery {deliveryText(card.context?.delivery)}</span>
-          {card.fno && <span className="zb-chip" title="Daily futures open interest, Dhan near-month series">OI {oiText(card.context?.oi)}</span>}
+          {card.fno && oiUsable(card.context?.oi, session) && <span className="zb-chip" title="Daily futures open interest, Dhan near-month series">OI {oiText(card.context?.oi)}</span>}
           {card.held && <span className="zb-chip">You hold this</span>}
           {card.sector && <span className="zb-chip">{card.sector}</span>}
         </div>
@@ -49,7 +49,7 @@ function MiniCard({ card, rank, dir, selected, onPick }: { card: Card; rank: num
   );
 }
 
-function Column({ dir, cards, total, sel, onPick }: { dir: Dir; cards: Card[]; total: number; sel: { symbol: string; direction: Dir } | null; onPick: (c: Card) => void }) {
+function Column({ dir, cards, total, sel, session, onPick }: { dir: Dir; cards: Card[]; total: number; session: string | null; sel: { symbol: string; direction: Dir } | null; onPick: (c: Card) => void }) {
   const [all, setAll] = useState(false);
   const shown = all ? cards : cards.slice(0, SHOWN);
   const bull = dir === 'bullish';
@@ -57,7 +57,7 @@ function Column({ dir, cards, total, sel, onPick }: { dir: Dir; cards: Card[]; t
     <section className={`zb-side ${bull ? 'bull' : 'bear'}`} aria-label={`${bull ? 'Bullish' : 'Bearish'} zones`}>
       <div className="zb-sidehead"><b>{bull ? 'Bullish zones' : 'Bearish zones'} · {total}</b><small>{bull ? 'price above a fresh or tested support zone' : 'price below a fresh or tested supply zone'}</small></div>
       {cards.length === 0 ? <p className="zb-empty">No fresh or tested {dir} zone within the distance limit in this universe.</p> : (
-        <div className="zb-cards">{shown.map((c, i) => <MiniCard key={c.symbol} card={c} rank={i + 1} dir={dir} selected={sel?.symbol === c.symbol && sel.direction === dir} onPick={() => onPick(c)} />)}</div>
+        <div className="zb-cards">{shown.map((c, i) => <MiniCard key={c.symbol} card={c} rank={i + 1} dir={dir} session={session} selected={sel?.symbol === c.symbol && sel.direction === dir} onPick={() => onPick(c)} />)}</div>
       )}
       {cards.length > SHOWN && <div className="zb-more"><button type="button" onClick={() => setAll((v) => !v)}>{all ? 'Show fewer' : `Show all ${cards.length}`}</button></div>}
     </section>
@@ -81,7 +81,7 @@ function Derivation({ z, detail }: { z: Zone; detail: Detail }) {
   );
 }
 
-function DetailPanel({ detail, dir, rank, total }: { detail: Detail; dir: Dir; rank: number | null; total: number }) {
+function DetailPanel({ detail, dir, rank, total, onOpen }: { detail: Detail; dir: Dir; rank: number | null; total: number; onOpen?: (instrumentId: string) => void }) {
   const z = detail.live_zones[dir];
   const bull = dir === 'bullish';
   const closes = detail.candles.map((c) => Number(c.c));
@@ -90,11 +90,18 @@ function DetailPanel({ detail, dir, rank, total }: { detail: Detail; dir: Dir; r
   if (!z) return <section className="zb-detail"><p className="zb-empty">{detail.symbol} no longer has a live {dir} zone in the latest build.</p></section>;
   const sup = detail.levels.support.map((x) => groupIN(x.price)).join(' · ') || '—';
   const res = detail.levels.resistance.map((x) => groupIN(x.price)).join(' · ') || '—';
+  const session = detail.state.session_date;
+  const oi = detail.context?.oi;
+  const oiShown = !detail.fno ? 'Not an F&O stock' : oiUsable(oi, session) ? oiText(oi) : oi ? `— (last stored ${oiText(oi).split(' · ').pop()})` : '—';
+  const where = z.inside || z.distance_pct === 0 ? 'inside zone' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`;
   const stats: [string, React.ReactNode][] = [
-    ['Price', `${groupIN(detail.last)} INR`], ['Move from open', signed(detail.change_pct)], ['Rank', rank ? `#${rank} of ${total}` : '—'], ['Delivery %', deliveryVsAvg(detail.context?.delivery) ?? deliveryText(detail.context?.delivery)], ['Futures OI', detail.fno ? oiText(detail.context?.oi) : 'Not an F&O stock'], ['Zone checks', `${z.passed ?? 0} of 5`],
-    ['VWAP', groupIN(detail.vwap_last)], ['Order-block zone', `${groupIN(z.lo)} – ${groupIN(z.hi)}`], [bull ? 'S1 · S2' : 'R1 · R2', bull ? sup : res], ['Distance', z.inside || z.distance_pct === 0 ? 'inside zone' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`],
-    [bull ? 'R1 · R2' : 'S1 · S2', bull ? res : sup], ['Next-level R:R (geometry)', z.reward_risk ? `1 : ${z.reward_risk}` : '—'], ['Rule', `WATCH · ${bull ? 'BULLISH' : 'BEARISH'}${rank ? ` #${rank}` : ''}`],
-    ['Status', <span key="s" className={`zb-status ${z.status}`}>{z.status}</span>],
+    ['Price', `${groupIN(detail.last)} INR`], ['Today', signed(detail.change_pct)],
+    ['Zone', `${groupIN(z.lo)} – ${groupIN(z.hi)}`], ['Distance', where],
+    ['Status', <span key="s" className={`zb-status ${z.status}`}>{z.status}</span>], ['Checks', `${z.passed ?? 0} of 5`],
+    ['VWAP', groupIN(detail.vwap_last)], ['Rank', rank ? `#${rank} of ${total}` : '—'],
+    [bull ? 'Support' : 'Resistance', bull ? sup : res], [bull ? 'Resistance' : 'Support', bull ? res : sup],
+    ['Delivery', deliveryVsAvg(detail.context?.delivery) ?? deliveryText(detail.context?.delivery)], ['Futures OI', oiShown],
+    ['R:R to next level', z.reward_risk ? `1:${z.reward_risk}` : '—'], ['Rule', `Watch · ${bull ? 'bullish' : 'bearish'}`],
   ];
   return (
     <section className={`zb-detail ${bull ? 'bull' : 'bear'}`} aria-label={`${detail.symbol} zone chart`}>
@@ -102,10 +109,11 @@ function DetailPanel({ detail, dir, rank, total }: { detail: Detail; dir: Dir; r
         <span className="zb-av" aria-hidden="true">{detail.symbol.slice(0, 2)}</span>
         <div><h3>{detail.symbol}</h3><small>{detail.name} · {detail.sector ?? 'Unclassified'} · {sessionLabel(detail.session_date)}</small></div>
         <svg className="zb-spark" viewBox="0 0 150 34" aria-hidden="true"><polyline fill="none" stroke={bull ? 'var(--positive)' : 'var(--negative)'} strokeWidth={1.6} points={spark} /></svg>
+        {onOpen && detail.instrument_id && <button type="button" className="secondary-button zb-open" onClick={() => onOpen(detail.instrument_id as string)}>Open stock page</button>}
       </div>
-      <dl className="zb-stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       <ZoneChart detail={detail} direction={dir} />
       <div className="zb-legend"><span className="z">{bull ? 'Bullish' : 'Bearish'} zone</span><span className="v">VWAP</span><span className="l">Support / resistance (swing levels)</span><span className="i">Invalidation</span></div>
+      <dl className="zb-stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       {detail.held && <p className="zb-hold"><strong>You hold this stock.</strong> It sits {z.inside || z.distance_pct === 0 ? 'inside' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`} a {dir} zone. This is context, not an order.</p>}
       <p className="zb-note"><strong>{z.status[0].toUpperCase() + z.status.slice(1)}.</strong> {z.status === 'fresh' ? 'No later candle has traded into the zone.' : 'A later candle traded into the zone but no close went through it.'} A zone is context, not a signal: no entry, stop or target is drawn, and no hit rate is claimed until this rule has a measured record (100 or more resolved trades with a 95% interval above zero). {detail.state.feed === 'live' ? '' : `These are ${sessionLabel(detail.session_date)} session candles.`}</p>
       <Derivation z={z} detail={detail} />
@@ -113,7 +121,20 @@ function DetailPanel({ detail, dir, rank, total }: { detail: Detail; dir: Dir; r
   );
 }
 
-export function ZoneBoardPage() {
+const EXPLAINER_KEY = 'zone-board-explainer-closed';
+function Explainer() {
+  const [open, setOpen] = useState(() => { try { return window.localStorage.getItem(EXPLAINER_KEY) !== '1'; } catch { return true; } });
+  if (!open) return null;
+  const close = () => { setOpen(false); try { window.localStorage.setItem(EXPLAINER_KEY, '1'); } catch { /* a blocked store only means the note shows again next visit */ } };
+  return (
+    <aside className="zb-explain" aria-label="How to read the zone board">
+      <p><strong>How to read this.</strong> A zone is a price area where a strong move began. Bullish zones sit below the price and may act as support; bearish zones sit above it and may act as resistance. The five dots count how many of five checks a zone passes. It is context for your own decision, not a signal or an order.</p>
+      <button type="button" className="secondary-button" onClick={close}>Got it</button>
+    </aside>
+  );
+}
+
+export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instrumentId: string) => void } = {}) {
   const [universe, setUniverse] = useState<Universe>('all');
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -170,9 +191,9 @@ export function ZoneBoardPage() {
   return (
     <div className="zb">
       <div className="zb-head">
-        <div><p className="eyebrow">SIGNALS · ORDER-BLOCK ZONES</p><h2>Zone board</h2></div>
+        <p className="eyebrow">Signals · order-block zones</p>
         <div className="zb-badges">
-          {board && <span className={`zb-badge ${feedBadge}`}><i />{board.state.feed === 'live' ? 'Live' : board.state.feed === 'behind' ? 'Feed behind' : board.state.feed === 'closed' ? 'Market closed' : 'No data'} · {sessionLabel(board.state.session_date)} · completed 5m candles only</span>}
+          {board && <span className={`zb-badge ${feedBadge}`}><i />{board.state.feed === 'live' ? 'Live' : board.state.feed === 'behind' ? 'Feed behind' : board.state.feed === 'closed' ? 'Market closed' : 'No data'} · {sessionLabel(board.state.session_date)} · 5m candles</span>}
           <span className="zb-badge">Unvalidated: no measured hit rate yet</span>
         </div>
         <div className="zb-tools">
@@ -187,17 +208,18 @@ export function ZoneBoardPage() {
       {loading && !board && <p className="table-empty" role="status">Reading the stored 1-minute bars and building the zones. The first load can take several seconds.</p>}
       {board && (
         <>
-          <div className={`zb-banner${board.state.feed === 'behind' ? ' warn' : ''}`} role="status">{board.state.note} Built {when(board.built_at)} IST.</div>
+          <div className={`zb-banner${board.state.feed === 'behind' ? ' warn' : ''}`} role="status">{board.state.feed === 'behind' && <strong>Not live. </strong>}{board.state.note} Built {when(board.built_at)} IST.</div>
+          <Explainer />
           {board.state.feed === 'none' ? <p className="table-empty">No stored 1-minute bars were found, so there is nothing to show. Nothing is estimated.</p> : (
             <>
               <ZonePulse pulse={board.pulse} paths={board.paths} grid={board.grid} />
-              <div className="zb-grid">
+              <div className={`zb-grid${board.state.feed === 'behind' ? ' zb-dim' : ''}`}>
                 <div>
-                  <Column dir="bullish" cards={board.bullish} total={board.bullish_total} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} />
-                  <Column dir="bearish" cards={board.bearish} total={board.bearish_total} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} />
+                  <Column dir="bullish" cards={board.bullish} total={board.bullish_total} session={board.state.session_date} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} />
+                  <Column dir="bearish" cards={board.bearish} total={board.bearish_total} session={board.state.session_date} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} />
                 </div>
                 <div className="zb-detail-wrap">
-                  {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel detail={detail} dir={sel.direction} rank={rank} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
+                  {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument} detail={detail} dir={sel.direction} rank={rank} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
                 </div>
               </div>
               <section className="zb-panel" aria-label="Hidden by data checks">
@@ -218,7 +240,7 @@ export function ZoneBoardPage() {
                     <tr><td>Volume at price</td><td>{board.coverage.volume_note} Stocks with more than {Math.round(board.params.thin_zero_share * 100)}% zero-volume 5-minute candles are hidden as thin.</td></tr>
                     <tr><td>Universe</td><td>{board.universe.note} Sector is a coarse classification and is known for {board.coverage.sector_known_share === null ? '—' : `${Math.round(board.coverage.sector_known_share * 100)}%`} of the stocks shown; the rest are "Unclassified".</td></tr>
                     <tr><td>Delivery %</td><td>NSE full bhavcopy, published after the close. Latest stored session: {board.coverage.delivery_latest ? sessionLabel(board.coverage.delivery_latest) : '—'}. Shown as a dash when the board session has none; an older figure is dated, never passed off as current.</td></tr>
-                    <tr><td>Futures open interest</td><td>Dhan daily futures candles (near-month series), topped up nightly. Latest stored day: {board.coverage.oi_latest ? sessionLabel(board.coverage.oi_latest) : '—'}. The one-day change is hidden when it is large enough to be a contract roll.</td></tr>
+                    <tr><td>Futures open interest</td><td>Dhan daily futures candles (near-month series), topped up nightly. Latest stored day: {board.coverage.oi_latest ? sessionLabel(board.coverage.oi_latest) : '—'}. The one-day change is hidden when it is large enough to be a contract roll, and OI older than 3 days is hidden, because an old figure would read as current positioning.</td></tr>
                     <tr><td>Not included yet</td><td>A live refresh during the session. Nothing is estimated.</td></tr>
                   </tbody>
                 </table></div>

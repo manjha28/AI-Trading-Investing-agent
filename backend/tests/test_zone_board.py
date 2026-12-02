@@ -222,6 +222,7 @@ def test_the_board_finds_the_zone_and_hides_stocks_that_fail_the_data_checks_wit
     reasons = {h["symbol"]: h["reason"] for h in b["hidden"]}
     assert reasons == {"BEHINDCO": "behind", "THINCO": "thin_volume"}
     s = b["stocks"]["GOODCO"]
+    assert s["instrument_id"]                                                                   # the page links each stock to its detail view by this id
     z = s["zones"]["bullish"]
     assert (z["lo"], z["hi"], z["status"]) == ("99.00", "100.00", "fresh")
     assert isinstance(s["last"], str) and s["last"] == s["last"].strip() and Decimal(s["last"]) > 0

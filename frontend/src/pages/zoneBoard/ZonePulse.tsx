@@ -6,21 +6,30 @@ const AXIS = 4;                                                  // the strip sp
 const clamp = (x: number, m: number) => Math.max(-m, Math.min(m, x));
 
 function Swarm({ points }: { points: Pulse['points'] }) {
-  const W = 900, x0 = 40, x1 = 860, y0 = 78;
+  const [pick, setPick] = useState<string | null>(null);
+  const W = 900, H = 150, x0 = 40, x1 = 860, axis = 112, R = 4.2, GAP = 9.5;
   const X = (p: number) => x0 + ((clamp(p, AXIS) + AXIS) / (2 * AXIS)) * (x1 - x0);
   const bins: Record<number, number> = {};
   const dots = [...points].sort((a, b) => a.pct - b.pct).map((p) => {
-    const k = Math.round(p.pct / 0.14);
+    const k = Math.round(p.pct / 0.11);
     bins[k] = (bins[k] ?? 0) + 1;
-    const n = bins[k];
-    return { ...p, cy: y0 + Math.ceil(n / 2) * 7 * (n % 2 ? -1 : 1) };
+    return { ...p, cy: axis - 8 - (bins[k] - 1) * GAP };                         // dots stack upward from the axis, so none sits on a label
   });
+  const chosen = dots.find((d) => d.symbol === pick) ?? null;
   return (
-    <svg className="zb-swarm" viewBox={`0 0 ${W} 150`} role="img" aria-label="Every stock in the universe as a dot at its move from the day's open, from minus 4 to plus 4 percent">
-      <line x1={x0} x2={x1} y1={y0} y2={y0} stroke="var(--border-strong)" strokeWidth={1.5} />
-      {[-4, -3, -2, -1, 0, 1, 2, 3, 4].map((t) => <g key={t}><line x1={X(t)} x2={X(t)} y1={y0 - 4} y2={y0 + 4} stroke="var(--text-muted)" /><text x={X(t)} y={y0 + 18} textAnchor="middle">{t > 0 ? '+' : ''}{t}%</text></g>)}
-      {dots.map((d) => <circle key={d.symbol} cx={X(d.pct)} cy={d.cy} r={3} fill={d.pct >= 0 ? 'var(--positive)' : 'var(--negative)'} opacity={0.75}><title>{`${d.symbol} ${signed(d.pct)}`}</title></circle>)}
-    </svg>
+    <div className="zb-scroll">
+      <svg className="zb-swarm" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Every stock in the universe as a dot at its move from the day's open, from minus 4 to plus 4 percent. Select a dot to read its symbol.">
+        <text x={x0} y={18} className="zb-pick">{chosen ? `${chosen.symbol}  ${signed(chosen.pct)}` : 'Select a dot to see the stock'}</text>
+        <line x1={x0} x2={x1} y1={axis} y2={axis} stroke="var(--border-strong)" strokeWidth={1.5} />
+        <line x1={X(0)} x2={X(0)} y1={26} y2={axis} stroke="var(--border)" strokeDasharray="3 4" />
+        {[-4, -3, -2, -1, 0, 1, 2, 3, 4].map((t) => <g key={t}><line x1={X(t)} x2={X(t)} y1={axis} y2={axis + 5} stroke="var(--text-muted)" /><text x={X(t)} y={axis + 22} textAnchor="middle">{t > 0 ? '+' : ''}{t}%</text></g>)}
+        {dots.map((d) => (
+          <circle key={d.symbol} cx={X(d.pct)} cy={d.cy} r={d.symbol === pick ? R + 2 : R} fill={d.pct >= 0 ? 'var(--positive)' : 'var(--negative)'} opacity={pick && d.symbol !== pick ? 0.45 : 0.85}
+            stroke={d.symbol === pick ? 'var(--text)' : 'none'} strokeWidth={1.5} role="button" tabIndex={0} aria-label={`${d.symbol} ${signed(d.pct)}`} style={{ cursor: 'pointer' }}
+            onClick={() => setPick(d.symbol === pick ? null : d.symbol)} onMouseEnter={() => setPick(d.symbol)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setPick(d.symbol); }}><title>{`${d.symbol} ${signed(d.pct)}`}</title></circle>
+        ))}
+      </svg>
+    </div>
   );
 }
 
@@ -63,7 +72,7 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
   };
   return (
     <div className="zb-flow">
-      <svg viewBox={`0 0 900 ${H}`} role="img" aria-label="Each stock's move from its open as a string; the strongest and weakest strings flow into ranked cards on the right">
+      <div className="zb-scroll"><svg viewBox={`0 0 900 ${H}`} role="img" aria-label="Each stock's move from its open as a string; the strongest and weakest strings flow into ranked cards on the right">
         {[-4, -2, 0, 2, 4].map((g) => <g key={g}><line x1={x0} x2={x1} y1={Y(g)} y2={Y(g)} stroke="var(--border)" strokeWidth={g === 0 ? 1.4 : 1} strokeDasharray={g === 0 ? undefined : '2 4'} /><text x={x0 - 6} y={Y(g) + 3} textAnchor="end">{g > 0 ? '+' : ''}{g}%</text></g>)}
         {grid.map((label, i) => (label.endsWith(':15') && i % 12 === 0 ? <text key={label} x={X(i)} y={H - 4} textAnchor="middle">{label}</text> : null))}
         {view.at.map((p) => <path key={p.symbol} d={view.d(p)} fill="none" stroke={(p.p[t] as number) >= 0 ? 'var(--positive)' : 'var(--negative)'} strokeOpacity={0.24} strokeWidth={0.8} />)}
@@ -72,7 +81,7 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
         {view.los.map((p, i) => card(p, H - 20 - i * 27, false))}
         <line x1={X(t)} x2={X(t)} y1={8} y2={H - 14} stroke="var(--text-faint)" strokeDasharray="3 3" />
         <circle cx={x0} cy={y0} r={4} fill="var(--accent)" />
-      </svg>
+      </svg></div>
       <div className="zb-ctl">
         <button type="button" onClick={() => { if (!playing && t >= lastIdx) setT(0); setPlaying((p) => !p); }}>{playing ? 'Pause' : 'Play replay'}</button>
         <input type="range" min={0} max={lastIdx} value={t} aria-label="Replay time" onChange={(e) => { setPlaying(false); setT(Number(e.target.value)); }} />

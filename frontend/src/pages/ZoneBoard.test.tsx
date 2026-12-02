@@ -15,7 +15,7 @@ const zone = (direction: 'bullish' | 'bearish', o: Partial<Zone> = {}): Zone => 
   checks: [{ key: 'impulse', label: 'Impulse range is at least 1.8 x ATR(14)', pass: true }, { key: 'at_poc', label: 'Zone sits within one price bin of the volume point of control', pass: null }], passed: 3, next_level: { price: '104.00', kind: 'swing high' }, reward_risk: 2.5, ...o,
 });
 const profile = { low: '98.00', high: '104.00', step: '0.23', up: [5, 9, 3, 1], down: [2, 4, 1, 0], poc: 1, poc_price: '99.00', method: 'approximation' };
-const card = (symbol: string, direction: 'bullish' | 'bearish', o: Partial<Card> = {}): Card => ({ symbol, name: `${symbol} Ltd`, sector: 'Industrials', fno: false, held: false, last: '101.50', change_pct: 1.25, vwap: '100.80', zone: zone(direction), profile, context: { delivery: { pct: '72.3', day: '2026-12-02', current: true, prior_avg: '50.0', prior_n: 8 }, oi: { oi: 1250000, day: '2026-11-04', current: false, change_pct: null, note: null } }, ...o });
+const card = (symbol: string, direction: 'bullish' | 'bearish', o: Partial<Card> = {}): Card => ({ symbol, instrument_id: `id-${symbol}`, name: `${symbol} Ltd`, sector: 'Industrials', fno: false, held: false, last: '101.50', change_pct: 1.25, vwap: '100.80', zone: zone(direction), profile, context: { delivery: { pct: '72.3', day: '2026-12-02', current: true, prior_avg: '50.0', prior_n: 8 }, oi: { oi: 1250000, day: '2026-11-04', current: false, change_pct: null, note: null } }, ...o });
 const board = (o: Partial<Board> = {}): Board => ({
   label: 'Decision support, not investment advice.', built_at: '2026-12-02T10:00:00+00:00', state: { feed: 'closed', session_date: '2026-12-02', market_open: false, note: 'Market closed. Zones are from the 02 Dec 2026 session.' },
   params: { impulse_atr: 1.8, atr_len: 14, break_bars: 5, back_bars: 5, volume_x: 1.5, profile_bins: 26, max_distance_pct: 3, thin_zero_share: 0.2, stale_minutes: 10, candle: '5m' },
@@ -28,7 +28,7 @@ const board = (o: Partial<Board> = {}): Board => ({
   coverage: { stocks_shown: 3, stocks_hidden: 2, sector_known_share: 0.6, volume_note: 'Volume at price is built from 1-minute bars (an approximation).', delivery_latest: '2026-12-02', oi_latest: '2026-11-04' }, ...o,
 });
 const detail = (symbol: string, direction: 'bullish' | 'bearish'): Detail => ({
-  label: 'x', state: board().state, params: board().params, symbol, name: `${symbol} Ltd`, sector: 'Industrials', fno: true, held: symbol === 'AAA', last: '101.50', day_open: '99.50', change_pct: 1.25, vwap_last: '100.80',
+  label: 'x', state: board().state, params: board().params, symbol, instrument_id: `id-${symbol}`, name: `${symbol} Ltd`, sector: 'Industrials', fno: true, held: symbol === 'AAA', last: '101.50', day_open: '99.50', change_pct: 1.25, vwap_last: '100.80',
   live_zones: { [direction]: zone(direction) }, context: { delivery: { pct: '72.3', day: '2026-12-02', current: true, prior_avg: '50.0', prior_n: 8 }, oi: null }, session_date: '2026-12-02',
   candles: Array.from({ length: 30 }, (_, i) => ({ t: `2026-12-02T0${3 + Math.floor((45 + 5 * i) / 60)}:${String((45 + 5 * i) % 60).padStart(2, '0')}:00+00:00`, o: '100.00', h: '101.00', l: '99.50', c: i % 2 ? '100.40' : '100.10', v: 1000 })),
   vwap: Array(30).fill('100.20'), zones: [zone(direction)], levels: { resistance: [{ price: '104.00', kind: 'swing high' }], support: [{ price: '98.50', kind: 'swing low' }] }, profile, zero_volume_share: 0,
@@ -64,7 +64,7 @@ describe('ZoneBoardPage', () => {
     const d = screen.getByRole('region', { name: 'AAA zone chart' });
     expect(within(d).getByText('How this zone was computed')).toBeTruthy();
     expect(within(d).getByText(/You hold this stock/)).toBeTruthy();
-    expect(within(d).getByText('1 : 2.5')).toBeTruthy();
+    expect(within(d).getByText('1:2.5')).toBeTruthy();
     expect(within(d).getByText(/volume point of control \(unknown: not enough data\)/)).toBeTruthy();          // an unknown check says unknown, not failed
     expect(within(d).getByText(/no entry, stop or target is drawn/)).toBeTruthy();
   });
@@ -73,9 +73,10 @@ describe('ZoneBoardPage', () => {
     mockApi.mockImplementation(route(board()));
     render(<ZoneBoardPage />);
     const d = await screen.findByRole('region', { name: 'AAA zone chart' });
-    expect(within(d).getByText('72.3% vs 50.0% avg of last 8')).toBeTruthy();
+    expect(within(d).getByText('72.3% (avg 50.0%)')).toBeTruthy();
     expect(within(d).getByText('—', { selector: 'dd' })).toBeTruthy();                           // OI unknown for the selected stock: a dash, never zero
     expect(screen.getAllByText(/Delivery 72.3%/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/^OI /)).toBeNull();                                                 // a card's OI chip is hidden when the figure is older than 3 days
     expect(screen.getByText(/Latest stored day: 04 Nov 2026/)).toBeTruthy();
   });
 
@@ -97,13 +98,59 @@ describe('ZoneBoardPage', () => {
     expect(reset.disabled).toBe(true);
   });
 
+  it('OI more than 3 days older than the session is hidden with its last stored date; a recent one is shown', async () => {
+    const withOi = (day: string) => board({ bullish: [card('AAA', 'bullish', { fno: true, context: { delivery: null, oi: { oi: 1250000, day, current: false, change_pct: 2.5, note: null } } })], bullish_total: 1, bearish: [], bearish_total: 0 });
+    mockApi.mockImplementation(route(withOi('2026-11-04')));
+    const { unmount } = render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    expect(screen.queryByText(/^OI 12,50,000/)).toBeNull();
+    unmount();
+    mockApi.mockImplementation(route(withOi('2026-12-01')));
+    render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    expect(screen.getByText(/^OI 12,50,000 \(\+2\.5%\)/)).toBeTruthy();
+  });
+
+  it('a feed that is behind gets a strong "Not live" banner; the page has one title, and the how-to-read note can be closed for good', async () => {
+    mockApi.mockImplementation(route(board({ state: { feed: 'behind', session_date: '2026-12-01', market_open: true, note: 'The market is open but the newest stored bars are from 01 Dec 2026.' } })));
+    window.localStorage.removeItem('zone-board-explainer-closed');
+    const { unmount } = render(<ZoneBoardPage />);
+    await screen.findByText('Not live.');
+    expect(screen.queryByRole('heading', { name: 'Zone board' })).toBeNull();                         // the app header already carries the title
+    expect(screen.getByLabelText('How to read the zone board')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    expect(screen.queryByLabelText('How to read the zone board')).toBeNull();
+    unmount();
+    render(<ZoneBoardPage />);
+    await screen.findByText('Not live.');
+    expect(screen.queryByLabelText('How to read the zone board')).toBeNull();                          // stays closed on the next visit
+    window.localStorage.removeItem('zone-board-explainer-closed');
+  });
+
+  it('the selected stock links to its stock page', async () => {
+    mockApi.mockImplementation(route(board()));
+    const open = vi.fn();
+    render(<ZoneBoardPage onOpenInstrument={open} />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    fireEvent.click(screen.getByRole('button', { name: 'Open stock page' }));
+    expect(open).toHaveBeenCalledWith('id-AAA');
+  });
+
+  it('a dot in the pulse can be selected to read its symbol', async () => {
+    mockApi.mockImplementation(route(board()));
+    render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    fireEvent.click(screen.getByRole('button', { name: 'AAA +1.20%' }));
+    expect(screen.getByText(/^AAA\s+\+1\.20%/, { selector: 'text' })).toBeTruthy();
+  });
+
   it('picking another card loads that stock; a bearish pick draws the bearish chart', async () => {
     mockApi.mockImplementation(route(board()));
     render(<ZoneBoardPage />);
     await waitFor(() => expect(screen.getByRole('region', { name: 'AAA zone chart' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /^BBB, bearish zone/ }));
     await waitFor(() => expect(screen.getByRole('region', { name: 'BBB zone chart' })).toBeTruthy());
-    expect(within(screen.getByRole('region', { name: 'BBB zone chart' })).getByText('WATCH · BEARISH #1')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'BBB zone chart' })).getByText('Watch · bearish')).toBeTruthy();
     expect(mockApi).toHaveBeenCalledWith('/zone-board/stocks/BBB');
   });
 

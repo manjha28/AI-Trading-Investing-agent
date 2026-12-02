@@ -292,7 +292,7 @@ export default function App() {
         ) : activeView === 'signals' ? (
           <SignalsWorkspace />
         ) : activeView === 'zone-board' ? (
-          <ZoneBoardPage />
+          <ZoneBoardPage onOpenInstrument={(id) => { workspace.setOpenMarketInstrumentId(id); workspace.setActiveView('market-data'); }} />
         ) : activeView === 'crypto-delta' ? (
           <CryptoDeltaPage />
         ) : activeView === 'market-watch' ? (

@@ -1,5 +1,5 @@
 /* Zone board. Tokens only (styles/tokens.css): no raw colours, fonts or spacing values live here. */
-.zb { display: grid; gap: var(--space-3); min-width: 0; }
+.zb { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-width: 0; max-width: 100%; }
 .zb-head { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3) var(--space-4); }
 .zb-head h2 { margin: 0; font-size: var(--fs-5); letter-spacing: -.3px; }
 .zb-head .eyebrow { margin: 0 0 var(--space-1); }
@@ -12,8 +12,13 @@
 .zb-seg button { min-height: 32px; padding: 0 var(--space-3); color: var(--text-muted); border: 0; background: var(--surface-1); font-size: var(--fs-2); }
 .zb-seg button[aria-pressed='true'] { color: var(--accent-contrast); background: var(--accent); font-weight: 600; }
 .zb button:focus-visible, .zb-card:focus-visible { outline: 3px solid var(--caution); outline-offset: 2px; }
-.zb-banner { padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--info-soft); color: var(--text-bright); font-size: var(--fs-2); }
-.zb-banner.warn { border-color: var(--caution-line); background: var(--caution-soft); color: var(--caution-pale); }
+.zb-banner { padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--info-soft); color: var(--text); font-size: var(--fs-3); }
+.zb-banner.warn { border-color: var(--caution); border-left-width: 4px; background: var(--caution-soft); color: var(--text); }
+.zb-banner strong { color: var(--caution); }
+.zb-dim .zb-cards, .zb-dim .zb-detail { opacity: .8; }
+.zb-explain { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-1); color: var(--text-muted); font-size: var(--fs-2); }
+.zb-explain p { margin: 0; max-width: 78ch; } .zb-explain strong { color: var(--text); }
+.zb-explain button { flex: none; min-height: 30px; }
 .zb-sub { margin: 0; color: var(--text-muted); font-size: var(--fs-2); }
 .zb-panel { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-1); min-width: 0; }
 .zb-panel > h3 { display: flex; justify-content: space-between; gap: var(--space-2); margin: 0; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); color: var(--text-muted); font: 500 var(--fs-1) var(--font-mono); text-transform: uppercase; letter-spacing: .04em; }
@@ -27,7 +32,11 @@
 .zb-counts b { display: block; font: 500 var(--fs-6) / 1 var(--font-mono); }
 .pos { color: var(--positive); } .neg { color: var(--negative); }
 .zb-swarm, .zb-flow svg { display: block; width: 100%; height: auto; }
-.zb-swarm text, .zb-flow text, .zb-chart text { font: 10px var(--font-mono); fill: var(--text-muted); }
+.zb-swarm text, .zb-flow text { font: 11px var(--font-mono); fill: var(--text-muted); }
+.zb-chart text { font: 12px var(--font-mono); fill: var(--text-muted); }
+.zb-swarm .zb-pick { font: 600 13px var(--font-ui); fill: var(--text); }
+.zb-scroll { overflow-x: auto; contain: inline-size; max-width: 100%; }      /* the wide chart scrolls inside the panel and never widens the page */
+.zb-scroll > svg { min-width: 700px; }
 .zb-sectors { display: flex; gap: var(--space-2); overflow-x: auto; padding: var(--space-1) var(--space-4) var(--space-4); }
 .zb-sector { flex: 0 0 140px; padding: 6px var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
 .zb-sector b { display: flex; justify-content: space-between; gap: 6px; font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .03em; }
@@ -44,7 +53,7 @@
 @media (prefers-reduced-motion: reduce) { .zb-flow .fl { animation: none; } }
 
 /* board */
-.zb-grid { display: grid; grid-template-columns: minmax(0, 560px) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.zb-grid { display: grid; grid-template-columns: minmax(0, 500px) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
 @media (max-width: 1100px) { .zb-grid { grid-template-columns: minmax(0, 1fr); } }
 .zb-side { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .zb-side + .zb-side { margin-top: var(--space-3); }
@@ -67,12 +76,15 @@
 .zb-pc { font: 500 var(--fs-2) var(--font-mono); }
 .zb-rk { margin-left: auto; padding: 0 5px; font: 500 var(--fs-1) var(--font-mono); border: 1px solid currentColor; border-radius: var(--radius-sm); }
 .bull .zb-rk { color: var(--positive); } .bear .zb-rk { color: var(--negative); }
-.zb-dots { display: flex; gap: 3px; padding: 5px var(--space-2) 0; }
+.zb-dots { display: flex; align-items: center; gap: 3px; padding: 5px var(--space-2) 0; }
+.zb-dots-n { margin-left: 5px; color: var(--text-faint); font: var(--fs-1) var(--font-mono); white-space: nowrap; }
 .zb-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); }
 .bull .zb-dots i.on { background: var(--positive); } .bear .zb-dots i.on { background: var(--negative); }
 .zb-card svg { display: block; width: 100%; height: auto; }
 .zb-card.first svg { max-height: 190px; }
 .zb-info { display: flex; justify-content: space-between; gap: 6px; padding: 0 var(--space-2) 7px; color: var(--text-muted); font-size: var(--fs-1); }
+.zb-info span { white-space: nowrap; }
+.zb-card:not(.first) .zb-info { flex-direction: column; gap: 1px; }
 .zb-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 var(--space-2) var(--space-2); }
 .zb-chip { padding: 1px 8px; color: var(--text-muted); font: 500 var(--fs-1) var(--font-mono); border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--surface-2); }
 .zb-empty { margin: 0; padding: var(--space-4); color: var(--text-muted); font-size: var(--fs-2); }
@@ -90,11 +102,11 @@
 .zb-dtop h3 { margin: 0; font-size: var(--fs-5); letter-spacing: -.3px; }
 .zb-dtop small { display: block; color: var(--text-muted); font-size: var(--fs-2); }
 .zb-spark { width: 150px; height: 34px; margin-left: auto; }
-.zb-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--space-7); margin: 0; padding: var(--space-2) var(--space-4); font-size: 12.5px; }
+.zb-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--space-5); margin: 0; padding: var(--space-2) var(--space-4); font-size: 12.5px; }
 @media (max-width: 560px) { .zb-stats { grid-template-columns: 1fr; } }
 .zb-stats div { display: flex; justify-content: space-between; gap: var(--space-3); padding: 3px 0; border-bottom: 1px solid var(--border); }
-.zb-stats dt { color: var(--text-muted); font: 500 var(--fs-1) var(--font-mono); letter-spacing: .04em; text-transform: uppercase; }
-.zb-stats dd { margin: 0; font-family: var(--font-mono); text-align: right; }
+.zb-stats dt { color: var(--text-muted); font: 500 var(--fs-2) var(--font-ui); white-space: nowrap; }
+.zb-stats dd { margin: 0; font-family: var(--font-mono); text-align: right; white-space: nowrap; }
 .zb-status { padding: 1px 8px; font: 600 var(--fs-1) var(--font-mono); letter-spacing: .04em; text-transform: uppercase; border: 1px solid; border-radius: var(--radius-pill); }
 .zb-status.fresh { color: var(--positive); border-color: var(--positive-line); background: var(--positive-soft); }
 .bear .zb-status.fresh { color: var(--negative); border-color: var(--negative-line); background: var(--negative-soft); }
@@ -120,9 +132,10 @@
 
 /* tables */
 .zb-table-wrap { overflow-x: auto; }
-.zb-table { width: 100%; border-collapse: collapse; font-size: var(--fs-2); }
+.zb-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-2); }
+.zb-table th:first-child, .zb-table td:first-child { width: 150px; }
 .zb-table th { padding: var(--space-2) var(--space-3); color: var(--text-faint); font: 500 var(--fs-1) var(--font-mono); text-align: left; text-transform: uppercase; white-space: nowrap; border-bottom: 1px solid var(--border); }
-.zb-table td { padding: var(--space-2) var(--space-3); color: var(--text-muted); vertical-align: top; border-bottom: 1px solid var(--border); }
+.zb-table td { padding: var(--space-2) var(--space-3); color: var(--text-muted); vertical-align: top; border-bottom: 1px solid var(--border); white-space: normal; overflow-wrap: anywhere; font-family: var(--font-ui); }
 .zb-table td:first-child { color: var(--text); font-weight: 600; white-space: nowrap; }
 .zb-reason { padding: 1px 7px; font: 600 var(--fs-1) var(--font-mono); text-transform: uppercase; border: 1px solid var(--caution-line); border-radius: var(--radius-pill); background: var(--caution-soft); color: var(--caution); }
 .zb-hidden-list { margin: 0; padding: var(--space-3) var(--space-4) var(--space-4); list-style: none; color: var(--text-muted); font-size: var(--fs-2); }
@@ -139,3 +152,25 @@
 .zb-chart.interactive { cursor: grab; touch-action: pan-y; user-select: none; }
 .zb-chart.interactive:active { cursor: grabbing; }
 .zb-chart.interactive:focus-visible { outline: 3px solid var(--caution); outline-offset: 2px; }
+
+.zb-open { margin-left: var(--space-2); min-height: 30px; white-space: nowrap; }
+.zb-head .eyebrow { margin: 0; }
+
+@media (max-width: 640px) {
+  .zb-badges { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 2px; }
+  .zb-badge { white-space: nowrap; flex: none; }
+  .zb-tools { margin-left: 0; width: 100%; }
+  .zb-seg { width: 100%; } .zb-seg button { flex: 1; padding: 0 var(--space-2); white-space: nowrap; }
+  .zb-tools .secondary-button { width: 100%; }
+  .zb-sidehead small { display: none; }
+  .zb-pulse-top { gap: var(--space-2) var(--space-4); }
+  .zb-big { font-size: var(--fs-4); }
+  .zb-counts { width: 100%; margin-left: 0; justify-content: space-between; text-align: left; }
+  .zb-sectors { mask-image: linear-gradient(to right, black 88%, transparent); }
+  .zb-dtop { flex-wrap: wrap; } .zb-spark { display: none; } .zb-open { margin-left: auto; }
+  .zb-explain { flex-direction: column; }
+  .zb-table, .zb-table tbody, .zb-table tr, .zb-table td { display: block; width: 100%; }
+  .zb-table thead { display: none; }
+  .zb-table td:first-child { width: 100%; padding-bottom: 0; border-bottom: 0; }
+  .zb-table tr { border-bottom: 1px solid var(--border); }
+}
