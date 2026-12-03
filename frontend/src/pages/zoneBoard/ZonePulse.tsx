@@ -42,7 +42,7 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
   useEffect(() => { setT(lastIdx); }, [lastIdx]);
   useEffect(() => {
     if (!playing) return undefined;
-    const id = window.setInterval(() => setT((cur) => Math.min(lastIdx, cur + 1)), 70);
+    const id = window.setInterval(() => setT((cur) => Math.min(lastIdx, cur + 3)), 70);
     return () => window.clearInterval(id);
   }, [playing, lastIdx]);
   useEffect(() => { if (playing && t >= lastIdx) setPlaying(false); }, [playing, t, lastIdx]);
@@ -75,7 +75,7 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
     <div className="zb-flow">
       <div className="zb-scroll"><svg viewBox={`0 0 900 ${H}`} role="img" aria-label="Each stock's move from its open as a string; the strongest and weakest strings flow into ranked cards on the right">
         {[-4, -2, 0, 2, 4].map((g) => <g key={g}><line x1={x0} x2={x1} y1={Y(g)} y2={Y(g)} stroke="var(--border)" strokeWidth={g === 0 ? 1.4 : 1} strokeDasharray={g === 0 ? undefined : '2 4'} /><text x={x0 - 6} y={Y(g) + 3} textAnchor="end">{g > 0 ? '+' : ''}{g}%</text></g>)}
-        {grid.map((label, i) => (label.endsWith(':15') && i % 12 === 0 ? <text key={label} x={X(i)} y={H - 4} textAnchor="middle">{label}</text> : null))}
+        {grid.map((label, i) => (label.endsWith(':15') && i % 60 === 0 ? <text key={label} x={X(i)} y={H - 4} textAnchor="middle">{label}</text> : null))}
         {view.at.map((p) => <path key={p.symbol} d={view.d(p)} fill="none" stroke={(p.p[t] as number) >= 0 ? 'var(--positive)' : 'var(--negative)'} strokeOpacity={0.24} strokeWidth={0.8} />)}
         {[...view.rk.slice(0, 20), ...view.rk.slice(-20)].map((p) => <path key={`f${p.symbol}`} className={`fl ${(p.p[t] as number) >= 0 ? 'up' : 'dn'}`} d={view.d(p)} />)}
         {view.win.map((p, i) => card(p, 20 + i * 27, true))}
@@ -88,7 +88,7 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
         <input type="range" min={0} max={lastIdx} value={t} aria-label="Replay time" onChange={(e) => { setPlaying(false); setT(Number(e.target.value)); }} />
         <span>Replay to {grid[t] ?? '—'} IST</span>
       </div>
-      <p className="zb-sub zb-ctl">Each string is one stock's move from its open, from completed 5-minute candles. Beads move along the 20 strongest and 20 weakest strings into the 10 top and 10 bottom ranked cards, which re-rank at the replay time. Stocks with no candle at that time are left out.</p>
+      <p className="zb-sub zb-ctl">Each string is one stock's move from its open, from completed 1-minute candles (a minute with no trade carries the last close). Beads move along the 20 strongest and 20 weakest strings into the 10 top and 10 bottom ranked cards, which re-rank at the replay time. Stocks with no candle at that time are left out.</p>
     </div>
   );
 }

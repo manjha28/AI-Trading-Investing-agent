@@ -24,7 +24,8 @@ from app.models import BrokerCredential, Instrument, User, UserMarketDataSetting
 logger = logging.getLogger("zone_live_refresh")
 IST = ZoneInfo("Asia/Kolkata")
 OPEN, CLOSE_PLUS = time(9, 15), time(15, 36)       # the last pass runs a few minutes after the close so the final candles are stored
-CYCLE_MINUTES = 5                                  # the board shows 5-minute candles: one pass per candle close is enough, and a pass per minute exceeded Dhan's data limits (about 5 requests a second, 100,000 a day)
+CYCLE_MINUTES = 2                                  # shown stocks every 2 minutes (the Flow replay is 1-minute). A pass per minute over every stock exceeded Dhan's data limits (about 5 requests a second, 100,000 a day)
+HIDDEN_EVERY = 3                                   # stocks the board currently hides are refreshed on every third pass
 CYCLE_DELAY_SECONDS = 15                           # after the boundary, so the last minute of the candle is complete at the provider
 MIN_REQUEST_GAP = 0.28                             # at most about 3.5 requests a second across all workers
 WORKERS = 4
@@ -70,11 +71,11 @@ def _dhan_user(db: Session) -> User | None:
                      .where(User.email_verified.is_(True), UserMarketDataSettings.selected_provider == "dhan", BrokerCredential.broker == "dhan").order_by(User.created_at).limit(1))
 
 
-def board_instruments(db: Session) -> list[UUID]:
+def board_instruments(db: Session, include_hidden: bool = True) -> list[UUID]:
     """The stocks worth refreshing: every stock the board has seen in its recent window, shown or hidden (a hidden one may come back). New listings join after the next nightly pass."""
     from app.services import zone_board as zb
     b = zb.get_board(db)
-    symbols = {s for s in b["stocks"]} | {h["symbol"] for h in b["hidden"]}
+    symbols = {s for s in b["stocks"]} | ({h["symbol"] for h in b["hidden"]} if include_hidden else set())
     if not symbols:
         return []
     rows = db.execute(select(Instrument.id, Instrument.symbol).where(Instrument.symbol.in_(symbols), Instrument.instrument_kind == "stock")).all()
@@ -111,7 +112,7 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
     return {"done": done, "failed": failed}
 
 
-def run_cycle(now: datetime | None = None, first_of_day: bool = False) -> dict[str, Any] | None:
+def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_hidden: bool = True) -> dict[str, Any] | None:
     """One pass. None when no Dhan data user exists. Rebuilds the board cache at the end so the next request is instant."""
     from app.db import engine
     from app.services import zone_board as zb
@@ -122,7 +123,7 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False) -> dict[s
         if user is None:
             return None
         user_id = user.id
-        ids = board_instruments(db)
+        ids = board_instruments(db, include_hidden)
     start, end = window(now, first_of_day)
     totals = {"done": 0, "failed": 0}
     if ids:
@@ -139,13 +140,15 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False) -> dict[s
 
 async def zone_live_refresh_loop() -> None:
     first_done: date | None = None
+    passes = 0
     while True:
         wait = 30.0
         try:
             now = datetime.now(timezone.utc)
             if in_session(now):
                 today = now.astimezone(IST).date()
-                result = await asyncio.to_thread(run_cycle, now, first_done != today)
+                result = await asyncio.to_thread(run_cycle, now, first_done != today, first_done != today or passes % HIDDEN_EVERY == 0)
+                passes += 1
                 if result is not None:
                     first_done = today
                     logger.warning("zone_live_cycle %s", result)

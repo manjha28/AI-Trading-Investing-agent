@@ -18,7 +18,7 @@ from app.services import zone_context as zc
 router = APIRouter(prefix="/zone-board", tags=["zone-board"])
 Universe = Literal["all", "fno", "held"]
 HIDDEN_EXAMPLES = 12
-GRID = [f"{(555 + 5 * i) // 60:02d}:{(555 + 5 * i) % 60:02d}" for i in range(zb.SESSION_SLOTS)]
+GRID = [f"{(555 + i) // 60:02d}:{(555 + i) % 60:02d}" for i in range(zb.SESSION_SLOTS)]
 
 
 def held_symbols(db: Session, user_id: UUID) -> set[str]:
@@ -88,3 +88,19 @@ def stock(symbol: str, active_session: UserSession = Depends(require_verified_se
     d = s["_detail"]
     return {"label": zb.DISCLAIMER, "state": b["state"], "params": b["params"], "symbol": s["symbol"], "instrument_id": s["instrument_id"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": sym in held,
             "last": s["last"], "day_open": s["day_open"], "change_pct": s["change_pct"], "vwap_last": s["vwap"], "live_zones": s["zones"], "context": zc.attach(db, [s["symbol"]], _session(b), {s["symbol"]} if s["fno"] else set())[s["symbol"]], **d}
+
+
+@router.get("/patterns")
+def patterns(active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Pattern monitor results (delivery %, futures OI change, volatility, latest result kind versus the price afterwards, swing and positional). Hypothetical research on stored data, shared market data,
+    never part of a portfolio figure. Read-only. Decision support, not investment advice."""
+    from app.services import pattern_monitor as pm
+    s = pm.summary(db)
+    reads = pm.todays_reads(db)
+    live = {(x["horizon"], tuple((p["factor"], p["level"]) for p in x["pattern"])) for x in s["patterns"] if x["status"] == "validated"}
+    matches = []
+    for r in reads["stocks"]:
+        for h, key in live:
+            if all(r.get(f) == lv for f, lv in key):
+                matches.append({"symbol": r["symbol"], "horizon": h, "pattern": [f"{f}={lv}" for f, lv in key]})
+    return {"disclaimer": zb.DISCLAIMER, **s, "as_of": reads["as_of"], "matches": matches[:50]}

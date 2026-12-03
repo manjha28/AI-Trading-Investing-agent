@@ -36,7 +36,7 @@ from app.services.trading_calendar import TRADING, UNKNOWN, classify_day
 IST = ZoneInfo("Asia/Kolkata")
 DISCLAIMER = "Decision support, not investment advice. Zones are context, not signals or orders; hypothetical, never real portfolio P&L."
 CACHE_SECONDS = 90
-SESSION_SLOTS = 75                       # 09:15 .. 15:25 five-minute candles
+SESSION_SLOTS = 375                      # 09:15 .. 15:29 one-minute candles (the Flow replay); zones and cards still use 5-minute candles
 
 
 @dataclass(frozen=True)
@@ -184,12 +184,30 @@ def _zone_json(z: dict[str, Any], times: list[pd.Timestamp], last: float, checks
     dist = ((last - z["hi"]) if bull else (z["lo"] - last)) / last * 100
     out = {"direction": "bullish" if bull else "bearish", "lo": px(z["lo"]), "hi": px(z["hi"]), "status": z["status"], "zone_index": z["bar"] - start, "impulse_index": z["impulse"] - start, "touch_index": None if z["touch"] is None else z["touch"] - start,
            "zone_time": times[z["bar"]].isoformat(), "impulse_time": times[z["impulse"]].isoformat(),
-           "touch_time": None if z["touch"] is None else times[z["touch"]].isoformat(), "age_candles": n - 1 - z["bar"], "distance_pct": pct(max(0.0, dist)), "inside": bool(z["lo"] <= last <= z["hi"]),
+           "touch_time": None if z["touch"] is None else times[z["touch"]].isoformat(), "age_candles": n - 1 - z["bar"], "distance_pct": pct(max(0.0, dist)),
+           "distance_atr": pct(max(0.0, (last - z["hi"]) if bull else (z["lo"] - last)) / z["atr"], 1) if z["atr"] else None, "inside": bool(z["lo"] <= last <= z["hi"]),
            "invalidation": px(z["lo"] if bull else z["hi"]), "atr": px(z["atr"]), "impulse_range": px(z["range"]), "range_x_atr": pct(z["range"] / z["atr"]) if z["atr"] else None,
            "break_level": px(z["break_level"]), "volume_x": pct(z["vol_x"]) if z["vol_x"] is not None else None}
     if checks is not None:
         out["checks"] = checks
         out["passed"] = sum(1 for x in checks if x["pass"])
+    return out
+
+
+def _minute_path(today1: pd.DataFrame, day_open: float) -> list[float | None]:
+    """Move from the day's open at each completed 1-minute close, one slot per minute from 09:15. A minute with no trade carries the last close forward (the price did not change); slots before the first bar and after the last stored bar stay unknown."""
+    t = today1["time"].dt.tz_convert(IST)
+    slots = ((t.dt.hour * 60 + t.dt.minute) - 555).to_numpy()
+    closes = today1["close"].to_numpy(dtype=float)
+    out: list[float | None] = [None] * SESSION_SLOTS
+    for k, c in zip(slots, closes):
+        if 0 <= k < SESSION_SLOTS:
+            out[int(k)] = pct((c / day_open - 1) * 100, 3)
+    seen = [i for i, v in enumerate(out) if v is not None]
+    if seen:
+        for i in range(seen[0], seen[-1] + 1):
+            if out[i] is None:
+                out[i] = out[i - 1]
     return out
 
 
@@ -233,8 +251,7 @@ def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG) -> dict[str, Any]
             zj["reward_risk"] = round(reward / risk, 1) if risk > 0 and reward > 0 else None       # geometry only: distance to the next level over distance to the invalidation
             live["bullish" if d > 0 else "bearish"] = zj
     day_open = float(so[0])
-    path = [pct((x / day_open - 1) * 100, 3) for x in sc]
-    path += [None] * (SESSION_SLOTS - len(path))
+    path = _minute_path(today1, day_open)
     p_clean = None if prof is None else {k: v_ for k, v_ in prof.items() if not k.startswith("_")}
     card = {"last": px(last), "day_open": px(day_open), "change_pct": pct((last / day_open - 1) * 100), "vwap": px(vw[-1]), "zones": live, "path": path[:SESSION_SLOTS]}
     detail = {"session_date": str(session), "candles": [{"t": times[start + i].isoformat(), "o": px(so[i]), "h": px(sh[i]), "l": px(sl[i]), "c": px(sc[i]), "v": int(sv[i])} for i in range(len(sc))],

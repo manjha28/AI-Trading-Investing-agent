@@ -1,7 +1,7 @@
 import { Activity, Bitcoin, TrendingUp, BookOpen, CircleAlert, Landmark, Layers, LogOut, PanelLeftClose, PanelLeftOpen, ShieldCheck, Target, Wallet } from 'lucide-react';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { GettingStarted, TodayPanel } from './components/OverviewToday';
+import { GettingStarted } from './components/OverviewToday';
 import { apiRequest } from './api';
 import { marketStatusLabel } from './lib/priceStates';
 import { useExecutionState } from './hooks/useExecutionState';
@@ -297,10 +297,6 @@ export default function App() {
                 else if (target === 'portfolio') document.querySelector('main form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 else setActiveView(target);
               }}
-            />
-            <TodayPanel
-              onOpenResearch={(id) => { setResearchFocus((cur) => ({ instrumentId: id, nonce: (cur?.nonce ?? 0) + 1 })); setActiveView('research'); }}
-              onSeeAll={() => setActiveView('research')}
             />
           </>
         )}

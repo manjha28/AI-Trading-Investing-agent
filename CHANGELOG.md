@@ -352,3 +352,9 @@
 - Zone board stays live in the session: a once-a-minute refresh of completed 1-minute candles for the board's stocks (read-only Dhan data) and a pre-built board cache so requests are instant.
 - Zone board review fixes: readable light-theme banner, wrapping data table, larger chart labels, chart-first detail, tidier stats, tappable dots strip, mobile layout, how-to-read note, stale-OI hiding, Not-live banner and a link to the stock page.
 - Audit follow-ups: security headers on every response, app-wide error boundaries, Overview Today's-research panel with getting-started checklist and track-record line, one-chip unknown execution status, hollow-candle/ring-dot gain-loss cue, vendor chunk split, disk-usage Telegram alert.
+- 2026-12-02: Positioning lens (delivery % + futures OI, context only, not in the evidence score) added to the stock verdict card; verdict run now feeds it.
+- 2026-12-02: positioning_downgrade_enabled flag (off): a negative positioning lens turns buy_now into buy_on_trigger, never upgrades; shadow record stored with every verdict; scripts/positioning_replay.py measures it on stored candles.
+- 2026-12-02: Zone board type sizes aligned to the app scale; delivery-% event study (no predictive pattern) in reports/.
+- 2026-12-03: pattern monitor (migration 0085, nightly), zone placebo and positioning replay results in reports/; Zone board badge now states the placebo result.
+- 2026-12-03: zone board live refresh now one paced pass per 5-minute candle (was 376 calls/min, tripped Dhan limits); Overview no longer shows track record; nav leaves #forward-record.
+- 2026-12-03: Flow replay uses 1-minute candles (10 winners/10 losers); Today's research removed from Overview; zone refresh every 2 min for shown stocks.
