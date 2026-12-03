@@ -47,14 +47,14 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
   }, [playing, lastIdx]);
   useEffect(() => { if (playing && t >= lastIdx) setPlaying(false); }, [playing, t, lastIdx]);
 
-  const H = 330, x0 = 56, x1 = 640, cx = 694, cw = 196, y0 = H / 2;
+  const H = 560, x0 = 56, x1 = 640, cx = 694, cw = 196, y0 = H / 2;
   const X = (i: number) => x0 + (i / Math.max(1, T - 1)) * (x1 - x0);
   const Y = (v: number) => y0 - (clamp(v, 4.2) / 4.2) * (H / 2 - 18);
   const view = useMemo(() => {
     const at = paths.filter((p) => p.p[t] !== null && p.p[t] !== undefined);
     const rk = [...at].sort((a, b) => (b.p[t] as number) - (a.p[t] as number));
     const d = (p: Board['paths'][number]) => p.p.slice(0, t + 1).map((v, i) => (v === null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`)).filter(Boolean).map((s, i) => `${i ? 'L' : 'M'}${s}`).join('');
-    return { rk, at, d, win: rk.slice(0, 6), los: rk.slice(-6).reverse() };
+    return { rk, at, d, win: rk.slice(0, 10), los: rk.slice(-10).reverse() };
   }, [paths, t]);
   const link = (a: number, b: number, cy: number) => `M${a.toFixed(1)},${b.toFixed(1)} C${(a + 46).toFixed(1)},${b.toFixed(1)} ${cx - 46},${cy} ${cx},${cy}`;
   const card = (p: Board['paths'][number], cy: number, up: boolean) => {
@@ -77,7 +77,7 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
         {[-4, -2, 0, 2, 4].map((g) => <g key={g}><line x1={x0} x2={x1} y1={Y(g)} y2={Y(g)} stroke="var(--border)" strokeWidth={g === 0 ? 1.4 : 1} strokeDasharray={g === 0 ? undefined : '2 4'} /><text x={x0 - 6} y={Y(g) + 3} textAnchor="end">{g > 0 ? '+' : ''}{g}%</text></g>)}
         {grid.map((label, i) => (label.endsWith(':15') && i % 12 === 0 ? <text key={label} x={X(i)} y={H - 4} textAnchor="middle">{label}</text> : null))}
         {view.at.map((p) => <path key={p.symbol} d={view.d(p)} fill="none" stroke={(p.p[t] as number) >= 0 ? 'var(--positive)' : 'var(--negative)'} strokeOpacity={0.24} strokeWidth={0.8} />)}
-        {[...view.rk.slice(0, 16), ...view.rk.slice(-16)].map((p) => <path key={`f${p.symbol}`} className={`fl ${(p.p[t] as number) >= 0 ? 'up' : 'dn'}`} d={view.d(p)} />)}
+        {[...view.rk.slice(0, 20), ...view.rk.slice(-20)].map((p) => <path key={`f${p.symbol}`} className={`fl ${(p.p[t] as number) >= 0 ? 'up' : 'dn'}`} d={view.d(p)} />)}
         {view.win.map((p, i) => card(p, 20 + i * 27, true))}
         {view.los.map((p, i) => card(p, H - 20 - i * 27, false))}
         <line x1={X(t)} x2={X(t)} y1={8} y2={H - 14} stroke="var(--text-faint)" strokeDasharray="3 3" />
@@ -88,7 +88,7 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
         <input type="range" min={0} max={lastIdx} value={t} aria-label="Replay time" onChange={(e) => { setPlaying(false); setT(Number(e.target.value)); }} />
         <span>Replay to {grid[t] ?? '—'} IST</span>
       </div>
-      <p className="zb-sub zb-ctl">Each string is one stock's move from its open, from completed 5-minute candles. Beads move along the 16 strongest and 16 weakest strings into the ranked cards, which re-rank at the replay time. Stocks with no candle at that time are left out.</p>
+      <p className="zb-sub zb-ctl">Each string is one stock's move from its open, from completed 5-minute candles. Beads move along the 20 strongest and 20 weakest strings into the 10 top and 10 bottom ranked cards, which re-rank at the replay time. Stocks with no candle at that time are left out.</p>
     </div>
   );
 }

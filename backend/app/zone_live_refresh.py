@@ -101,7 +101,7 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
             if instrument is None:
                 continue
             _pace()
-            asked_until = max(start + timedelta(minutes=1), datetime.now(timezone.utc).replace(second=0, microsecond=0))   # fresh per call: a candle completing after a frozen end would be returned and rejected as out of range, tripping the breaker
+            asked_until = max(start + timedelta(minutes=1), datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=2))   # fresh per call, padded: Dhan can return a candle stamped at the window end, which the strict range check rejects as out of range and counts toward the circuit breaker. Unfinished candles are still dropped by the completeness filter
             reason = history_backfill._sync(md, db, user, provider, instrument, start, asked_until, "1m", 500)
             if reason:
                 failed += 1
