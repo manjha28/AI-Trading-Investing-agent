@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Board, Pulse, SectorRow } from './types';
-import { signed } from './types';
+import { signed, useSvgFont } from './types';
 
 const AXIS = 4;                                                  // the strip spans -4% .. +4%
 const clamp = (x: number, m: number) => Math.max(-m, Math.min(m, x));
@@ -8,6 +8,7 @@ const clamp = (x: number, m: number) => Math.max(-m, Math.min(m, x));
 function Swarm({ points }: { points: Pulse['points'] }) {
   const [pick, setPick] = useState<string | null>(null);
   const W = 900, H = 150, x0 = 40, x1 = 860, axis = 112, R = 4.2, GAP = 9.5;
+  const font = useSvgFont(W);
   const X = (p: number) => x0 + ((clamp(p, AXIS) + AXIS) / (2 * AXIS)) * (x1 - x0);
   const bins: Record<number, number> = {};
   const dots = [...points].sort((a, b) => a.pct - b.pct).map((p) => {
@@ -18,7 +19,7 @@ function Swarm({ points }: { points: Pulse['points'] }) {
   const chosen = dots.find((d) => d.symbol === pick) ?? null;
   return (
     <div className="zb-scroll">
-      <svg className="zb-swarm" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Every stock in the universe as a dot at its move from the day's open, from minus 4 to plus 4 percent. Select a dot to read its symbol.">
+      <svg className="zb-swarm" ref={font.ref} style={font.style} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Every stock in the universe as a dot at its move from the day's open, from minus 4 to plus 4 percent. Select a dot to read its symbol.">
         <text x={x0} y={18} className="zb-pick">{chosen ? `${chosen.symbol}  ${signed(chosen.pct)}` : 'Select a dot to see the stock'}</text>
         <text x={x1} y={18} textAnchor="end">filled dot = up from open · ring = down from open</text>
         <line x1={x0} x2={x1} y1={axis} y2={axis} stroke="var(--border-strong)" strokeWidth={1.5} />
@@ -36,6 +37,7 @@ function Swarm({ points }: { points: Pulse['points'] }) {
 
 function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
   const T = grid.length;
+  const font = useSvgFont(900);
   const lastIdx = useMemo(() => paths.reduce((m, p) => { for (let i = p.p.length - 1; i >= 0; i -= 1) if (p.p[i] !== null) return Math.max(m, i); return m; }, 0), [paths]);
   const [t, setT] = useState(lastIdx);
   const [playing, setPlaying] = useState(false);
@@ -73,7 +75,7 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
   };
   return (
     <div className="zb-flow">
-      <div className="zb-scroll"><svg viewBox={`0 0 900 ${H}`} role="img" aria-label="Each stock's move from its open as a string; the strongest and weakest strings flow into ranked cards on the right">
+      <div className="zb-scroll"><svg ref={font.ref} style={font.style} viewBox={`0 0 900 ${H}`} role="img" aria-label="Each stock's move from its open as a string; the strongest and weakest strings flow into ranked cards on the right">
         {[-4, -2, 0, 2, 4].map((g) => <g key={g}><line x1={x0} x2={x1} y1={Y(g)} y2={Y(g)} stroke="var(--border)" strokeWidth={g === 0 ? 1.4 : 1} strokeDasharray={g === 0 ? undefined : '2 4'} /><text x={x0 - 6} y={Y(g) + 3} textAnchor="end">{g > 0 ? '+' : ''}{g}%</text></g>)}
         {grid.map((label, i) => (label.endsWith(':15') && i % 60 === 0 ? <text key={label} x={X(i)} y={H - 4} textAnchor="middle">{label}</text> : null))}
         {view.at.map((p) => <path key={p.symbol} d={view.d(p)} fill="none" stroke={(p.p[t] as number) >= 0 ? 'var(--positive)' : 'var(--negative)'} strokeOpacity={0.24} strokeWidth={0.8} />)}

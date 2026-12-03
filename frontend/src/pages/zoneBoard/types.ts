@@ -1,9 +1,11 @@
+import { useCallback, useState } from 'react';
+
 export type Check = { key: string; label: string; pass: boolean | null };
 export type Level = { price: string; kind: string };
 export type Zone = {
   direction: 'bullish' | 'bearish'; lo: string; hi: string; status: 'fresh' | 'tested' | 'mitigated';
   zone_index: number; impulse_index: number; touch_index: number | null; zone_time: string; impulse_time: string; touch_time: string | null;
-  age_candles: number; distance_pct: number | null; inside: boolean; invalidation: string; atr: string | null; impulse_range: string | null;
+  age_candles: number; distance_pct: number | null; distance_atr?: number | null; inside: boolean; invalidation: string; atr: string | null; impulse_range: string | null;
   range_x_atr: number | null; break_level: string | null; volume_x: number | null;
   checks?: Check[]; passed?: number; next_level?: Level | null; reward_risk?: number | null;
 };
@@ -62,3 +64,16 @@ export function oiAgeDays(o: OpenInterest | null | undefined, session: string | 
 }
 /** OI is shown only when it is at most three days older than the board session; older figures would read as current positioning. */
 export const oiUsable = (o: OpenInterest | null | undefined, session: string | null | undefined) => { const a = oiAgeDays(o, session); return a !== null && a <= OI_MAX_AGE_DAYS; };
+
+/** One real text size for every SVG on the zone board: an SVG scales with its box, so a fixed font-size in its own units shows at a different size on each chart.
+ * Returns a ref for the <svg> and a style that sets --svg-fs to PX real pixels (PX x viewBox width / drawn width). */
+export function useSvgFont(viewW: number, px = 12) {
+  const [fs, setFs] = useState(px);
+  const ref = useCallback((el: SVGSVGElement | null) => {
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => { const w = el.getBoundingClientRect().width; if (w > 0) setFs(Math.round(((px * viewW) / w) * 100) / 100); });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewW, px]);
+  return { ref, style: { '--svg-fs': `${fs}px` } as React.CSSProperties };
+}

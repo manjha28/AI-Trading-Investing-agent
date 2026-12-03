@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Detail, Zone } from './types';
-import { groupIN, istTime, num } from './types';
+import { groupIN, istTime, num, useSvgFont } from './types';
 
 type Dir = 'bullish' | 'bearish';
 const MIN_VISIBLE = 12;
@@ -17,8 +17,16 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
   const drag = useRef<{ x: number; from: number } | null>(null);
   const [view, setView] = useState({ from: 0, n: N });
   const [hover, setHover] = useState<number | null>(null);
+  const font = useSvgFont(W);
+  const setSvg = useCallback((el: SVGSVGElement | null) => { svgRef.current = el; return font.ref(el); }, [font.ref]);
 
-  useEffect(() => { setView({ from: 0, n: N }); setHover(null); }, [detail.symbol, N]);
+  // Open on the order block, not the whole session: from 10 candles before it to the latest candle (at least 30 shown), so the candle and the impulse after it are readable.
+  useEffect(() => {
+    const zi = detail.live_zones[direction]?.zone_index ?? -1;
+    const from0 = zi >= 0 ? Math.max(0, Math.min(zi - 10, N - 30)) : 0;
+    setView({ from: from0, n: N - from0 });
+    setHover(null);
+  }, [detail.symbol, direction, N]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fit = useCallback((from: number, n: number) => {
     const nn = Math.max(Math.min(MIN_VISIBLE, N), Math.min(N, Math.round(n)));
@@ -117,6 +125,7 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
     `${istTime(c[hv].t)} IST${hNote ? ` · ${hNote}` : ''}`,
     `O ${groupIN(c[hv].o)}   H ${groupIN(c[hv].h)}`, `L ${groupIN(c[hv].l)}   C ${groupIN(c[hv].c)}`,
     `Vol ${c[hv].v.toLocaleString('en-IN')}`, `VWAP ${hVwap ? groupIN(hVwap) : '—'}`,
+    ...(primary && hv === primary.impulse_index ? [`Range ${primary.range_x_atr ?? '—'}× ATR · vol ${primary.volume_x ?? '—'}×`, `Closed past ${primary.break_level ? groupIN(primary.break_level) : '—'}`] : []),
   ];
   const tipW = 214, tipH = 17 * lines.length + 12;
   const tipX = hx + 14 + tipW > right ? hx - 14 - tipW : hx + 14;
@@ -132,7 +141,7 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
         <button type="button" onClick={() => zoomAt(1.4, from + Math.floor(n / 2))} aria-label="Zoom out" disabled={!zoomed}>−</button>
         <button type="button" onClick={() => setView({ from: 0, n: N })} disabled={!zoomed}>Reset</button>
       </div>
-      <svg ref={svgRef} className="zb-chart interactive" viewBox={`0 0 ${W} ${H}`} role="img" tabIndex={0} onKeyDown={key}
+      <svg ref={setSvg} style={font.style} className="zb-chart interactive" viewBox={`0 0 ${W} ${H}`} role="img" tabIndex={0} onKeyDown={key}
         aria-label={`${detail.symbol} completed 5-minute candles with VWAP and ${direction} zones. Arrow keys pan, plus and minus zoom, zero resets.`}
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={() => { if (!drag.current) setHover(null); }}>
         <defs><clipPath id={clip}><rect x={PL} y={PT - 4} width={PLOT_W} height={H - PT - PB + 4} /></clipPath></defs>
@@ -175,7 +184,14 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
               <text x={X(primary.zone_index) + 10} y={bull ? Y(num(primary.hi)) - 8 : Y(num(primary.lo)) + 16} fill="var(--text)" fontWeight={500}>OB {groupIN(bull ? primary.hi : primary.lo)}</text>
             </>
           )}
-          {primary && primary.impulse_index >= 0 && <text x={X(primary.impulse_index)} y={bull ? Y(g.h[primary.impulse_index]) - 6 : Y(g.l[primary.impulse_index]) + 14} textAnchor="middle">impulse</text>}
+          {primary && primary.impulse_index >= 0 && (
+            <>
+              <rect x={X(primary.impulse_index) - step / 2} y={PT} width={step} height={priceBottom - PT} fill={tone} fillOpacity={0.1} />
+              {primary.break_level && <line x1={X(Math.max(0, primary.impulse_index - 5)) - step / 2} x2={X(primary.impulse_index) + step / 2} y1={Y(num(primary.break_level))} y2={Y(num(primary.break_level))} stroke={tone} strokeWidth={1.2} strokeDasharray="2 2" />}
+              {primary.zone_index >= 0 && <line x1={X(primary.zone_index)} x2={X(primary.impulse_index)} y1={bull ? Y(g.l[primary.zone_index]) + 8 : Y(g.h[primary.zone_index]) - 8} y2={bull ? Y(g.l[primary.zone_index]) + 8 : Y(g.h[primary.zone_index]) - 8} stroke="var(--text-muted)" strokeWidth={1} />}
+              <text x={X(primary.impulse_index)} y={bull ? Y(g.h[primary.impulse_index]) - 6 : Y(g.l[primary.impulse_index]) + 16} textAnchor="middle" fill="var(--text)">impulse{primary.range_x_atr !== null ? ` ${primary.range_x_atr}×ATR` : ''}</text>
+            </>
+          )}
           {to >= N && (
             <>
               <circle cx={X(N - 1)} cy={yLast} r={7} fill="none" stroke={tone} strokeWidth={2} />

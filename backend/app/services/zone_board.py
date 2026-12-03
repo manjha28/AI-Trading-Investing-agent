@@ -379,13 +379,41 @@ def _params(cfg: ZoneConfig) -> dict[str, Any]:
 
 
 def get_board(db: Session, now: datetime | None = None) -> dict[str, Any]:
-    """The computed board, cached for ``CACHE_SECONDS`` (the computation reads every tracked stock's last two sessions). One build at a time; concurrent callers wait for it."""
+    """The computed board. Fresh for ``CACHE_SECONDS``; after that the OLD board is returned at once while one background thread rebuilds it (stale-while-revalidate),
+    so no request waits for the build and the web threads are not tied up. Only the very first call (nothing cached) waits. ``built_at`` on the board says how old it is."""
     with _lock:
-        if _cache["board"] is not None and _time.monotonic() - _cache["at"] < CACHE_SECONDS:
-            return _cache["board"]
+        board, age = _cache["board"], _time.monotonic() - _cache["at"]
+        if board is not None and age < CACHE_SECONDS:
+            return board
+        if board is not None:
+            if not _cache.get("building"):
+                _cache["building"] = True
+                threading.Thread(target=_rebuild, args=(now,), name="zone-board-rebuild", daemon=True).start()
+            return board
         board = build_board(db, now)
         _cache.update(at=_time.monotonic(), board=board)
         return board
+
+
+def refresh_now(db: Session, now: datetime | None = None) -> dict[str, Any]:
+    """Build a new board and swap it in; readers keep getting the previous board until the swap, so nobody waits for the build."""
+    board = build_board(db, now)
+    with _lock:
+        _cache.update(at=_time.monotonic(), board=board)
+    return board
+
+
+def _rebuild(now: datetime | None) -> None:
+    from app.db import engine
+    try:
+        with Session(engine) as db:
+            refresh_now(db, now)
+    except Exception:  # keep serving the old board; the next request after the window tries again
+        import logging
+        logging.getLogger(__name__).warning("zone board rebuild failed", exc_info=True)
+    finally:
+        with _lock:
+            _cache["building"] = False
 
 
 def clear_cache() -> None:

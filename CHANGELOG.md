@@ -358,3 +358,4 @@
 - 2026-12-03: pattern monitor (migration 0085, nightly), zone placebo and positioning replay results in reports/; Zone board badge now states the placebo result.
 - 2026-12-03: zone board live refresh now one paced pass per 5-minute candle (was 376 calls/min, tripped Dhan limits); Overview no longer shows track record; nav leaves #forward-record.
 - 2026-12-03: Flow replay uses 1-minute candles (10 winners/10 losers); Today's research removed from Overview; zone refresh every 2 min for shown stocks.
+- Zone board: board rebuild no longer blocks requests (serves the previous board while rebuilding); chart opens zoomed on the order block with the impulse candle and break level marked; one real 12px text size across chart, swarm and Flow.

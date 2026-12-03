@@ -132,9 +132,8 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
                 totals["done"] += r["done"]
                 totals["failed"] += r["failed"]
     fetched = _time.monotonic() - t0
-    zb.clear_cache()
     with Session(engine) as db:
-        zb.get_board(db)
+        zb.refresh_now(db)
     return {"instruments": len(ids), **totals, "fetch_seconds": round(fetched, 1), "total_seconds": round(_time.monotonic() - t0, 1)}
 
 
