@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { apiRequest } from '../api';
-import { TrackRecord } from './TrackRecord';
 
 type Bucket = 'buy' | 'setup_waiting' | 'radar' | 'hold' | 'no_new_entry' | 'stale_data' | 'not_enough_data';
 type TodayRow = { instrument_id: string; symbol: string; name: string; held: boolean; action: string; price?: { change_pct: string | null; stale: boolean } | null };
@@ -72,7 +71,6 @@ export function TodayPanel({ onOpenResearch, onSeeAll }: { onOpenResearch: (inst
         </div>
       )}
       {report && needsCare > 0 && <p className="today-care">{needsCare} stock{needsCare === 1 ? '' : 's'} on your lists {needsCare === 1 ? 'is' : 'are'} not actionable today (no new entry, old data, or not enough data). <button type="button" className="text-button" onClick={onSeeAll}>See why</button></p>}
-      <TrackRecord />
       <p className="today-foot">Decision support, not investment advice.</p>
     </section>
   );

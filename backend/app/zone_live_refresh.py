@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time as _time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone
@@ -23,9 +24,33 @@ from app.models import BrokerCredential, Instrument, User, UserMarketDataSetting
 logger = logging.getLogger("zone_live_refresh")
 IST = ZoneInfo("Asia/Kolkata")
 OPEN, CLOSE_PLUS = time(9, 15), time(15, 36)       # the last pass runs a few minutes after the close so the final candles are stored
-CYCLE_SECONDS = 60
+CYCLE_MINUTES = 5                                  # the board shows 5-minute candles: one pass per candle close is enough, and a pass per minute exceeded Dhan's data limits (about 5 requests a second, 100,000 a day)
+CYCLE_DELAY_SECONDS = 15                           # after the boundary, so the last minute of the candle is complete at the provider
+MIN_REQUEST_GAP = 0.28                             # at most about 3.5 requests a second across all workers
 WORKERS = 4
 OVERLAP_MINUTES = 12                               # each pass re-asks the last few minutes, so a missed pass or a short outage heals itself
+
+
+_gate = threading.Lock()
+_next_slot = 0.0
+
+
+def _pace() -> None:
+    """Spaces provider calls across all workers so a pass stays under Dhan's rate limit instead of tripping it and pausing everything."""
+    global _next_slot
+    with _gate:
+        now = _time.monotonic()
+        at = max(now, _next_slot)
+        _next_slot = at + MIN_REQUEST_GAP
+    if at > now:
+        _time.sleep(at - now)
+
+
+def seconds_to_next_pass(now: datetime) -> float:
+    """Seconds until CYCLE_DELAY_SECONDS after the next 5-minute boundary."""
+    local = now.astimezone(IST)
+    into = (local.minute % CYCLE_MINUTES) * 60 + local.second + local.microsecond / 1e6
+    return max(5.0, CYCLE_MINUTES * 60 - into + CYCLE_DELAY_SECONDS)
 
 
 def in_session(now: datetime) -> bool:
@@ -52,11 +77,13 @@ def board_instruments(db: Session) -> list[UUID]:
     symbols = {s for s in b["stocks"]} | {h["symbol"] for h in b["hidden"]}
     if not symbols:
         return []
-    return list(db.scalars(select(Instrument.id).where(Instrument.symbol.in_(symbols), Instrument.instrument_kind == "stock")))
+    rows = db.execute(select(Instrument.id, Instrument.symbol).where(Instrument.symbol.in_(symbols), Instrument.instrument_kind == "stock")).all()
+    shown = set(b["stocks"])
+    return [r.id for r in sorted(rows, key=lambda r: (r.symbol not in shown, r.symbol))]       # shown stocks first, so a slow pass still refreshes what is on screen
 
 
 def _chunk(ids: list[UUID], parts: int) -> list[list[UUID]]:
-    return [ids[i::parts] for i in range(parts) if ids[i::parts]]
+    return [ids[i::parts] for i in range(parts) if ids[i::parts]]      # round-robin keeps the shown stocks at the front of every worker's list
 
 
 def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime) -> dict[str, int]:
@@ -73,6 +100,7 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
             instrument = db.get(Instrument, iid)
             if instrument is None:
                 continue
+            _pace()
             reason = history_backfill._sync(md, db, user, provider, instrument, start, end, "1m", 500)
             if reason:
                 failed += 1
@@ -116,12 +144,11 @@ async def zone_live_refresh_loop() -> None:
             now = datetime.now(timezone.utc)
             if in_session(now):
                 today = now.astimezone(IST).date()
-                t0 = _time.monotonic()
                 result = await asyncio.to_thread(run_cycle, now, first_done != today)
                 if result is not None:
                     first_done = today
                     logger.warning("zone_live_cycle %s", result)
-                wait = max(5.0, CYCLE_SECONDS - (_time.monotonic() - t0))
+                wait = seconds_to_next_pass(datetime.now(timezone.utc))
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - retried at the next pass; the board shows its own freshness state meanwhile

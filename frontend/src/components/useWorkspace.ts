@@ -496,9 +496,17 @@ export function useWorkspace() {
   const [csvContent, setCsvContent] = useState('');
   const [csvPreview, setCsvPreview] = useState<CsvImportPreview | null>(null);
   const [importingCsv, setImportingCsv] = useState(false);
-  const [activeView, setActiveView] = useState<'overview' | 'journal' | 'market-data' | 'brokers' | 'alerts' | 'corporate-actions' | 'research' | 'signals' | 'crypto-delta' | 'market-watch' | 'zone-board'>(
+  const [activeView, setActiveViewRaw] = useState<'overview' | 'journal' | 'market-data' | 'brokers' | 'alerts' | 'corporate-actions' | 'research' | 'signals' | 'crypto-delta' | 'market-watch' | 'zone-board'>(
     () => new URLSearchParams(window.location.search).has('broker_connected') ? 'brokers' : viewFromHash(window.location.hash) ?? 'overview',
   );
+  const [, setRouteTick] = useState(0);
+  const setActiveView: typeof setActiveViewRaw = (value) => {    // choosing any page leaves the hidden forward-record page, even when it is the page already selected
+    if (window.location.hash === '#forward-record') {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/overview`);
+      setRouteTick((n) => n + 1);
+    }
+    setActiveViewRaw(value);
+  };
   useEffect(() => {                                              // keep the address in step with the page
     if (window.location.hash === '#forward-record') return;
     const wanted = `#/${activeView}`;
