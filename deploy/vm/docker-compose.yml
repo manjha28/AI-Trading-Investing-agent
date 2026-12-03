@@ -19,7 +19,7 @@ services:
     env_file:
       - path: /opt/nexus/postgres.env
         format: raw
-    command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-512MB}", "-c", "effective_cache_size=${PG_CACHE_SIZE:-2GB}", "-c", "max_connections=50"]
+    command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-512MB}", "-c", "effective_cache_size=${PG_CACHE_SIZE:-2GB}", "-c", "max_connections=50", "-c", "work_mem=${PG_WORK_MEM:-16MB}", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200"]
     shm_size: 256mb
     volumes: ["/opt/nexus/pgdata:/var/lib/postgresql/data"]
     healthcheck:
