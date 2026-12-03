@@ -101,7 +101,8 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
             if instrument is None:
                 continue
             _pace()
-            reason = history_backfill._sync(md, db, user, provider, instrument, start, end, "1m", 500)
+            asked_until = max(start + timedelta(minutes=1), datetime.now(timezone.utc).replace(second=0, microsecond=0))   # fresh per call: a candle completing after a frozen end would be returned and rejected as out of range, tripping the breaker
+            reason = history_backfill._sync(md, db, user, provider, instrument, start, asked_until, "1m", 500)
             if reason:
                 failed += 1
                 logger.warning("zone_live_failed symbol=%s reason=%s", instrument.symbol, reason[:100])
