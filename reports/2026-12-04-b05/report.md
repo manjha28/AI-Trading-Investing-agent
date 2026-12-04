@@ -39,3 +39,11 @@ See bottom section (filled after deploy).
 - Confidence number is always shown: amber "Early estimate" under 100 past setups, blue "Tested" at 100+, High/Medium/Low only when proven.
 - v1 vs v2 so far (22 Nov - 4 Dec, raw price change, overlapping, no costs): positional v1 buy -0.08% (365 signals) vs v2 buy +1.51% (23 signals, 14 stocks) vs all +0.12%. Not statistically settled.
 - Not done: Multibagger "Buy zone" chip and the Hold tile still use their own logic; the full backend suite did not finish within 590 s (one order-dependent failure passes alone).
+
+## Production check (4 Dec, commit 7bfed99 on branch b05-gates-quality-timing)
+- Deployed with deploy/vm/deploy.sh; /api/v1/healthz ok; migration head unchanged (0084, none added).
+- Flags now on: STOCK_VERDICT_ENABLED, PIPELINE_V2_ENABLED (backup of .env at /opt/nexus/.env.bak-b05). SWING_BUY_NOW_ENABLED stays off.
+- Shadow verdict run on production: 308 stocks, 181 s (356 s on the rerun, which overlapped other jobs); API container about 490 MB at rest, peak not measured. Result: swing 0 buys; positional 1 buy_now + 1 buy_on_trigger; long-term 0.
+- BHARTIARTL stage trail confirmed in the stored verdict (all three horizons not_now, reasons in plain words).
+- Live execution unchanged: DHAN_LIVE_EXECUTION_ENABLED=true and DELTA_LIVE_EXECUTION_ENABLED=true (deployment flags, as before); Dhan and Delta both disarmed; execute_live on 0 forward tests, 0 scanners.
+- Not verified: the browser pages themselves (only the API/stored data); v3 shadow rows appear after the next research run.
