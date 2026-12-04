@@ -45,6 +45,16 @@ export function shownBand(conf: Confidence): string | null {
   return w?.band_label && !/not yet separating|unproven/i.test(w.band_label) ? (w.band ?? w.band_label) : null;
 }
 
+/** Evidence tier of the confidence number: proven (band shown), tested (100+ past setups, not yet separating), early (under 100). Never the word "unproven": the number is always shown, coloured by how much evidence stands behind it. */
+export type ConfTier = { tier: 'proven' | 'tested' | 'early' | 'none'; label: string; cls: string };
+export function confTier(conf: Confidence | null | undefined): ConfTier {
+  const band = conf ? shownBand(conf) : null;
+  if (band) return { tier: 'proven', label: band, cls: bandClass(band) };
+  const n = Number(/based on\s+(\d+)/i.exec(conf?.win_confidence?.line ?? '')?.[1] ?? NaN);
+  if (!Number.isFinite(n)) return { tier: 'none', label: 'No history yet', cls: 'neutral' };
+  return n >= 100 ? { tier: 'tested', label: `Tested · ${n} setups`, cls: 'tested' } : { tier: 'early', label: `Early estimate · ${n} setups`, cls: 'early' };
+}
+
 /** "Win rate 50% · 118 past setups": the one short evidence chip; the full sentence lives in the Why fold. */
 export function evidenceChip(conf: Confidence | null | undefined): { text: string; title: string | undefined } | null {
   const w = conf?.win_confidence;
@@ -65,14 +75,14 @@ export function RankBadge({ conf }: { conf: Confidence }) {      // Nexus v2: a 
   </div>;
 }
 
-export function Ring({ score, band }: { score: number; band: string | null }) {
+export function Ring({ score, band, tier }: { score: number; band: string | null; tier?: ConfTier }) {
   const r = 26; const c = 2 * Math.PI * r;
-  return <div className={`rt-ring rt-ring-${band ? bandClass(band) : 'neutral'}`} role="img" aria-label={`Score ${Math.round(score)} out of 100, ${band ?? 'unproven'}`}>
+  return <div className={`rt-ring rt-ring-${band ? bandClass(band) : tier?.cls ?? 'neutral'}`} role="img" aria-label={`Score ${Math.round(score)} out of 100, ${band ?? tier?.label ?? 'no history yet'}`}>
     <div className="rt-ring-dial">
       <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r={r} className="rt-ring-bg" /><circle cx="32" cy="32" r={r} className="rt-ring-fg" strokeDasharray={`${(score / 100) * c} ${c}`} transform="rotate(-90 32 32)" /></svg>
       <b>{Math.round(score)}</b>
     </div>
-    <small>{band ?? 'Unproven'}</small>
+    <small>{band ?? tier?.label ?? 'No history yet'}</small>
   </div>;
 }
 
@@ -152,10 +162,10 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
   return <article className={`rt-buy${showAction ? ` rt-buy-${row.bucket}` : ''}${waiting ? ' rt-buy-waiting' : ''}`}>
     <header className="rt-head">
       <div className="rt-head-id"><button type="button" className="rt-sym" onClick={() => onOpen(row)} title={row.symbol}>{row.symbol}</button><span className="rt-name" title={row.name}>{row.name}</span></div>
-      {conf && (conf.kind === 'factor_v2' ? <RankBadge conf={conf} /> : <Ring score={conf.score} band={shownBand(conf)} />)}
+      {conf && (conf.kind === 'factor_v2' ? <RankBadge conf={conf} /> : <Ring score={conf.score} band={shownBand(conf)} tier={confTier(conf)} />)}
     </header>
     <PriceLine price={row.price} />
-    <div className="rt-chips">{evid && <span className="rt-chip rt-chip-evidence" title={evid.title}>{evid.text}</span>}{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{row.stale && <span className="rt-chip rt-chip-warn">Not current</span>}</div>
+    <div className="rt-chips">{evid && <span className={`rt-chip rt-chip-evidence rt-tier-${confTier(conf).tier}`} title={evid.title}>{evid.text}</span>}{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{row.stale && <span className="rt-chip rt-chip-warn">Not current</span>}</div>
     <div className="rt-seg" role="tablist" aria-label={`${row.symbol} horizon`}>
       {HORIZONS.map((h) => {
         const rec = row.horizons[h]?.recommendation;

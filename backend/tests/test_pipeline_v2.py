@@ -270,3 +270,12 @@ def test_ensure_daily_history_retries_narrow_windows_when_a_long_window_returns_
     assert out["bars_after"] > out["bars_before"] == 0 and stored                  # the narrow retry stored bars where the 700-day window stored nothing
     assert max(calls) == rp.HISTORY_WINDOW_DAYS and min(calls) <= rp.NARROW_WINDOW_DAYS     # the long window was tried first, then narrow ones
     assert rp.NARROW_WINDOW_DAYS < 300
+
+
+def test_v3_is_v2_with_exactly_three_level_rules_relaxed_halfway():
+    from dataclasses import asdict
+
+    from app.services import levels_v2, pipeline_v2
+    v2, v3 = asdict(levels_v2.LevelsV2Config()), asdict(pipeline_v2.v3_levels_config())
+    assert {k for k in v2 if v2[k] != v3[k]} == {"min_rr_t1", "min_stop_daily_atr", "headroom_r"}
+    assert v3["min_rr_t1"]["swing"] == 1.2 and v3["min_stop_daily_atr"]["swing"] == 0.5 and v3["headroom_r"] == 0.5

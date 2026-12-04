@@ -23,6 +23,12 @@ from app.services.research_levels import build_levels
 
 logger = logging.getLogger(__name__)
 VERSION = "pipeline-v2/1"
+V3_VERSION = "pipeline-v3/1"
+
+
+def v3_levels_config() -> levels_v2.LevelsV2Config:
+    """v3 = the v2 flow with three level rules relaxed halfway towards v1 (frozen 4 Dec 2026, before any outcome was looked at; shadow only, never shown). Everything else (gates, bearish veto, quality, grades) is v2."""
+    return levels_v2.LevelsV2Config(min_rr_t1={"swing": 1.2, "positional": 1.2, "long_term": 1.2}, min_stop_daily_atr={"swing": 0.5, "positional": 0.0, "long_term": 0.0}, headroom_r=0.5)
 HORIZONS = te.HORIZONS
 
 
@@ -140,7 +146,7 @@ def _summary_levels(card: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def evaluate(db: Any, user_id: Any, instrument: Any, sections: dict[str, Any], daily: Any, now: datetime | None = None, *, engine: dict[str, Any] | None = None,
              levels: dict[str, Any] | None = None, gates: dict[str, Any] | None = None, factor: dict[str, Any] | None = None, bench: Any = None,
-             v1_recs: dict[str, Any] | None = None) -> dict[str, Any]:
+             v1_recs: dict[str, Any] | None = None, levels_cfg: Any = None) -> dict[str, Any]:
     """Run Gate -> Quality -> Timing -> Rank for every horizon of one stock. Pass ``engine``/``levels``/``gates``/``factor`` to reuse what the brief already computed (flag on); otherwise they are
     computed here with explicit v2 settings (shadow mode), independent of the flags."""
     now = now or datetime.now(timezone.utc)
@@ -150,7 +156,7 @@ def evaluate(db: Any, user_id: Any, instrument: Any, sections: dict[str, Any], d
     if daily is not None and len(daily):
         frame = gates_v2.drop_forming_bar(daily, now)
     if engine is None:
-        engine = te.analyze(frame, bench, cfg=te.EngineConfig(levels_v2=True, guardrails=False), as_of=pd.Timestamp(now.astimezone(gates_v2.IST).date())) if (technicals.get("status") == "available" and frame is not None) else {
+        engine = te.analyze(frame, bench, cfg=te.EngineConfig(levels_v2=True, guardrails=False, v2=levels_cfg), as_of=pd.Timestamp(now.astimezone(gates_v2.IST).date())) if (technicals.get("status") == "available" and frame is not None) else {
             "status": "unavailable", "horizons": {}}
     if levels is None:
         all_buy = {"horizons": {h: {"recommendation": "BUY"} for h in HORIZONS}}
@@ -229,6 +235,11 @@ def record_shadow(db: Any, user_id: Any, instrument: Any, brief: Any, daily: Any
             instr_obj = instrument
             ev = evaluate(db, user_id, instr_obj, sections, daily, now, bench=bench)
             payload = shadow_payload(ev)
+        try:       # v3 (shadow only): the same flow with the halfway level rules; a failure here never loses the v2 record
+            ev3 = evaluate(db, user_id, instrument, sections, daily, now, bench=bench, levels_cfg=v3_levels_config(), v1_recs={h: d.get("v1_recommendation") for h, d in payload["horizons"].items()})
+            payload["v3"] = {"version": V3_VERSION, "horizons": {h: {k: d.get(k) for k in ("v2_recommendation", "stage_failed", "reasons", "levels")} for h, d in ev3["horizons"].items()}}
+        except Exception as exc3:  # noqa: BLE001
+            logger.warning("pipeline_v3_shadow_failed error_class=%s", type(exc3).__name__)
         horizons = payload["horizons"]
         db.add(PipelineV2Shadow(instrument_id=instrument.id, user_id=user_id, brief_id=brief.id, computed_at=now, as_of_candle=(daily.index[-1].date() if daily is not None and len(daily) else None),
                                 v2_buy_horizons=sum(1 for d in horizons.values() if d.get("v2_recommendation") == "BUY"),

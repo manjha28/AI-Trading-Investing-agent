@@ -94,9 +94,11 @@ def decide(horizon: str, *, tech_ok: bool, liquidity: dict[str, Any] | None, new
     # --- vetoes (all horizons) ---
     if not tech_ok:
         return {"verdict": "watch", "reasons": ["Technical data is stale or missing: no call until it is current."], "veto": None, "size": 0.0, "unknown_veto": ["stale_data"]}
-    if liquidity is None or not liquidity.get("pass"):
+    if liquidity is None or (liquidity.get("status") == "unknown" and not liquidity.get("pass")):      # B05: an unknown gate caps the horizon at watch; a failed one is not tradable (avoid)
         why = (liquidity or {}).get("reason") or "Liquidity could not be confirmed."
-        return {"verdict": "avoid", "reasons": [why], "veto": "liquidity", "size": 0.0, "unknown_veto": [] if liquidity else ["liquidity"]}
+        return {"verdict": "watch", "reasons": [why], "veto": None, "size": 0.0, "unknown_veto": ["liquidity"]}
+    if not liquidity.get("pass"):
+        return {"verdict": "avoid", "reasons": [liquidity.get("reason") or "Liquidity is below the floor."], "veto": "liquidity", "size": 0.0, "unknown_veto": []}
     if horizon == "swing" and news.get("events_within_3_sessions"):
         e = news["events_within_3_sessions"][0]
         return {"verdict": "avoid", "reasons": [f"{e['kind'].replace('_', ' ')} on {e['date']} ({e.get('sessions_ahead')} session(s) ahead): no new swing entry."], "veto": "event", "size": 0.0, "unknown_veto": []}
@@ -206,7 +208,7 @@ SWING_NO_EDGE = "Swing has no proven edge yet (the replay shows no subset that i
 def swing_guard(horizon: str, d: dict[str, Any]) -> dict[str, Any]:
     """Phase 7b: swing has no proven edge, so while ``stock_verdict_enabled`` is off (its default) a swing verdict is never buy_now: it is shown as watch (buy_on_trigger and watch pass through)."""
     from app.config import settings
-    if horizon == "swing" and d.get("verdict") == "buy_now" and not settings.stock_verdict_enabled:
+    if horizon == "swing" and d.get("verdict") == "buy_now" and not settings.swing_buy_now_enabled:
         return {**d, "verdict": "watch", "reasons": [SWING_NO_EDGE] + list(d.get("reasons") or []), "size": 0.0}
     return d
 
@@ -229,9 +231,10 @@ def _win_confidence(h: str, card: dict[str, Any] | None, daily: Any, index_close
 
 
 def compose(*, sections: dict[str, Any], ev: dict[str, Any], mb: dict[str, Any] | None, daily: Any, bench: Any, regime: dict[str, Any], governance: list[dict[str, Any]] | None, now: Any,
-            delivery: Any = None, calibration: dict[str, Any] | None = None, cfg: VerdictConfig | None = None, index_close: Any = None) -> dict[str, Any]:
+            delivery: Any = None, calibration: dict[str, Any] | None = None, cfg: VerdictConfig | None = None, index_close: Any = None, instrument: Any = None) -> dict[str, Any]:
     """One stock, three horizons. ``ev`` is pipeline_v2.evaluate's output (levels, gates, timing, factor); ``mb`` the stored Phase 6 result (checks JSON)."""
-    from app.services import research_confidence, stock_lenses as sl
+    from app.services import b05_trail, research_confidence, stock_lenses as sl
+    inst_gate = b05_trail.instrument_gate(instrument) if instrument is not None else None
     cfg = cfg or VerdictConfig()
     comps = (sections.get("assessment") or {}).get("components") or {}
     technicals = sections.get("technicals") or {}
@@ -271,10 +274,11 @@ def compose(*, sections: dict[str, Any], ev: dict[str, Any], mb: dict[str, Any] 
         d = decide(h, tech_ok=tech_ok, liquidity=liq, news=news, mb=mb, chart_ok=chart_ok, chart_reason=chart_reason, grade=grade, ready_to_buy=card.get("ready_to_buy") if have_card else None,
                    valuation_v=((mb or {}).get("scores") or {}).get("V"), ipo_base_ok=ipo_ok, cfg=cfg)
         d = swing_guard(h, d)
+        trail = b05_trail.stage_trail(h, d, card if have_card else None, inst_gate, (mb or {}).get("class"))
         e = evidence(h, lenses, setup, factor_pct, regime.get("regime"), d["unknown_veto"], cfg)
         calib = _win_confidence(h, card if have_card else None, daily, index_close if index_close is not None else bench, regime.get("regime"), bool(d["unknown_veto"]), mb)
         reasons = (d["reasons"] + [f for lens in ("chart", "fundamentals", "financial_trends") for f in lenses[lens].get("facts", [])[:1]])[:3]
-        out_h[h] = {"verdict": d["verdict"], "veto": d["veto"], "reasons": reasons, "size": d["size"], "evidence": e, "confidence": calib, "grade": grade,
+        out_h[h] = {"stage_trail": trail, "ml_tiebreak": b05_trail.ML_TIEBREAK, "verdict": d["verdict"], "veto": d["veto"], "reasons": reasons, "size": d["size"], "evidence": e, "confidence": calib, "grade": grade,
                     "levels": ({"entry_status": card.get("entry_status"), "entry_zone": card.get("entry_zone"), "planned_entry": card.get("planned_entry"), "stop": card.get("stop"), "targets": card.get("targets"),
                                 "ready_to_buy": card.get("ready_to_buy"), "entry_label": card.get("entry_label")} if have_card and d["verdict"] in ("buy_now", "buy_on_trigger", "watch") else None),
                     "lenses": {k: {kk: vv for kk, vv in v.items() if kk != "detectors"} for k, v in lenses.items()}}
@@ -332,7 +336,7 @@ def run_universe(db: Any, user_id: Any, *, now: Any = None, store: bool = True, 
             ev = pipeline_v2.evaluate(db, user_id, inst, sections, frame, now, bench=bench)
             row = db.scalar(select(MultibaggerAssessment).where(MultibaggerAssessment.instrument_id == inst.id, MultibaggerAssessment.user_id == user_id).order_by(MultibaggerAssessment.as_of.desc()).limit(1))
             mb = None if row is None else {**(row.checks or {}), "class": row.klass, "scores": {"Q": row.q, "G": row.g, "V": row.v, "T": row.t, "X": row.x}, "rank": row.rank}
-            res = compose(sections=sections, ev=ev, mb=mb, daily=gates_v2.drop_forming_bar(frame, now) if frame is not None and len(frame) else frame, bench=bench, regime=regime, governance=None, now=now, calibration=calibration, index_close=nifty)
+            res = compose(sections=sections, ev=ev, mb=mb, daily=gates_v2.drop_forming_bar(frame, now) if frame is not None and len(frame) else frame, bench=bench, regime=regime, governance=None, now=now, calibration=calibration, index_close=nifty, instrument=inst)
             res["symbol"] = inst.symbol
             results.append(res)
             if store:
@@ -352,7 +356,7 @@ def _store(db: Any, user_id: Any, inst: Any, res: dict[str, Any], now: Any) -> N
     for h, d in res["horizons"].items():
         row = db.scalar(select(StockVerdict).where(StockVerdict.instrument_id == inst.id, StockVerdict.user_id == user_id, StockVerdict.as_of == now.date(), StockVerdict.horizon == h))
         fields = dict(computed_at=now, verdict=d["verdict"], evidence_score=d["evidence"]["score"], calibrated_confidence=d["confidence"].get("calibrated"), lens=_clean(d["lenses"]),
-                      reasons=_clean({"reasons": d["reasons"], "veto": d["veto"], "size": d["size"], "levels": d["levels"], "evidence": d["evidence"], "confidence": d["confidence"], "grade": d["grade"],
+                      reasons=_clean({"reasons": d["reasons"], "veto": d["veto"], "size": d["size"], "levels": d["levels"], "evidence": d["evidence"], "confidence": d["confidence"], "grade": d["grade"], "stage_trail": d["stage_trail"], "ml_tiebreak": d["ml_tiebreak"],
                                       "headline": res["headline"], "multibagger": res["multibagger"], "regime": res["regime"], "risks_and_events": res["risks_and_events"]}), model_version=VERSION)
         if row is None:
             db.add(StockVerdict(instrument_id=inst.id, user_id=user_id, as_of=now.date(), horizon=h, **fields))

@@ -157,14 +157,55 @@ def test_swing_never_shows_buy_now_while_the_verdict_flag_is_off():
     from app.config import settings
     from app.services import stock_verdict as sv
     d = {"verdict": "buy_now", "reasons": ["in the band"], "veto": None, "size": 1.0, "unknown_veto": []}
-    old = settings.stock_verdict_enabled
+    old = settings.swing_buy_now_enabled
     try:
-        settings.stock_verdict_enabled = False
+        settings.swing_buy_now_enabled = False
         g = sv.swing_guard("swing", d)
         assert g["verdict"] == "watch" and g["size"] == 0.0 and g["reasons"][0] == sv.SWING_NO_EDGE
         assert sv.swing_guard("positional", d)["verdict"] == "buy_now"
         assert sv.swing_guard("swing", {**d, "verdict": "buy_on_trigger"})["verdict"] == "buy_on_trigger"
-        settings.stock_verdict_enabled = True
+        settings.swing_buy_now_enabled = True
         assert sv.swing_guard("swing", d)["verdict"] == "buy_now"
     finally:
-        settings.stock_verdict_enabled = old
+        settings.swing_buy_now_enabled = old
+
+
+# ───────────── B05: unknown gate caps at watch, stage trail, ml_tiebreak slot, instrument gate ─────────────
+from types import SimpleNamespace  # noqa: E402
+
+from app.services import b05_trail  # noqa: E402
+
+LIQ_UNKNOWN = {"pass": False, "status": "unknown", "reason": "Only 4 sessions stored; liquidity cannot be confirmed."}
+LIQ_FAIL = {"pass": False, "status": "fail", "reason": "below the floor"}
+
+
+def test_an_unknown_liquidity_gate_caps_at_watch_and_a_failed_one_is_not_tradable():
+    for h in ("swing", "positional", "long_term"):
+        d = dec(h, liquidity=LIQ_UNKNOWN)
+        assert d["verdict"] == "watch" and "liquidity" in d["unknown_veto"]
+        assert dec(h, liquidity=LIQ_FAIL)["verdict"] == "avoid"
+    assert dec("swing", liquidity=None)["verdict"] == "watch"
+
+
+def test_stage_trail_text_for_each_outcome():
+    lv = {"planned_entry": "1284"}
+    t = b05_trail.stage_trail("swing", dec("swing", ready_to_buy=False), lv)
+    assert t["text"] == "Gates: passed. Quality: not used for swing. Timing: waiting for the entry near 1,284 (buy on trigger)."
+    assert b05_trail.stage_trail("swing", dec("swing", liquidity=LIQ_FAIL), lv)["not_tradable"] is True
+    blocked = b05_trail.stage_trail("positional", dec("positional", liquidity=LIQ_FAIL), lv)
+    assert blocked["text"].startswith("Gates: failed (below the floor).") and blocked["stage_failed"] == "gates" and "Timing: not reached" in blocked["text"]
+    lt = b05_trail.stage_trail("long_term", dec("long_term", mb=mbres("watch")), lv, klass="watch")
+    assert lt["stage_failed"] == "quality" and "Quality: failed" in lt["text"]
+    ok = b05_trail.stage_trail("long_term", dec("long_term"), lv, klass="quality_compounder")
+    assert "Quality: passed (quality compounder)" in ok["text"]
+    wt = b05_trail.stage_trail("swing", dec("swing", chart_ok=False, chart_reason="The engine reads bearish"), lv)
+    assert wt["stage_failed"] == "timing" and "Timing: The engine reads bearish (not now)" in wt["text"]
+
+
+def test_ml_tiebreak_slot_is_null_and_the_instrument_gate_excludes_funds():
+    assert b05_trail.ML_TIEBREAK is None
+    assert b05_trail.instrument_gate(SimpleNamespace(asset_class="equity", instrument_kind="stock", symbol="TCS"))["result"] == "pass"
+    assert b05_trail.instrument_gate(SimpleNamespace(asset_class="equity", instrument_kind="fund", symbol="X"))["result"] == "fail"
+    assert b05_trail.instrument_gate(SimpleNamespace(asset_class="etf", instrument_kind=None, symbol="NIFTYBEES"))["result"] == "fail"
+    assert b05_trail.instrument_gate(SimpleNamespace(asset_class="crypto", instrument_kind=None, symbol="BTC"))["result"] == "fail"
+    assert b05_trail.instrument_gate(None)["result"] == "unknown"

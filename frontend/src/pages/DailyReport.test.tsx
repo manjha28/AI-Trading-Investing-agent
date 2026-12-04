@@ -26,7 +26,7 @@ describe('DailyReport', () => {
     const onOpen = vi.fn();
     render(<DailyReport onOpen={onOpen} />);
     await waitFor(() => expect(screen.getByText('Alpha Ltd')).toBeTruthy());
-    expect(screen.getByRole('img', { name: /Score 72 out of 100, unproven/ })).toBeTruthy();
+    expect(screen.getByRole('img', { name: /Score 72 out of 100, No history yet/ })).toBeTruthy();
     expect(screen.getByText('₹95.00')).toBeTruthy();
     expect(screen.getByText(/keep holding/)).toBeTruthy();
     expect(screen.getByText(/Decision support, not investment advice/)).toBeTruthy();
@@ -147,7 +147,7 @@ describe('DailyReport · card header (24 Nov layout)', () => {
     expect(screen.getByText('₹2,040.50')).toBeTruthy();                                              // current price in large type
     expect(screen.getByText(/\+₹12\.40 \(\+0\.61%\)/)).toBeTruthy(); expect(screen.getByText(/as of 13:05 IST/)).toBeTruthy();
     expect(screen.getByText('Win rate 50% · 118 past setups')).toBeTruthy();                      // the short chip
-    expect(screen.getByRole('img', { name: /Score 72 out of 100, unproven/ })).toBeTruthy();        // no "High" next to "not yet separating"
+    expect(screen.getByRole('img', { name: /Score 72 out of 100, Tested · 118 setups/ })).toBeTruthy();        // no "High" next to "not yet separating"
     expect(screen.queryByText('High')).toBeNull();
     expect(screen.getByText(/Measured win rate 50% \(avg setup 38%\)/).closest('details')).toBeTruthy();   // the full sentence is in the Why fold
     mockApi.mockImplementation(() => Promise.resolve(report));
