@@ -209,3 +209,9 @@ def test_ml_tiebreak_slot_is_null_and_the_instrument_gate_excludes_funds():
     assert b05_trail.instrument_gate(SimpleNamespace(asset_class="etf", instrument_kind=None, symbol="NIFTYBEES"))["result"] == "fail"
     assert b05_trail.instrument_gate(SimpleNamespace(asset_class="crypto", instrument_kind=None, symbol="BTC"))["result"] == "fail"
     assert b05_trail.instrument_gate(None)["result"] == "unknown"
+
+
+def test_a_long_term_quality_failure_is_not_blamed_on_the_gates_when_governance_is_unknown():
+    d = dec("long_term", mb=mbres("not_a_fit", reasons=("misses the compounder bars",)), news={**NEWS_CLEAN, "governance_known": False})
+    t = b05_trail.stage_trail("long_term", d, None, klass="not_a_fit")
+    assert t["gates"].startswith("passed") and t["stage_failed"] == "quality" and "Quality: failed" in t["text"]

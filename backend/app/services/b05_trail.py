@@ -37,7 +37,8 @@ def stage_trail(horizon: str, d: dict[str, Any], levels: dict[str, Any] | None, 
     verdict, veto, reasons, unknown = d.get("verdict"), d.get("veto"), d.get("reasons") or [], d.get("unknown_veto") or []
     reason = (reasons[0] if reasons else "").rstrip(".")
     gate_vetoes = ("liquidity", "event", "material_news", "governance", "instrument")
-    gate_unknown = [u for u in unknown if u in ("stale_data", "liquidity", "governance")]
+    gate_unknown = [u for u in unknown if u in ("stale_data", "liquidity")] if (verdict == "watch" and veto is None) else []      # an unknown only counts as a gate result when it is what capped the verdict
+    gov_note = " (governance-event feed not confirmed)" if "governance" in unknown else ""
     if inst_gate and inst_gate["result"] == "fail":
         gates, failed = f"failed ({inst_gate['reason'].rstrip('.')})", "gates"
     elif veto in gate_vetoes:
@@ -45,7 +46,7 @@ def stage_trail(horizon: str, d: dict[str, Any], levels: dict[str, Any] | None, 
     elif gate_unknown:
         gates, failed = f"unknown ({reason})", "gates"
     else:
-        gates, failed = "passed", None
+        gates, failed = "passed" + gov_note, None
     if horizon != "long_term":
         quality = "not used for " + HORIZON_WORDS[horizon]
     elif veto == "fundamentals" or (verdict == "not_now" and failed is None and veto is None and "class" in reason.lower()):
