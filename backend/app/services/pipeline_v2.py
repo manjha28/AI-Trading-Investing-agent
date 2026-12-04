@@ -24,12 +24,11 @@ from app.services.research_levels import build_levels
 logger = logging.getLogger(__name__)
 VERSION = "pipeline-v2/1"
 V3_VERSION = "pipeline-v3/1"
+HORIZONS = te.HORIZONS
 
 
 def v3_levels_config() -> levels_v2.LevelsV2Config:
-    """v3 = the v2 flow with three level rules relaxed halfway towards v1 (frozen 4 Dec 2026, before any outcome was looked at; shadow only, never shown). Everything else (gates, bearish veto, quality, grades) is v2."""
-    return levels_v2.LevelsV2Config(min_rr_t1={"swing": 1.2, "positional": 1.2, "long_term": 1.2}, min_stop_daily_atr={"swing": 0.5, "positional": 0.0, "long_term": 0.0}, headroom_r=0.5)
-HORIZONS = te.HORIZONS
+    return levels_v2.v3_config()
 
 
 @dataclass
@@ -235,11 +234,15 @@ def record_shadow(db: Any, user_id: Any, instrument: Any, brief: Any, daily: Any
             instr_obj = instrument
             ev = evaluate(db, user_id, instr_obj, sections, daily, now, bench=bench)
             payload = shadow_payload(ev)
-        try:       # v3 (shadow only): the same flow with the halfway level rules; a failure here never loses the v2 record
-            ev3 = evaluate(db, user_id, instrument, sections, daily, now, bench=bench, levels_cfg=v3_levels_config(), v1_recs={h: d.get("v1_recommendation") for h, d in payload["horizons"].items()})
-            payload["v3"] = {"version": V3_VERSION, "horizons": {h: {k: d.get(k) for k in ("v2_recommendation", "stage_failed", "reasons", "levels")} for h, d in ev3["horizons"].items()}}
+        from app.config import settings as _st
+        shown = _st.displayed_engine
+        other = "v2" if shown == "v3" else "v3"
+        payload["engine"] = shown
+        try:       # the engine that is NOT displayed runs in the background and is stored beside it; a failure here never loses the displayed record
+            ev_o = evaluate(db, user_id, instrument, sections, daily, now, bench=bench, levels_cfg=(levels_v2.LevelsV2Config() if other == "v2" else levels_v2.v3_config()), v1_recs={h: d.get("v1_recommendation") for h, d in payload["horizons"].items()})
+            payload[other] = {"version": VERSION if other == "v2" else V3_VERSION, "horizons": {h: {k: d.get(k) for k in ("v2_recommendation", "stage_failed", "reasons", "levels")} for h, d in ev_o["horizons"].items()}}
         except Exception as exc3:  # noqa: BLE001
-            logger.warning("pipeline_v3_shadow_failed error_class=%s", type(exc3).__name__)
+            logger.warning("pipeline_shadow_other_engine_failed engine=%s error_class=%s", other, type(exc3).__name__)
         horizons = payload["horizons"]
         db.add(PipelineV2Shadow(instrument_id=instrument.id, user_id=user_id, brief_id=brief.id, computed_at=now, as_of_candle=(daily.index[-1].date() if daily is not None and len(daily) else None),
                                 v2_buy_horizons=sum(1 for d in horizons.values() if d.get("v2_recommendation") == "BUY"),

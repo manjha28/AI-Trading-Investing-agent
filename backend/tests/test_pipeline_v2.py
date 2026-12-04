@@ -279,3 +279,17 @@ def test_v3_is_v2_with_exactly_three_level_rules_relaxed_halfway():
     v2, v3 = asdict(levels_v2.LevelsV2Config()), asdict(pipeline_v2.v3_levels_config())
     assert {k for k in v2 if v2[k] != v3[k]} == {"min_rr_t1", "min_stop_daily_atr", "headroom_r"}
     assert v3["min_rr_t1"]["swing"] == 1.2 and v3["min_stop_daily_atr"]["swing"] == 0.5 and v3["headroom_r"] == 0.5
+
+
+def test_displayed_engine_selects_the_level_rules_and_defaults_to_v2():
+    from app.config import settings
+    from app.services import levels_v2
+    old = settings.displayed_engine
+    try:
+        settings.displayed_engine = "v2"
+        assert levels_v2.active_config().headroom_r == 1.0
+        settings.displayed_engine = "v3"
+        assert levels_v2.active_config().headroom_r == 0.5 and levels_v2.active_config().min_rr_t1["swing"] == 1.2
+    finally:
+        settings.displayed_engine = old
+    assert old == "v2"

@@ -478,7 +478,7 @@ def analyze_horizon(horizon: str, daily: pd.DataFrame, bench_daily: pd.Series | 
     k = 3 if tf == "D" else 2
     if cfg.levels_v2:
         from app.services import levels_v2
-        v2cfg = cfg.v2 or levels_v2.LevelsV2Config()
+        v2cfg = cfg.v2 or levels_v2.active_config()
         zdf = df.iloc[-v2cfg.recency_bars[tf]:]            # swing points limited to about two years per frame (item 8)
     else:
         zdf = df

@@ -59,6 +59,17 @@ class LevelsV2Config:
     blue_sky_min_r: float = 2.0
 
 
+def v3_config() -> LevelsV2Config:
+    """v3 = v2 with three level rules relaxed halfway towards v1 (frozen 4 Dec 2026 before any outcome was looked at)."""
+    return LevelsV2Config(min_rr_t1={"swing": 1.2, "positional": 1.2, "long_term": 1.2}, min_stop_daily_atr={"swing": 0.5, "positional": 0.0, "long_term": 0.0}, headroom_r=0.5)
+
+
+def active_config() -> LevelsV2Config:
+    """The level rules of the engine that is DISPLAYED (settings.displayed_engine: v2 default, or v3). The other one is computed in the background and stored for comparison."""
+    from app.config import settings
+    return v3_config() if settings.displayed_engine == "v3" else LevelsV2Config()
+
+
 def _fmt(x: float) -> str:
     return str((Decimal(repr(float(x))) / TICK).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * TICK)
 
