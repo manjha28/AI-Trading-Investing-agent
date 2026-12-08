@@ -88,6 +88,7 @@ def _refresh_once() -> int:
 
 
 async def universe_quote_refresh_loop() -> None:
+    await asyncio.sleep(45)   # stagger: zone_live fires at the 2-minute boundary+15s, universe quotes fire 45s after boot to avoid simultaneous Dhan requests
     runs = 0
     while True:
         try:
