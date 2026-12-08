@@ -8,7 +8,7 @@ import logging
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import (
@@ -184,13 +184,17 @@ def venue_last_completed_session(
     if hit is not None and now_m - hit[0] < _SESSION_CACHE_SECONDS:
         return hit[1]
     latest_timestamp = db.scalar(
-        select(func.max(MarketBar.timestamp))
+        select(MarketBar.timestamp)
         .join(Instrument, Instrument.id == MarketBar.instrument_id)
         .where(
             Instrument.country == instrument.country,
             MarketBar.interval == "1d",
             MarketBar.source == bar_source,
         )
+        # top-1 instead of max(): with ix_market_bars_1d_source_time this is an index scan backward on
+        # (source, timestamp) that stops at the first country match, instead of a sequential bar-table scan.
+        .order_by(MarketBar.timestamp.desc())
+        .limit(1)
     )
     if latest_timestamp is None:
         return None

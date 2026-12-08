@@ -27,7 +27,7 @@ from fastapi.encoders import jsonable_encoder
 from starlette.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import and_, delete, func, or_, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.postgresql import distinct_on, insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session, selectinload
@@ -7232,7 +7232,7 @@ def _load_universe_fast_cache_sync(
                 MarketBar.timestamp < day_start,
                 MarketBar.timestamp >= day_start - timedelta(days=12),   # bounded scan; a prior session is always within 12 days
             )
-            .distinct(MarketBar.instrument_id)
+            .ext(distinct_on(MarketBar.instrument_id))
             .order_by(MarketBar.instrument_id, MarketBar.timestamp.desc())
         ).all()
         prior_by_id = {bar.instrument_id: bar for bar in bars}
