@@ -59,9 +59,19 @@ export function WinLine({ conf }: { conf: Confidence }) {          // the full s
   return <p className="rt-note rt-measured" title={w.tooltip ?? undefined}>{w.line}{w.band_label ? ` · ${w.band_label}` : ''}{w.expected_r != null ? ` · expected ${w.expected_r > 0 ? '+' : ''}${w.expected_r.toFixed(2)}R` : ''}</p>;
 }
 
-export function RankBadge({ conf }: { conf: Confidence }) {      // Nexus v2: a neutral factor rank plus the setup grade; no confidence wording, no colour scale
-  return <div className="rt-rankbadge" role="img" aria-label={`${conf.factor_rank?.text ?? 'Factor rank unavailable'}; ${conf.setup?.label ?? ''}`}>
-    <b>{conf.label === 'High' ? 'High' : conf.setup?.label ?? 'Not ready'}</b><small>{conf.factor_rank?.text ?? 'Factor rank unavailable'}</small>
+/** Nexus v2: no calibrated confidence exists, so the ring is filled to the universe percentile rank (an objective fact, not a win probability)
+ *  and coloured by the setup grade (A/B/C from the vetoes and soft-fail checks), not a confidence band. */
+export function RankRing({ conf }: { conf: Confidence }) {
+  const pct = conf.factor_rank?.percentile ?? 0;
+  const grade = conf.grade ?? null;
+  const cls = grade === 'A' ? 'good' : grade === 'B' ? 'mid' : grade === 'C' ? 'bad' : 'neutral';
+  const r = 26; const c = 2 * Math.PI * r;
+  return <div className={`rt-ring rt-ring-${cls}`} role="img" aria-label={`Percentile rank ${Math.round(pct)}, setup grade ${grade ?? 'not ready'}; ${conf.factor_rank?.text ?? 'factor rank unavailable'}`}>
+    <div className="rt-ring-dial">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r={r} className="rt-ring-bg" /><circle cx="32" cy="32" r={r} className="rt-ring-fg" strokeDasharray={`${(pct / 100) * c} ${c}`} transform="rotate(-90 32 32)" /></svg>
+      <b>{Math.round(pct)}</b>
+    </div>
+    <small>{grade ? `Grade ${grade}` : conf.setup?.label ?? 'Not ready'}</small>
   </div>;
 }
 
@@ -152,7 +162,7 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
   return <article className={`rt-buy${showAction ? ` rt-buy-${row.bucket}` : ''}${waiting ? ' rt-buy-waiting' : ''}`}>
     <header className="rt-head">
       <div className="rt-head-id"><button type="button" className="rt-sym" onClick={() => onOpen(row)} title={row.symbol}>{row.symbol}</button><span className="rt-name" title={row.name}>{row.name}</span></div>
-      {conf && (conf.kind === 'factor_v2' ? <RankBadge conf={conf} /> : <Ring score={conf.score} band={shownBand(conf)} />)}
+      {conf && (conf.kind === 'factor_v2' ? <RankRing conf={conf} /> : <Ring score={conf.score} band={shownBand(conf)} />)}
     </header>
     <PriceLine price={row.price} />
     <div className="rt-chips">{evid && <span className="rt-chip rt-chip-evidence" title={evid.title}>{evid.text}</span>}{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{row.stale && <span className="rt-chip rt-chip-warn">Not current</span>}</div>
