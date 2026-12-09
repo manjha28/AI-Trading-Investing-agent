@@ -296,7 +296,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
                           "score": (horizons.get(h) or {}).get("score"), "confidence": (horizons.get(h) or {}).get("confidence"),
                           "buy_confidence": _buy_conf(sections, h, v3_for_inst.get(h)), "data_note": horizon_data_note(sections, h),
                           "why_not": ((horizons.get(h) or {}).get("blockers") or [g.get("detail") for g in (horizons.get(h) or {}).get("gates", [])])[:2]} for h in HORIZONS},
-            levels={h: (_v3_levels(v3_for_inst.get(h)) if settings.stock_verdict_enabled else level_sets.get(h)) for h in HORIZONS if _is_buy_like(h, recs, v3_for_inst)} if bucket in ("buy", "radar") or held_buy else {},
+            levels={h: (_v3_levels(v3_for_inst.get(h)) if settings.stock_verdict_enabled else level_sets.get(h)) for h in HORIZONS if _is_buy_like(h, recs, v3_for_inst)} if bucket in ("buy", "setup_waiting", "radar") or held_buy else {},
             radar_reasons=[_radar_reason(h, sections, level_sets, v3_for_inst) for h in HORIZONS if _is_buy_like(h, recs, v3_for_inst)] if bucket == "radar" else None,
             last_close=(sections.get("technicals") or {}).get("latest_close"),
             confidence=research_alerts.headline_confidence(sections) if bucket == "buy" else None,
