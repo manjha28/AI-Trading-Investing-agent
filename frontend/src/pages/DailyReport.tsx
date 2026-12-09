@@ -33,8 +33,11 @@ const TABS: { key: Bucket | 'all'; label: string }[] = [
 ];
 const REC_TEXT: Record<string, string> = { BUY: 'Buy', HOLD: 'Hold', AVOID: 'Avoid', WAIT: 'Wait', INSUFFICIENT_EVIDENCE: 'No data' };
 const VERDICT_TEXT: Record<string, string> = { buy_now: 'Buy now', buy_on_trigger: 'On trigger', watch: 'Watch', not_now: 'Not now', avoid: 'Avoid' };
+const BUY_VERDICTS = new Set(['buy_now', 'buy_on_trigger']);
 /** Phase 7: the stock verdict's own word for this horizon, when the flag is on; otherwise the older BUY/HOLD/AVOID recommendation. */
 const horizonText = (h: HorizonRec): string => (h.verdict && VERDICT_TEXT[h.verdict]) || REC_TEXT[h.recommendation ?? ''] || '—';
+/** Buy-like for this horizon: the stock verdict alone when it is present, never v2's recommendation too - v3 does not depend on v2 to decide this. */
+const isBuyLike = (h: HorizonRec | null | undefined): boolean => (h?.verdict ? BUY_VERDICTS.has(h.verdict) : h?.recommendation === 'BUY');
 const POLL_FAST_MS = 15_000;
 const POLL_SLOW_MS = 300_000;
 
@@ -128,7 +131,7 @@ export const cardPrice = (row: Row): string | null | undefined => (row.price && 
 /** "Buy now" means the price is inside the buy range of a BUY horizon; anything else waits. `gap` is how far the price is from the nearest range (a share of the price);
  *  Infinity when no range is waiting to be reached (for example the first target is already below the price). The positional horizon is preferred when it qualifies. */
 export function entryFor(row: Row): { horizon: string | undefined; inRange: boolean; gap: number } {
-  const buys = HORIZONS.filter((h) => row.horizons[h]?.recommendation === 'BUY').sort((a, b) => Number(b === 'positional') - Number(a === 'positional'));
+  const buys = HORIZONS.filter((h) => isBuyLike(row.horizons[h])).sort((a, b) => Number(b === 'positional') - Number(a === 'positional'));
   const price = cardPrice(row);
   const states = buys.map((h) => ({ h, kind: cardState(row.levels[h], price).kind }));
   const inside = states.find((s) => s.kind === 'in_band');
@@ -154,7 +157,7 @@ export function sortByDisplayedScore(rows: Row[]): Row[] {
 }
 
 function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Row; onOpen: (row: Row) => void; showAction?: boolean; waiting?: boolean }) {
-  const buyHorizons = HORIZONS.filter((h) => row.horizons[h]?.recommendation === 'BUY');
+  const buyHorizons = HORIZONS.filter((h) => isBuyLike(row.horizons[h]));
   const [chosen, setHorizon] = useState<string | null>(null);
   const horizon = chosen ?? displayedHorizon(row) ?? 'positional';
   const price = cardPrice(row);
@@ -172,14 +175,14 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
     <div className="rt-seg" role="tablist" aria-label={`${row.symbol} horizon`}>
       {HORIZONS.map((h) => {
         const hr = row.horizons[h];
-        const on = hr?.recommendation === 'BUY';
+        const on = isBuyLike(hr);
         const text = hr ? horizonText(hr) : '—';
         return <button key={h} type="button" role="tab" aria-selected={active === h} className={active === h ? 'active' : ''} onClick={() => setHorizon(h)} title={on ? HORIZON_SPAN[h] : `${text} on this horizon`}>
           {HORIZON_NAME[h]}<small>{text}</small></button>;
       })}
     </div>
     <div className="rt-slot-status">{showAction && levels?.status !== 'available' && <p className="rt-setup rt-action" title={[row.action, ...(row.radar_reasons ?? [])].join(' · ')}>{row.action}{row.radar_reasons?.[0] ? ` · ${row.radar_reasons[0]}` : ''}</p>}{levels?.status === 'available' && <p className="rt-setup"><span className={`rt-chip ${cardState(levels, price).kind === 'in_band' ? 'rt-chip-ok' : 'rt-chip-warn'}`} title={cardState(levels, price).reason ?? cardState(levels, price).label}>{cardState(levels, price).compact}</span> {levels.selected_setup && <span className="rt-chip">{levels.selected_setup.replace(/_/g, ' ').toLowerCase()}</span>}{levels.breakout_trigger && <span className="rt-chip">trigger {inr(levels.breakout_trigger)}</span>}</p>}</div>
-    <div className="rt-slot-ladder">{levels?.status === 'available' ? <Ladder levels={levels} lastClose={price} /> : row.horizons[active]?.recommendation !== 'BUY'
+    <div className="rt-slot-ladder">{levels?.status === 'available' ? <Ladder levels={levels} lastClose={price} /> : !isBuyLike(row.horizons[active])
       ? <p className="rt-note"><b>{HORIZON_NAME[active]}: {row.horizons[active] ? horizonText(row.horizons[active]) : 'no call'}.</b> {[...(row.horizons[active]?.why_not ?? []), row.horizons[active]?.data_note].filter(Boolean).join(' · ') || 'No buy signal on this horizon, so no levels are drawn.'}</p>
       : <p className="rt-note">{levels?.reason ?? 'No levels for this horizon.'}</p>}</div>
     <div className="rt-slot-notes">{levels?.status === 'available' && <p className="rt-note">Last close {inr(levels.reference_close)}{levels.prior_high_reference ? ` · prior high ${inr(levels.prior_high_reference)}` : ''} · {HORIZON_SPAN[active]}</p>}

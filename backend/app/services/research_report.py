@@ -187,6 +187,35 @@ def _buy_conf(sections: dict[str, Any], horizon: str, v3: dict[str, Any] | None 
     return research_confidence.buy_confidence(assessment["horizons"][horizon], ((sections.get("levels") or {}).get("horizons") or {}).get(horizon), len(buys), threshold, PARAMS[horizon]["max_risk_atr"], sections.get("universe_rank"), horizon_key=horizon, factor=sections.get("factor_rank"))
 
 
+BUY_VERDICTS = ("buy_now", "buy_on_trigger")
+
+
+def _is_buy_like(h: str, recs: dict[str, str | None], v3_for_inst: dict[str, dict[str, Any]]) -> bool:
+    """With the stock-verdict flag on, a horizon is buy-like by the verdict alone, never by v2's own recommendation - v3 stops depending on v2 entirely."""
+    if settings.stock_verdict_enabled:
+        return (v3_for_inst.get(h) or {}).get("verdict") in BUY_VERDICTS
+    return recs[h] == "BUY"
+
+
+def _v3_levels(v3_entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The verdict's own entry zone, stop and targets (reasons.levels), in the same shape v2's level_sets already uses; v3 never falls back to v2's levels."""
+    lv = (v3_entry or {}).get("levels")
+    if not lv:
+        return None
+    return {**lv, "status": "available"}
+
+
+def _radar_reason(h: str, sections: dict[str, Any], level_sets: dict[str, Any], v3_for_inst: dict[str, dict[str, Any]]) -> str:
+    title = h.replace("_", "-").title()
+    if settings.stock_verdict_enabled:
+        verdict = (v3_for_inst.get(h) or {}).get("verdict")
+        return f"{title}: {VERDICT_LABEL.get(verdict, 'no stock verdict yet')}"
+    if (level_sets.get(h) or {}).get("status") != "available":
+        return f"{title}: {(level_sets.get(h) or {}).get('reason') or 'no range'}"
+    vetoes = ((_buy_conf(sections, h) or {}).get("setup") or {}).get("failed_vetoes") or ["setup checks"]
+    return f"{title}: Not ready ({', '.join(vetoes)})"
+
+
 def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     verdict_by_instrument: dict[Any, dict[str, str]] = {}
@@ -198,7 +227,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         for v in db.scalars(select(StockVerdict).where(StockVerdict.user_id == user_id, StockVerdict.as_of == latest_day)):
             if settings.stock_verdict_enabled:
                 verdict_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = v.verdict
-                v3_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {"verdict": v.verdict, "evidence_score": v.evidence_score, "grade": (v.reasons or {}).get("grade")}
+                v3_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {"verdict": v.verdict, "evidence_score": v.evidence_score, "grade": (v.reasons or {}).get("grade"), "levels": (v.reasons or {}).get("levels")}
             wc = (v.reasons or {}).get("confidence") or {}
             if wc.get("line"):                                   # the measured win probability (Phase 7b), whatever the verdict flag says: a number with its sample, never an order
                 win_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {k: wc.get(k) for k in ("line", "band", "band_label", "tooltip", "expected_r", "calibrated", "n_matches", "base_rate_pct")}
@@ -267,8 +296,8 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
                           "score": (horizons.get(h) or {}).get("score"), "confidence": (horizons.get(h) or {}).get("confidence"),
                           "buy_confidence": _buy_conf(sections, h, v3_for_inst.get(h)), "data_note": horizon_data_note(sections, h),
                           "why_not": ((horizons.get(h) or {}).get("blockers") or [g.get("detail") for g in (horizons.get(h) or {}).get("gates", [])])[:2]} for h in HORIZONS},
-            levels={h: level_sets.get(h) for h in HORIZONS if recs[h] == "BUY"} if bucket in ("buy", "radar") or held_buy else {},
-            radar_reasons=[f"{h.replace('_', '-').title()}: {(level_sets.get(h) or {}).get('reason') or 'no range'}" if (level_sets.get(h) or {}).get("status") != "available" else f"{h.replace('_', '-').title()}: Not ready ({', '.join(((_buy_conf(sections, h, v3_for_inst.get(h)) or {}).get('setup') or {}).get('failed_vetoes') or ['setup checks'])})" for h in HORIZONS if recs[h] == "BUY"] if bucket == "radar" else None,
+            levels={h: (_v3_levels(v3_for_inst.get(h)) if settings.stock_verdict_enabled else level_sets.get(h)) for h in HORIZONS if _is_buy_like(h, recs, v3_for_inst)} if bucket in ("buy", "radar") or held_buy else {},
+            radar_reasons=[_radar_reason(h, sections, level_sets, v3_for_inst) for h in HORIZONS if _is_buy_like(h, recs, v3_for_inst)] if bucket == "radar" else None,
             last_close=(sections.get("technicals") or {}).get("latest_close"),
             confidence=research_alerts.headline_confidence(sections) if bucket == "buy" else None,
             data_note=(((sections.get("market_data_recovery") or {}).get("latest_candle") or {}).get("reason") if stale else None),
