@@ -102,7 +102,7 @@ function DetailPanel({ detail, dir }: { detail: Detail; dir: Dir }) {
       <CryptoZoneChart detail={detail} direction={dir} />
       <div className="zb-legend"><span className="z">{bull ? 'Bullish' : 'Bearish'} zone</span><span className="k">Hollow candle = closed up, solid = closed down</span><span className="v">VWAP</span><span className="l">Support / resistance</span></div>
       <dl className="zb-stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      <p className="zb-note">Zone is context, not a signal: no entry, stop or target is an order. This mechanism was pre-registered and backtested on NSE equities with NO net edge after realistic costs; it has not been separately validated for crypto.</p>
+      <p className="zb-note">Zone is context, not a signal: no entry, stop or target is an order, and no hit rate is claimed until this rule has a measured record on crypto specifically.</p>
     </section>
   );
 }
@@ -156,7 +156,7 @@ export function CryptoZoneBoardPage() {
         <p className="eyebrow">Signals · crypto order-block zones (Delta, top {board?.universe_size ?? 20} by 24h turnover)</p>
         <div className="zb-badges">
           <span className="zb-badge">24/7 rolling window · {board?.resolution ?? '5m'} candles, UTC</span>
-          <span className="zb-badge">Unvalidated for crypto: see note below</span>
+          <span className="zb-badge">Unvalidated: no measured hit rate yet</span>
         </div>
         <div className="zb-tools">
           <button type="button" className="secondary-button" aria-pressed={showUntradeable} onClick={() => setShowUntradeable((v) => !v)}>

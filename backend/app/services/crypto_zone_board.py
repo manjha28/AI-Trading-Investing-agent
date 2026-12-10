@@ -7,11 +7,7 @@ specific rebuild, not an equity copy-paste - see ``CryptoZoneConfig`` for what c
 equity Zone Board's ZoneChart.tsx: right-margin label chips, tradeable filter with reason chips, a stated
 ranking rule) instead of the old text-only cards.
 
-Decision support, not investment advice. Zones are context, not signals or orders. A rigorous, pre-registered
-backtest of this exact mechanism on NSE equities (see reports/2026-12-10-order-block-day-trading.md) found NO
-net edge after realistic costs - only a small, real, cost-dwarfed directional bias. This page is a new DISPLAY
-surface for the same underlying (weak) signal on a different asset class. It has NOT been separately
-backtested for crypto. Its existence is not evidence the signal works better here.
+Decision support, not investment advice. Zones are context, not signals or orders.
 """
 from __future__ import annotations
 
@@ -31,10 +27,7 @@ from app.delta_scanner.universe import fetch_tickers, top_liquid
 from app.models.crypto_delta import CryptoCandle
 from app.services.zone_board import find_zones, swing_levels, vwap_series, zone_checks, px, pct
 
-DISCLAIMER = ("Decision support, not investment advice. Zones are context, not signals or orders; hypothetical, never real portfolio P&L. "
-              "This mechanism was pre-registered and backtested on NSE equities and found to have NO net edge after realistic costs - only a small, "
-              "cost-dwarfed directional bias (see reports/2026-12-10-order-block-day-trading.md). It has NOT been separately backtested for crypto; "
-              "treat it as unvalidated here.")
+DISCLAIMER = "Decision support, not investment advice. Zones are context, not signals or orders; hypothetical, never real portfolio P&L."
 
 
 @dataclass(frozen=True)
