@@ -28,7 +28,7 @@ function MiniCard({ card, rank, dir, selected, session, onPick }: { card: Card; 
         <span className="zb-av" aria-hidden="true">{card.symbol.slice(0, 2)}</span>
         <div style={{ minWidth: 0 }}>
           <div className="zb-nm" title={card.name}>{card.symbol}</div>
-          <div className={`zb-pc ${(card.change_pct ?? 0) >= 0 ? 'pos' : 'neg'}`}>{signed(card.change_pct)}</div>
+          <div className={`zb-pc ${(card.change_pct ?? 0) >= 0 ? 'pos' : 'neg'}`} title={`From the day's open. ${card.day_change_pct !== null && card.day_change_pct !== undefined ? `Day change vs previous close: ${signed(card.day_change_pct)}` : 'Previous close unknown.'}`}>{signed(card.change_pct)}</div>
         </div>
         <span className="zb-rk">{String(rank).padStart(2, '0')}</span>
       </div>
@@ -98,7 +98,9 @@ function DetailPanel({ detail, dir, rank, total, onOpen }: { detail: Detail; dir
   const oiShown = !detail.fno ? 'Not an F&O stock' : oiUsable(oi, session) ? oiText(oi) : oi ? `— (last stored ${oiText(oi).split(' · ').pop()})` : '—';
   const where = z.inside || z.distance_pct === 0 ? 'inside zone' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`;
   const stats: [string, React.ReactNode][] = [
-    ['Price', `${groupIN(detail.last)} INR`], ['Today', signed(detail.change_pct)],
+    ['Price', `${groupIN(detail.last)} INR`],
+    ['Day', detail.day_change_pct != null ? `${signed(detail.day_change_pct)} (vs prev close ${groupIN(detail.prev_close)})` : 'Previous close unknown'],
+    ['From open', signed(detail.change_pct)],
     ['Zone', `${groupIN(z.lo)} – ${groupIN(z.hi)}`], ['Distance', where],
     ['Status', <span key="s" className={`zb-status ${z.status}`}>{z.status}</span>], ['Checks', `${z.passed ?? 0} of 5`],
     ['VWAP', groupIN(detail.vwap_last)], ['Rank', rank ? `#${rank} of ${total}` : '—'],

@@ -236,7 +236,7 @@ def _minute_path(today1: pd.DataFrame, day_open: float) -> list[float | None]:
     return out
 
 
-def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float | None = None) -> dict[str, Any]:
+def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float | None = None, prev_close: float | None = None) -> dict[str, Any]:
     """One stock from its cleaned 1-minute frame (the latest two sessions). Returns either {"hidden": reason, "detail": text} or the card and the full detail."""
     day = frame1["time"].dt.tz_convert(IST).dt.date
     session = day.iloc[-1]
@@ -278,7 +278,9 @@ def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float
     day_open = float(so[0])
     path = _minute_path(today1, day_open)
     p_clean = None if prof is None else {k: v_ for k, v_ in prof.items() if not k.startswith("_")}
-    card = {"last": px(last), "day_open": px(day_open), "change_pct": pct((last / day_open - 1) * 100), "vwap": px(vw[-1]), "zones": live, "path": path[:SESSION_SLOTS]}
+    day_change_pct = pct((last / prev_close - 1) * 100) if prev_close else None
+    card = {"last": px(last), "day_open": px(day_open), "change_pct": pct((last / day_open - 1) * 100), "day_change_pct": day_change_pct,
+            "prev_close": px(prev_close) if prev_close else None, "vwap": px(vw[-1]), "zones": live, "path": path[:SESSION_SLOTS]}
     detail = {"session_date": str(session), "candles": [{"t": times[start + i].isoformat(), "o": px(so[i]), "h": px(sh[i]), "l": px(sl[i]), "c": px(sc[i]), "v": int(sv[i])} for i in range(len(sc))],
               "vwap": [px(x) for x in vw], "zones": all_zones, "levels": lv, "profile": p_clean,
               "zero_volume_share": pct(zero_share * 100, 1)}
@@ -340,18 +342,25 @@ def _load(db: Session, start: datetime) -> pd.DataFrame:
     return frame
 
 
-def _adtv_crore(db: Session, ids: list[Any]) -> dict[Any, float | None]:
-    """20-session average daily turnover (close x volume), INR crore, from stored daily bars (any stored source; Dhan is what's
-    actually stored here today). None when fewer than 10 daily bars exist, so "unknown" is never silently treated as liquid."""
+def _daily_stats(db: Session, ids: list[Any], session: Any) -> tuple[dict[Any, float | None], dict[Any, float | None]]:
+    """From stored daily bars (any stored source; Dhan is what's actually stored here today), for each instrument:
+    (20-session average daily turnover in INR crore, previous close strictly before the board's session). Both None
+    when there isn't enough stored history - "unknown" is never silently treated as liquid or as a zero change."""
     rows = db.execute(select(MarketBar.instrument_id, MarketBar.timestamp, cast(MarketBar.close, Float), cast(MarketBar.volume, Float))
                        .where(MarketBar.instrument_id.in_(ids), MarketBar.interval == "1d")
                        .order_by(MarketBar.instrument_id, MarketBar.timestamp.desc())).all()
-    by_inst: dict[Any, list[tuple[float, float]]] = {}
-    for iid, _ts, close, vol in rows:
+    by_inst: dict[Any, list[tuple[Any, float, float]]] = {}
+    for iid, ts, close, vol in rows:
+        ts = ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts     # a naive value from the DB is always UTC here, never assume local system time
         bucket = by_inst.setdefault(iid, [])
         if len(bucket) < 20 and close and vol:
-            bucket.append((close, vol))
-    return {iid: (sum(c * v for c, v in vals) / len(vals) / 1e7 if len(vals) >= 10 else None) for iid, vals in by_inst.items()}
+            bucket.append((ts, close, vol))
+    adtv = {iid: (sum(c * v for _t, c, v in vals) / len(vals) / 1e7 if len(vals) >= 10 else None) for iid, vals in by_inst.items()}
+    prev_close = {}
+    for iid, vals in by_inst.items():
+        before = [c for t, c, _v in vals if t.astimezone(IST).date() < session]
+        prev_close[iid] = before[0] if before else None
+    return adtv, prev_close
 
 
 def _meta(db: Session, ids: list[Any]) -> tuple[dict[Any, Instrument], dict[Any, str | None], set[str]]:
@@ -376,7 +385,7 @@ def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG)
     state = market_state(frame.loc[frame["_date"] == session, "time"].max(), now)
     base["state"] = state
     inst, sectors, fno = _meta(db, list(last_by.index))
-    adtv = _adtv_crore(db, list(last_by.index))
+    adtv, prev_close = _daily_stats(db, list(last_by.index), session)
     pd_now = pd.Timestamp(now)
     for iid, g in frame.groupby("instrument_id", sort=False):
         i = inst.get(iid)
@@ -404,7 +413,7 @@ def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG)
         prev = [d for d in days if d < session]
         warm = g.loc[g["_date"] == prev[-1], cols] if prev else g.iloc[0:0][cols]
         warm = warm[(warm[["open", "high", "low", "close"]] > 0).all(axis=1) & (warm["high"] >= warm["low"]) & (warm["volume"] >= 0)]
-        res = analyse_stock(pd.concat([warm, clean], ignore_index=True).sort_values("time", kind="stable").reset_index(drop=True), cfg, adtv.get(iid))
+        res = analyse_stock(pd.concat([warm, clean], ignore_index=True).sort_values("time", kind="stable").reset_index(drop=True), cfg, adtv.get(iid), prev_close.get(iid))
         if "hidden" in res:
             base["hidden"].append({"symbol": sym, "reason": res["hidden"], "detail": res["detail"]})
             continue

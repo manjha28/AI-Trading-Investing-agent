@@ -14,7 +14,7 @@ export type Profile = { low: string; high: string; step: string; up: number[]; d
 export type Delivery = { pct: string; day: string; current: boolean; prior_avg: string | null; prior_n: number };
 export type OpenInterest = { oi: number; day: string; current: boolean; change_pct: number | null; note: string | null };
 export type Context = { delivery: Delivery | null; oi: OpenInterest | null };
-export type Card = { symbol: string; instrument_id: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null };
+export type Card = { symbol: string; instrument_id: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; day_change_pct?: number | null; prev_close?: string | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null };
 export type Feed = 'live' | 'behind' | 'closed' | 'none';
 export type State = { feed: Feed; session_date: string | null; market_open: boolean; note: string };
 export type Universe = 'all' | 'fno' | 'held';
@@ -33,7 +33,7 @@ export type Board = {
 export type Candle = { t: string; o: string; h: string; l: string; c: string; v: number };
 export type Detail = {
   label: string; state: State; params: Params; symbol: string; instrument_id?: string; name: string; sector: string | null; fno: boolean; held: boolean;
-  last: string; day_open: string; change_pct: number | null; vwap_last: string | null; live_zones: Partial<Record<'bullish' | 'bearish', Zone>>;
+  last: string; day_open: string; change_pct: number | null; day_change_pct?: number | null; prev_close?: string | null; vwap_last: string | null; live_zones: Partial<Record<'bullish' | 'bearish', Zone>>;
   context?: Context; session_date: string; candles: Candle[]; vwap: (string | null)[]; zones: Zone[]; levels: { resistance: Level[]; support: Level[] }; profile: Profile | null; zero_volume_share: number | null;
 };
 

@@ -238,6 +238,24 @@ def add_bars(db, inst, rows):
     db.commit()
 
 
+def add_daily_bar(db, inst, day, close, volume):
+    ts = datetime.combine(day, time(0, 0), IST).astimezone(timezone.utc)
+    db.add(MarketBar(id=uuid4(), instrument_id=inst.id, interval="1d", timestamp=ts, open=Decimal(str(close)), high=Decimal(str(close)), low=Decimal(str(close)), close=Decimal(str(close)),
+                     volume=Decimal(str(volume)), source="dhan", retrieved_at=datetime(2026, 11, 18, 11, tzinfo=timezone.utc), is_synthetic=False))
+    db.commit()
+
+
+def test_daily_stats_gives_turnover_and_the_previous_close_strictly_before_the_session(engine):
+    with Session(engine) as db:
+        inst = add_instrument(db, "GOODCO")
+        for d, close in [(date(2026, 11, 10), 95.0), (date(2026, 11, 11), 96.0), (date(2026, 11, 12), 97.0), (date(2026, 11, 13), 98.0), (date(2026, 11, 16), 99.0),
+                          (date(2026, 11, 17), 100.0), (date(2026, 11, 18), 103.0)]:    # includes WED itself, which must NOT count as "previous"
+            add_daily_bar(db, inst, d, close, 200_000.0)
+        adtv, prev_close = zb._daily_stats(db, [inst.id], WED)
+    assert prev_close[inst.id] == 100.0        # TUE's close, not WED's own
+    assert adtv[inst.id] is None                # only 6 bars strictly before WED exist; floor is 10
+
+
 def today_candles():
     """75 candles: quiet, a red candle at 99-100, a big green impulse, then quiet candles above the zone (a fresh bullish zone)."""
     return quiet(30) + [(100.0, 100.2, 98.8, 99.0, 1000.0), (99.0, 103.2, 98.9, 103.0, 4000.0)] + quiet(43, 103.5)
