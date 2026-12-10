@@ -84,8 +84,25 @@ def run_target(feat: pd.DataFrame, target: dict) -> dict:
         top_decile_cut = np.quantile(prob, 0.9)
         top_mask = prob >= top_decile_cut
         precision_top_decile = float(y[top_mask].mean()) if top_mask.sum() else float("nan")
-        result[split_name] = {"n": int(len(frame)), "base_rate": float(y.mean()), "auc": float(auc),
-                              "precision_top_decile": precision_top_decile, "n_top_decile": int(top_mask.sum())}
+        split_result = {"n": int(len(frame)), "base_rate": float(y.mean()), "auc": float(auc),
+                        "precision_top_decile": precision_top_decile, "n_top_decile": int(top_mask.sum()),
+                        "brier_score": float(np.mean((prob - y) ** 2))}
+        # Diagnostic only: the equal-weighted tracked-universe 63d return is a
+        # broad-market proxy, not an index benchmark and not a model feature.
+        by_regime = {}
+        for regime in ("up", "down"):
+            mask = frame["market_regime"].to_numpy() == regime
+            if not mask.any():
+                continue
+            yr, pr = y[mask], prob[mask]
+            cut = np.quantile(pr, 0.9)
+            top = pr >= cut
+            by_regime[regime] = {"n": int(mask.sum()), "base_rate": float(yr.mean()),
+                                 "auc": float(roc_auc(yr, pr)),
+                                 "precision_top_decile": float(yr[top].mean()) if top.any() else float("nan"),
+                                 "brier_score": float(np.mean((pr - yr) ** 2))}
+        split_result["by_market_regime"] = by_regime
+        result[split_name] = split_result
     holdout_auc = result.get("holdout", {}).get("auc", float("nan"))
     holdout_base = result.get("holdout", {}).get("base_rate", float("nan"))
     holdout_prec = result.get("holdout", {}).get("precision_top_decile", float("nan"))
