@@ -115,6 +115,26 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
   const others = detail.zones.filter((z) => z.direction === direction && (!primary || z.zone_time !== primary.zone_time));
   const vwapPts = detail.vwap.map((v, i) => (v === null || i < from - 1 || i > to ? null : `${X(i).toFixed(1)},${Y(num(v)).toFixed(1)}`)).filter(Boolean).join(' ');
   const levels = [...detail.levels.resistance.map((x, i) => ({ ...x, tag: `R${i + 1}` })), ...detail.levels.support.map((x, i) => ({ ...x, tag: `S${i + 1}` }))];
+  // B1: OB / invalidation / R-S / VWAP labels live in the right margin as stacked chips, never on the candles -
+  // collect each at its natural price height, then push any that are too close to the previous one further down.
+  const CHIP_H = 16, CHIP_GAP = 17;
+  const marginChips: { key: string; label: string; y: number; color: string }[] = [];
+  if (primary) {
+    marginChips.push({ key: 'ob', label: `OB ${groupIN(bull ? primary.hi : primary.lo)}`, y: Y(num(bull ? primary.hi : primary.lo)), color: 'var(--text)' });
+    marginChips.push({ key: 'inv', label: `Inv ${groupIN(primary.invalidation)}`, y: Y(num(primary.invalidation)), color: 'var(--text-muted)' });
+  }
+  levels.forEach((v) => marginChips.push({ key: v.tag, label: `${v.tag} ${groupIN(v.price)}`, y: Y(num(v.price)), color: 'var(--caution)' }));
+  const lastVwap = [...detail.vwap].reverse().find((v) => v !== null && v !== undefined) ?? null;
+  if (lastVwap) marginChips.push({ key: 'vwap', label: `VWAP ${groupIN(lastVwap)}`, y: Y(num(lastVwap)), color: 'var(--link)' });
+  const yLastTag = Y(num(detail.last));   // the "last price" tag's own slot - chips must stack around it too, not just each other
+  marginChips.push({ key: '__last', label: '', y: yLastTag, color: '' });
+  marginChips.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < marginChips.length; i += 1) {
+    if (marginChips[i].y - marginChips[i - 1].y < CHIP_GAP) marginChips[i].y = marginChips[i - 1].y + CHIP_GAP;
+  }
+  for (const chip of marginChips) chip.y = Math.max(PT + CHIP_H / 2 + 2, Math.min(priceBottom - 4, chip.y));
+  const lastChipIndex = marginChips.findIndex((c) => c.key === '__last');
+  if (lastChipIndex >= 0) marginChips.splice(lastChipIndex, 1);   // only used to reserve a slot; the real price tag renders separately
   const zx = (z: Zone) => X(Math.max(0, z.zone_index)) - bw / 2;
   const zEnd = (z: Zone) => (z.status === 'mitigated' && z.touch_index !== null ? X(z.touch_index) : right);
   const hv = hover !== null ? hover : null;
@@ -156,14 +176,10 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
             <>
               <rect x={zx(primary)} y={Y(num(primary.hi))} width={Math.max(2, right - zx(primary))} height={Math.max(3, Y(num(primary.lo)) - Y(num(primary.hi)))} fill={tone} fillOpacity={0.18} stroke={tone} strokeWidth={1.4} />
               <line x1={zx(primary)} x2={right} y1={Y(num(primary.invalidation))} y2={Y(num(primary.invalidation))} stroke="var(--text-muted)" strokeWidth={1.4} strokeDasharray="6 4" />
-              <text x={Math.max(PL + 4, zx(primary) + 4)} y={Y(num(primary.invalidation)) + (bull ? 12 : -5)}>invalidation: close {bull ? 'below' : 'above'} {groupIN(primary.invalidation)}</text>
             </>
           )}
           {levels.map((v) => (
-            <g key={v.tag}>
-              <line x1={PL} x2={right} y1={Y(num(v.price))} y2={Y(num(v.price))} stroke="var(--caution)" strokeDasharray="1 4" strokeWidth={1.3} />
-              <text x={right - 4} y={Y(num(v.price)) - 4} textAnchor="end" fill="var(--caution)">{v.tag} {groupIN(v.price)}</text>
-            </g>
+            <line key={v.tag} x1={PL} x2={right} y1={Y(num(v.price))} y2={Y(num(v.price))} stroke="var(--caution)" strokeDasharray="1 4" strokeWidth={1.3} />
           ))}
           {vwapPts && <polyline fill="none" stroke="var(--link)" strokeWidth={1.4} strokeDasharray="5 3" points={vwapPts} />}
           {c.map((x, i) => {
@@ -179,19 +195,23 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
             );
           })}
           {primary && primary.zone_index >= 0 && (
-            <>
-              <rect x={X(primary.zone_index) - bw - 2} y={Y(g.h[primary.zone_index]) - 3} width={bw * 2 + 4} height={Y(g.l[primary.zone_index]) - Y(g.h[primary.zone_index]) + 6} fill="none" stroke="var(--text)" strokeWidth={1.2} />
-              <text x={X(primary.zone_index) + 10} y={bull ? Y(num(primary.hi)) - 8 : Y(num(primary.lo)) + 16} fill="var(--text)" fontWeight={500}>OB {groupIN(bull ? primary.hi : primary.lo)}</text>
-            </>
+            <rect x={X(primary.zone_index) - bw - 2} y={Y(g.h[primary.zone_index]) - 3} width={bw * 2 + 4} height={Y(g.l[primary.zone_index]) - Y(g.h[primary.zone_index]) + 6} fill="none" stroke="var(--text)" strokeWidth={1.2} />
           )}
-          {primary && primary.impulse_index >= 0 && (
-            <>
-              <rect x={X(primary.impulse_index) - step / 2} y={PT} width={step} height={priceBottom - PT} fill={tone} fillOpacity={0.1} />
-              {primary.break_level && <line x1={X(Math.max(0, primary.impulse_index - 5)) - step / 2} x2={X(primary.impulse_index) + step / 2} y1={Y(num(primary.break_level))} y2={Y(num(primary.break_level))} stroke={tone} strokeWidth={1.2} strokeDasharray="2 2" />}
-              {primary.zone_index >= 0 && <line x1={X(primary.zone_index)} x2={X(primary.impulse_index)} y1={bull ? Y(g.l[primary.zone_index]) + 8 : Y(g.h[primary.zone_index]) - 8} y2={bull ? Y(g.l[primary.zone_index]) + 8 : Y(g.h[primary.zone_index]) - 8} stroke="var(--text-muted)" strokeWidth={1} />}
-              <text x={X(primary.impulse_index)} y={bull ? Y(g.h[primary.impulse_index]) - 6 : Y(g.l[primary.impulse_index]) + 16} textAnchor="middle" fill="var(--text)">impulse{primary.range_x_atr !== null ? ` ${primary.range_x_atr}×ATR` : ''}</text>
-            </>
-          )}
+          {primary && primary.impulse_index >= 0 && (() => {
+            const impulseLabel = `impulse${primary.range_x_atr !== null ? ` ${primary.range_x_atr}×ATR` : ''}`;
+            const rawY = bull ? Y(g.h[primary.impulse_index]) - 6 : Y(g.l[primary.impulse_index]) + 16;
+            const labelY = Math.max(PT + 11, Math.min(priceBottom - 4, rawY));   // clamped: never floats outside the plot area
+            const labelW = impulseLabel.length * 6 + 8;
+            return (
+              <>
+                <rect x={X(primary.impulse_index) - step / 2} y={PT} width={step} height={priceBottom - PT} fill={tone} fillOpacity={0.1} />
+                {primary.break_level && <line x1={X(Math.max(0, primary.impulse_index - 5)) - step / 2} x2={X(primary.impulse_index) + step / 2} y1={Y(num(primary.break_level))} y2={Y(num(primary.break_level))} stroke={tone} strokeWidth={1.2} strokeDasharray="2 2" />}
+                {primary.zone_index >= 0 && <line x1={X(primary.zone_index)} x2={X(primary.impulse_index)} y1={bull ? Y(g.l[primary.zone_index]) + 8 : Y(g.h[primary.zone_index]) - 8} y2={bull ? Y(g.l[primary.zone_index]) + 8 : Y(g.h[primary.zone_index]) - 8} stroke="var(--text-muted)" strokeWidth={1} />}
+                <rect x={X(primary.impulse_index) - labelW / 2} y={labelY - 11} width={labelW} height={14} rx={3} fill="var(--surface-1)" stroke="var(--border-strong)" />
+                <text x={X(primary.impulse_index)} y={labelY} textAnchor="middle" fill="var(--text)">{impulseLabel}</text>
+              </>
+            );
+          })()}
           {to >= N && (
             <>
               <circle cx={X(N - 1)} cy={yLast} r={7} fill="none" stroke={tone} strokeWidth={2} />
@@ -200,6 +220,12 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
           )}
         </g>
         <text x={PL + 2} y={volTop + 9} opacity={0.8}>volume</text>
+        {marginChips.map((chip) => (
+          <g key={chip.key}>
+            <rect x={right + 2} y={chip.y - 8} width={PR - 4} height={14} rx={3} fill="var(--surface-1)" stroke="var(--border-strong)" />
+            <text x={right + 6} y={chip.y + 2} fill={chip.color}>{chip.label}</text>
+          </g>
+        ))}
         <line x1={PL} x2={right} y1={yLast} y2={yLast} stroke="var(--text)" strokeWidth={0.7} strokeDasharray="2 3" />
         <rect x={right + 2} y={yLast - 9} width={PR - 4} height={18} rx={3} fill="var(--text)" />
         <text x={right + (PR - 4) / 2 + 2} y={yLast + 4} textAnchor="middle" fill="var(--bg)">{groupIN(detail.last)}</text>
