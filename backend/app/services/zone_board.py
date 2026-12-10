@@ -29,6 +29,7 @@ from sqlalchemy import Float, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.models import Instrument, InstrumentSnapshot, MarketBar
+from app.services import transaction_costs
 from app.services.bar_quality import DEFAULT_REFUSE_MISSING_PCT, clean_and_validate
 from app.services.intraday_runner import freshness_view
 from app.services.timeframes import EQUITY_IN, aggregate
@@ -236,6 +237,26 @@ def zone_tradeable(z: dict[str, Any], last: float, adtv_crore: float | None, cfg
     return (len(reasons) == 0, reasons)
 
 
+def realistic_reward_risk(z: dict[str, Any], last: float, next_price: float | None, cfg: ZoneConfig = CFG) -> float | None:
+    """R:R to the next level, with the SAME stop the order-block day-trading backtest uses (zone far edge minus
+    0.1 x ATR, plus for bearish), net of round-trip costs on a realistic Rs 2 lakh intraday equity order
+    (backend/app/services/transaction_costs.py, Dhan NSE intraday schedule). None (shown as "--") when there is
+    no next level, or the reward after costs is not positive - a geometric R:R that ignores costs entirely was
+    overstating the opportunity (e.g. a 1:8.7 reading on a stock whose actual edge is below its own costs)."""
+    if next_price is None or not z["atr"]:
+        return None
+    bull = z["direction"] > 0
+    stop = z["lo"] - 0.1 * z["atr"] if bull else z["hi"] + 0.1 * z["atr"]
+    risk = abs(last - stop)
+    if risk <= 0:
+        return None
+    schedule = transaction_costs.get_schedule()
+    side = "long" if bull else "short"
+    cost_per_share = float(transaction_costs.per_unit_round_trip(side, Decimal(str(last)), Decimal(str(next_price)), schedule, Decimal("200000")))
+    reward = abs(next_price - last) - cost_per_share
+    return round(reward / risk, 1) if reward > 0 else None
+
+
 def _zone_json(z: dict[str, Any], times: list[pd.Timestamp], last: float, checks: list[dict[str, Any]] | None, n: int, start: int,
                adtv_crore: float | None = None, cfg: ZoneConfig = CFG) -> dict[str, Any]:
     bull = z["direction"] > 0
@@ -309,10 +330,9 @@ def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float
             z = min(cand, key=lambda q: (max(0.0, (last - q["hi"]) if d > 0 else (q["lo"] - last)), -q["bar"]))
             zj = _zone_json(z, times, last, zone_checks(z, last, vw[-1], prof, cfg), len(c), start, adtv_crore, cfg)
             nxt = lv["resistance" if d > 0 else "support"]
-            risk = abs(last - float(zj["invalidation"]))
-            reward = abs(float(nxt[0]["price"]) - last) if nxt else 0.0
+            next_price = float(nxt[0]["price"]) if nxt else None
             zj["next_level"] = nxt[0] if nxt else None
-            zj["reward_risk"] = round(reward / risk, 1) if risk > 0 and reward > 0 else None       # geometry only: distance to the next level over distance to the invalidation
+            zj["reward_risk"] = realistic_reward_risk(z, last, next_price, cfg)
             live["bullish" if d > 0 else "bearish"] = zj
     day_open = float(so[0])
     path = _minute_path(today1, day_open, prev_close)

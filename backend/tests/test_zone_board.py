@@ -227,6 +227,27 @@ def test_clip_opening_tick_wicks_leaves_a_bad_wick_outside_the_first_5_minutes_a
     assert out.iloc[-1]["low"] == 85.0   # untouched: only the first opening_tick_bars minutes are checked
 
 
+def test_realistic_reward_risk_hand_worked_example():
+    # bullish zone 495-498, ATR 1.0 -> stop = 495 - 0.1*1 = 494.9; entry (last) 500 -> risk = 5.1.
+    # target 510 -> gross reward 10, minus the real round-trip cost per share (dhan NSE intraday, Rs 2L notional).
+    from app.services import transaction_costs as tc
+    from decimal import Decimal
+    cost = float(tc.per_unit_round_trip("long", Decimal("500"), Decimal("510"), tc.get_schedule(), Decimal("200000")))
+    expected = round((10 - cost) / 5.1, 1)
+    assert zb.realistic_reward_risk({"direction": 1, "lo": 495.0, "hi": 498.0, "atr": 1.0}, 500.0, 510.0, zb.CFG) == expected
+    assert 0 < expected < 2.5    # sanity: nowhere near the old geometry-only 1:8.7-style reading
+
+
+def test_realistic_reward_risk_is_none_when_costs_eat_the_whole_reward():
+    # a target only just beyond entry: gross reward is smaller than the round-trip cost on Rs 2L notional.
+    assert zb.realistic_reward_risk({"direction": 1, "lo": 495.0, "hi": 498.0, "atr": 1.0}, 500.0, 500.05, zb.CFG) is None
+
+
+def test_realistic_reward_risk_is_none_with_no_next_level_or_no_atr():
+    assert zb.realistic_reward_risk({"direction": 1, "lo": 495.0, "hi": 498.0, "atr": 1.0}, 500.0, None, zb.CFG) is None
+    assert zb.realistic_reward_risk({"direction": 1, "lo": 495.0, "hi": 498.0, "atr": 0.0}, 500.0, 510.0, zb.CFG) is None
+
+
 def test_rank_hides_untradeable_zones_by_default_and_the_toggle_brings_them_back():
     board = {"stocks": {s["symbol"]: s for s in [_stock("A", 1.0, 2), _stock("B", 0.5, 4, tradeable=False)]}}
     assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["A"]
