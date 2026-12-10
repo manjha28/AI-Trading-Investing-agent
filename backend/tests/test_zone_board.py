@@ -139,8 +139,46 @@ def test_the_board_says_live_only_when_a_bar_from_the_open_session_is_stored():
 
 # ---- ranking and the pulse ------------------------------------------------------------------------
 
-def _stock(sym, dist, passed, fno=False, change=0.5, sector="Banks", direction="bullish"):
-    return {"symbol": sym, "name": sym, "fno": fno, "sector": sector, "change_pct": change, "zones": {direction: {"distance_pct": dist, "passed": passed}}}
+def _stock(sym, dist, passed, fno=False, change=0.5, sector="Banks", direction="bullish", tradeable=True):
+    return {"symbol": sym, "name": sym, "fno": fno, "sector": sector, "change_pct": change, "zones": {direction: {"distance_pct": dist, "passed": passed, "tradeable": tradeable}}}
+
+
+# ---- A1: tradeable filter --------------------------------------------------------------------------
+
+def _zone(lo, hi, atr):
+    return {"hi": hi, "lo": lo, "atr": atr}
+
+
+def test_zone_tradeable_flags_a_zone_narrower_than_both_atr_and_percent_floors():
+    tradeable, reasons = zb.zone_tradeable(_zone(99.9, 100.1, 2.0), last=100.0, adtv_crore=20.0)   # width 0.2%, floors: 0.25*2=0.5, 0.15%=0.15 -> min 0.5
+    assert tradeable is False and any("wide" in r for r in reasons)
+
+
+def test_zone_tradeable_passes_a_wide_enough_liquid_zone():
+    tradeable, reasons = zb.zone_tradeable(_zone(95.0, 105.0, 2.0), last=100.0, adtv_crore=20.0)
+    assert tradeable is True and reasons == []
+
+
+def test_zone_tradeable_flags_price_below_floor_even_if_wide():
+    tradeable, reasons = zb.zone_tradeable(_zone(1.0, 2.0, 0.3), last=1.5, adtv_crore=20.0)
+    assert tradeable is False and any("Price below" in r for r in reasons)
+
+
+def test_zone_tradeable_treats_unknown_turnover_as_untradeable_not_a_free_pass():
+    tradeable, reasons = zb.zone_tradeable(_zone(95.0, 105.0, 2.0), last=100.0, adtv_crore=None)
+    assert tradeable is False and any("unknown" in r for r in reasons)
+
+
+def test_zone_tradeable_flags_thin_turnover_below_the_floor():
+    tradeable, reasons = zb.zone_tradeable(_zone(95.0, 105.0, 2.0), last=100.0, adtv_crore=2.0)
+    assert tradeable is False and any("turnover" in r for r in reasons)
+
+
+def test_rank_hides_untradeable_zones_by_default_and_the_toggle_brings_them_back():
+    board = {"stocks": {s["symbol"]: s for s in [_stock("A", 1.0, 2), _stock("B", 0.5, 4, tradeable=False)]}}
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["A"]
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set(), show_untradeable=True)] == ["B", "A"]
+    assert zb.untradeable_count(board, "bullish", "all", set()) == 1
 
 
 def test_rank_orders_by_distance_then_checks_and_drops_zones_beyond_the_cap():

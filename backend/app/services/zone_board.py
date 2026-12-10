@@ -53,6 +53,10 @@ class ZoneConfig:
     max_distance_pct: float = 3.0        # a zone further than this from the last close is not listed
     level_gap: float = 0.0025            # support / resistance levels closer than this are merged
     top_n: int = 20
+    min_zone_width_atr: float = 0.25     # a zone narrower than this many ATRs (and below min_zone_width_pct) is below trading costs
+    min_zone_width_pct: float = 0.15     # percent of price; the wider of the two floors (ATR-based, percent-based) applies
+    min_tradeable_price: float = 50.0    # below this, tick size and costs dominate
+    min_adtv_crore: float = 10.0         # 20-session average daily turnover, INR crore; below this, exit risk is too high
 
 
 CFG = ZoneConfig()
@@ -179,15 +183,36 @@ def zone_checks(z: dict[str, Any], last: float, vwap_last: float | None, prof: d
     ]
 
 
-def _zone_json(z: dict[str, Any], times: list[pd.Timestamp], last: float, checks: list[dict[str, Any]] | None, n: int, start: int) -> dict[str, Any]:
+def zone_tradeable(z: dict[str, Any], last: float, adtv_crore: float | None, cfg: ZoneConfig = CFG) -> tuple[bool, list[str]]:
+    """Whether a zone is worth listing by default: wide enough to clear costs, priced and liquid enough to actually fill. Reasons are
+    plain-language so the "Hidden by data checks" style panel can show them; 'turnover unknown' is treated as untradeable, not a free pass."""
+    reasons: list[str] = []
+    width = z["hi"] - z["lo"]
+    width_pct = (width / last * 100) if last else 0.0
+    min_width = max(cfg.min_zone_width_atr * z["atr"] if z["atr"] else 0.0, cfg.min_zone_width_pct / 100 * last)
+    if width < min_width:
+        reasons.append(f"Zone {width_pct:.2f}% wide, below costs")
+    if last < cfg.min_tradeable_price:
+        reasons.append(f"Price below ₹{cfg.min_tradeable_price:g}")
+    if adtv_crore is None:
+        reasons.append("Turnover unknown")
+    elif adtv_crore < cfg.min_adtv_crore:
+        reasons.append(f"20-session avg turnover ₹{adtv_crore:.1f}cr, below ₹{cfg.min_adtv_crore:g}cr")
+    return (len(reasons) == 0, reasons)
+
+
+def _zone_json(z: dict[str, Any], times: list[pd.Timestamp], last: float, checks: list[dict[str, Any]] | None, n: int, start: int,
+               adtv_crore: float | None = None, cfg: ZoneConfig = CFG) -> dict[str, Any]:
     bull = z["direction"] > 0
     dist = ((last - z["hi"]) if bull else (z["lo"] - last)) / last * 100
+    tradeable, reasons = zone_tradeable(z, last, adtv_crore, cfg)
     out = {"direction": "bullish" if bull else "bearish", "lo": px(z["lo"]), "hi": px(z["hi"]), "status": z["status"], "zone_index": z["bar"] - start, "impulse_index": z["impulse"] - start, "touch_index": None if z["touch"] is None else z["touch"] - start,
            "zone_time": times[z["bar"]].isoformat(), "impulse_time": times[z["impulse"]].isoformat(),
            "touch_time": None if z["touch"] is None else times[z["touch"]].isoformat(), "age_candles": n - 1 - z["bar"], "distance_pct": pct(max(0.0, dist)),
            "distance_atr": pct(max(0.0, (last - z["hi"]) if bull else (z["lo"] - last)) / z["atr"], 1) if z["atr"] else None, "inside": bool(z["lo"] <= last <= z["hi"]),
            "invalidation": px(z["lo"] if bull else z["hi"]), "atr": px(z["atr"]), "impulse_range": px(z["range"]), "range_x_atr": pct(z["range"] / z["atr"]) if z["atr"] else None,
-           "break_level": px(z["break_level"]), "volume_x": pct(z["vol_x"]) if z["vol_x"] is not None else None}
+           "break_level": px(z["break_level"]), "volume_x": pct(z["vol_x"]) if z["vol_x"] is not None else None,
+           "tradeable": tradeable, "tradeable_reasons": reasons, "adtv_crore": pct(adtv_crore, 1) if adtv_crore is not None else None}
     if checks is not None:
         out["checks"] = checks
         out["passed"] = sum(1 for x in checks if x["pass"])
@@ -211,7 +236,7 @@ def _minute_path(today1: pd.DataFrame, day_open: float) -> list[float | None]:
     return out
 
 
-def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG) -> dict[str, Any]:
+def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float | None = None) -> dict[str, Any]:
     """One stock from its cleaned 1-minute frame (the latest two sessions). Returns either {"hidden": reason, "detail": text} or the card and the full detail."""
     day = frame1["time"].dt.tz_convert(IST).dt.date
     session = day.iloc[-1]
@@ -239,11 +264,11 @@ def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG) -> dict[str, Any]
     all_zones = []
     for d, zs in zones_all.items():
         for z in zs:
-            all_zones.append(_zone_json(z, times, last, None, len(c), start))
+            all_zones.append(_zone_json(z, times, last, None, len(c), start, adtv_crore, cfg))
         cand = [z for z in zs if z["status"] != "mitigated"]
         if cand:
             z = min(cand, key=lambda q: (max(0.0, (last - q["hi"]) if d > 0 else (q["lo"] - last)), -q["bar"]))
-            zj = _zone_json(z, times, last, zone_checks(z, last, vw[-1], prof, cfg), len(c), start)
+            zj = _zone_json(z, times, last, zone_checks(z, last, vw[-1], prof, cfg), len(c), start, adtv_crore, cfg)
             nxt = lv["resistance" if d > 0 else "support"]
             risk = abs(last - float(zj["invalidation"]))
             reward = abs(float(nxt[0]["price"]) - last) if nxt else 0.0
@@ -315,6 +340,20 @@ def _load(db: Session, start: datetime) -> pd.DataFrame:
     return frame
 
 
+def _adtv_crore(db: Session, ids: list[Any]) -> dict[Any, float | None]:
+    """20-session average daily turnover (close x volume), INR crore, from stored daily bars (any stored source; Dhan is what's
+    actually stored here today). None when fewer than 10 daily bars exist, so "unknown" is never silently treated as liquid."""
+    rows = db.execute(select(MarketBar.instrument_id, MarketBar.timestamp, cast(MarketBar.close, Float), cast(MarketBar.volume, Float))
+                       .where(MarketBar.instrument_id.in_(ids), MarketBar.interval == "1d")
+                       .order_by(MarketBar.instrument_id, MarketBar.timestamp.desc())).all()
+    by_inst: dict[Any, list[tuple[float, float]]] = {}
+    for iid, _ts, close, vol in rows:
+        bucket = by_inst.setdefault(iid, [])
+        if len(bucket) < 20 and close and vol:
+            bucket.append((close, vol))
+    return {iid: (sum(c * v for c, v in vals) / len(vals) / 1e7 if len(vals) >= 10 else None) for iid, vals in by_inst.items()}
+
+
 def _meta(db: Session, ids: list[Any]) -> tuple[dict[Any, Instrument], dict[Any, str | None], set[str]]:
     from app.models.derivatives import DerivativeInstrument
     inst = {i.id: i for i in db.scalars(select(Instrument).where(Instrument.id.in_(ids)))}
@@ -337,6 +376,7 @@ def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG)
     state = market_state(frame.loc[frame["_date"] == session, "time"].max(), now)
     base["state"] = state
     inst, sectors, fno = _meta(db, list(last_by.index))
+    adtv = _adtv_crore(db, list(last_by.index))
     pd_now = pd.Timestamp(now)
     for iid, g in frame.groupby("instrument_id", sort=False):
         i = inst.get(iid)
@@ -364,7 +404,7 @@ def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG)
         prev = [d for d in days if d < session]
         warm = g.loc[g["_date"] == prev[-1], cols] if prev else g.iloc[0:0][cols]
         warm = warm[(warm[["open", "high", "low", "close"]] > 0).all(axis=1) & (warm["high"] >= warm["low"]) & (warm["volume"] >= 0)]
-        res = analyse_stock(pd.concat([warm, clean], ignore_index=True).sort_values("time", kind="stable").reset_index(drop=True), cfg)
+        res = analyse_stock(pd.concat([warm, clean], ignore_index=True).sort_values("time", kind="stable").reset_index(drop=True), cfg, adtv.get(iid))
         if "hidden" in res:
             base["hidden"].append({"symbol": sym, "reason": res["hidden"], "detail": res["detail"]})
             continue
@@ -421,8 +461,9 @@ def clear_cache() -> None:
         _cache.update(at=0.0, board=None)
 
 
-def rank(board: dict[str, Any], direction: str, universe: str, held: set[str], cfg: ZoneConfig = CFG) -> list[dict[str, Any]]:
-    """Stocks with a live zone of this direction within ``max_distance_pct`` of the last close, nearest first, then more checks passed."""
+def rank(board: dict[str, Any], direction: str, universe: str, held: set[str], cfg: ZoneConfig = CFG, show_untradeable: bool = False) -> list[dict[str, Any]]:
+    """Stocks with a live zone of this direction within ``max_distance_pct`` of the last close, nearest first, then more checks passed.
+    Untradeable zones (too narrow, too cheap, or too illiquid to clear costs) are excluded unless ``show_untradeable``."""
     out = []
     for s in board["stocks"].values():
         if not _in_universe(s, universe, held):
@@ -430,9 +471,17 @@ def rank(board: dict[str, Any], direction: str, universe: str, held: set[str], c
         z = s["zones"].get(direction)
         if z is None or z["distance_pct"] is None or z["distance_pct"] > cfg.max_distance_pct:
             continue
+        if not show_untradeable and not z.get("tradeable", True):
+            continue
         out.append(s)
     out.sort(key=lambda s: (s["zones"][direction]["distance_pct"], -s["zones"][direction]["passed"], s["symbol"]))
     return out
+
+
+def untradeable_count(board: dict[str, Any], direction: str, universe: str, held: set[str], cfg: ZoneConfig = CFG) -> int:
+    """How many additional stocks the untradeable filter is hiding for this direction/universe, for the "Show untradeable (n)" toggle label."""
+    shown = {s["symbol"] for s in rank(board, direction, universe, held, cfg, show_untradeable=False)}
+    return len(rank(board, direction, universe, held, cfg, show_untradeable=True)) - len(shown)
 
 
 def _in_universe(s: dict[str, Any], universe: str, held: set[str]) -> bool:

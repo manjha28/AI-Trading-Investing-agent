@@ -35,6 +35,9 @@ function MiniCard({ card, rank, dir, selected, session, onPick }: { card: Card; 
       <div className="zb-dots" title={`${passed} of 5 zone checks pass`}>{Array.from({ length: 5 }, (_, i) => <i key={i} className={i < passed ? 'on' : ''} aria-hidden="true" />)}<span className="zb-dots-n">{passed}/5 checks</span></div>
       <ZoneProfile card={card} big={rank === 1} />
       <div className="zb-info"><span>{distance}</span><span>{z.status} · {z.age_candles} candles</span></div>
+      {z.tradeable === false && z.tradeable_reasons && z.tradeable_reasons.length > 0 && (
+        <div className="zb-chips"><span className="zb-chip" title="Hidden by default; shown because 'Show untradeable' is on">{z.tradeable_reasons[0]}</span></div>
+      )}
       {rank === 1 && (
         <div className="zb-chips">
           <span className="zb-chip">Zone checks {passed}/5</span>
@@ -136,6 +139,7 @@ function Explainer() {
 
 export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instrumentId: string) => void } = {}) {
   const [universe, setUniverse] = useState<Universe>('all');
+  const [showUntradeable, setShowUntradeable] = useState(false);
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -146,7 +150,7 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const b = await apiRequest<Board>(`/zone-board?universe=${universe}`);
+      const b = await apiRequest<Board>(`/zone-board?universe=${universe}&show_untradeable=${showUntradeable}`);
       setBoard(b);
       setError(null);
     } catch (e) {
@@ -154,7 +158,7 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
     } finally {
       setLoading(false);
     }
-  }, [universe]);
+  }, [universe, showUntradeable]);
 
   useEffect(() => { void load(); }, [load]);
   const live = board?.state.feed === 'live';
@@ -200,6 +204,9 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
           <div className="zb-seg" role="group" aria-label="Universe">
             {(['all', 'fno', 'held'] as Universe[]).map((u) => <button key={u} type="button" aria-pressed={universe === u} onClick={() => setUniverse(u)}>{UNIVERSE_LABEL[u]}{board ? ` (${board.universe.counts[u]})` : ''}</button>)}
           </div>
+          <button type="button" className="secondary-button" aria-pressed={showUntradeable} onClick={() => setShowUntradeable((v) => !v)}>
+            {showUntradeable ? 'Hide untradeable' : `Show untradeable (${(board?.bullish_untradeable_hidden ?? 0) + (board?.bearish_untradeable_hidden ?? 0)})`}
+          </button>
           <button type="button" className="secondary-button" onClick={() => void load()} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</button>
         </div>
       </div>

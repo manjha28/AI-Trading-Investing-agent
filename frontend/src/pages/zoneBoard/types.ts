@@ -8,6 +8,7 @@ export type Zone = {
   age_candles: number; distance_pct: number | null; distance_atr?: number | null; inside: boolean; invalidation: string; atr: string | null; impulse_range: string | null;
   range_x_atr: number | null; break_level: string | null; volume_x: number | null;
   checks?: Check[]; passed?: number; next_level?: Level | null; reward_risk?: number | null;
+  tradeable?: boolean; tradeable_reasons?: string[]; adtv_crore?: number | null;
 };
 export type Profile = { low: string; high: string; step: string; up: number[]; down: number[]; poc: number; poc_price: string; method: string };
 export type Delivery = { pct: string; day: string; current: boolean; prior_avg: string | null; prior_n: number };
@@ -24,7 +25,7 @@ export type Hidden = { symbol: string; reason: string; detail: string };
 export type Board = {
   label: string; state: State; built_at: string; params: Params;
   universe: { selected: Universe; counts: Record<Universe, number>; note: string };
-  pulse: Pulse; bullish: Card[]; bullish_total: number; bearish: Card[]; bearish_total: number;
+  pulse: Pulse; bullish: Card[]; bullish_total: number; bullish_untradeable_hidden: number; bearish: Card[]; bearish_total: number; bearish_untradeable_hidden: number; show_untradeable: boolean;
   grid: string[]; paths: { symbol: string; p: (number | null)[] }[];
   hidden: { total: number; by_reason: Record<string, number>; examples: Hidden[] };
   coverage: { stocks_shown: number; stocks_hidden: number; sector_known_share: number | null; volume_note: string; delivery_latest: string | null; oi_latest: string | null };

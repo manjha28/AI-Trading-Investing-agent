@@ -21,7 +21,7 @@ const board = (o: Partial<Board> = {}): Board => ({
   params: { impulse_atr: 1.8, atr_len: 14, break_bars: 5, back_bars: 5, volume_x: 1.5, profile_bins: 26, max_distance_pct: 3, thin_zero_share: 0.2, stale_minutes: 10, candle: '5m' },
   universe: { selected: 'all', counts: { all: 3, fno: 1, held: 1 }, note: 'Tracked NSE equities with stored 1-minute bars; this is not an index constituent list.' },
   pulse: { up: 2, down: 1, total: 3, sectors: [{ sector: 'Industrials', avg_pct: 0.5, share_up: 0.66, n: 3 }], leading: { sector: 'Industrials', avg_pct: 0.5, share_up: 0.66, n: 3 }, lagging: null, points: [{ symbol: 'AAA', pct: 1.2 }, { symbol: 'BBB', pct: -0.8 }] },
-  bullish: [card('AAA', 'bullish', { held: true }), card('CCC', 'bullish')], bullish_total: 2, bearish: [card('BBB', 'bearish', { change_pct: -0.8 })], bearish_total: 1,
+  bullish: [card('AAA', 'bullish', { held: true }), card('CCC', 'bullish')], bullish_total: 2, bullish_untradeable_hidden: 0, bearish: [card('BBB', 'bearish', { change_pct: -0.8 })], bearish_total: 1, bearish_untradeable_hidden: 0, show_untradeable: false,
   grid: Array.from({ length: 75 }, (_, i) => `${String(Math.floor((555 + 5 * i) / 60)).padStart(2, '0')}:${String((555 + 5 * i) % 60).padStart(2, '0')}`),
   paths: [{ symbol: 'AAA', p: [0, 0.4, 1.2, ...Array(72).fill(null)] }, { symbol: 'BBB', p: [0, -0.3, -0.8, ...Array(72).fill(null)] }],
   hidden: { total: 2, by_reason: { behind: 1, thin_volume: 1 }, examples: [{ symbol: 'OLDCO', reason: 'behind', detail: 'Newest bars are from 01 Dec 2026, not 02 Dec 2026.' }, { symbol: 'THINCO', reason: 'thin_volume', detail: '40% of this session\'s 5-minute candles have no volume (limit 20%).' }] },
@@ -159,7 +159,7 @@ describe('ZoneBoardPage', () => {
     render(<ZoneBoardPage />);
     await waitFor(() => expect(screen.getByRole('region', { name: 'Bullish zones' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /^F&O/ }));
-    await waitFor(() => expect(mockApi).toHaveBeenCalledWith('/zone-board?universe=fno'));
+    await waitFor(() => expect(mockApi).toHaveBeenCalledWith('/zone-board?universe=fno&show_untradeable=false'));
   });
 
   it('says plainly when the feed is behind, and lists what the data checks hid and why', async () => {

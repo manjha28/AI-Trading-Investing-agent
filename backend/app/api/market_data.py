@@ -90,6 +90,7 @@ from app.services.options_signal_engine import (
     evaluate_options_signal,
 )
 from app.services import dhan_company_info
+from app.research.pm_selector import nse_disclosures
 from app.services import fundamentals as fundamentals_service
 from app.services.price_freshness import (
     QUOTE_SOURCE_BAR_SOURCE,
@@ -1300,6 +1301,7 @@ class CompanyProfileResponse(BaseModel):
     message: str
     instrument_master: InstrumentMasterInfo
     company_info: dict[str, Any] | None = None
+    shareholding_history: dict[str, Any] | None = None
     disclaimer: str = "Company information is provider-reported decision support, not investment advice. No FX conversion is applied."
 
 
@@ -4190,6 +4192,10 @@ def get_instrument_company_profile(
     db: Session = Depends(get_db),
 ) -> CompanyProfileResponse:
     instrument = _get_instrument(db, instrument_id)
+    try:
+        shareholding_history = nse_disclosures.read_cached(instrument.symbol)
+    except Exception:  # noqa: BLE001 - informational only; never break the profile response
+        shareholding_history = None
     dhan_mapping = next(
         (
             item
@@ -4248,6 +4254,7 @@ def get_instrument_company_profile(
             fetched_at=None,
             message="Yahoo Finance company profile is unavailable for synthetic instruments.",
             instrument_master=instrument_master,
+            shareholding_history=shareholding_history,
         )
     selected_source = _exclusive_selected_source(db, _session.user_id)
     if selected_source in {"dhan", "angel_one"}:
@@ -4267,6 +4274,7 @@ def get_instrument_company_profile(
                 fetched_at=None,
                 message="Company profile is unavailable from the selected Angel One source.",
                 instrument_master=instrument_master,
+                shareholding_history=shareholding_history,
             )
         company_data, company_retrieved_at, unavailable_reason = _dhan_company_details(db, _session.user_id, instrument)
         overview = company_data.get("CO") if isinstance(company_data, dict) and isinstance(company_data.get("CO"), dict) else {}
@@ -4299,6 +4307,7 @@ def get_instrument_company_profile(
                 if available else (unavailable_reason or "Dhan Company Info returned no usable profile fields.")
             ),
             instrument_master=instrument_master,
+            shareholding_history=shareholding_history,
             company_info=company_info if available else None,
         )
     mapping = next(
@@ -4350,6 +4359,7 @@ def get_instrument_company_profile(
                 else "Yahoo Finance did not provide a company profile for this instrument."
             ),
             instrument_master=instrument_master,
+            shareholding_history=shareholding_history,
             company_info=dhan_info,
         )
     except (TimeoutError, ValueError):
@@ -4367,6 +4377,7 @@ def get_instrument_company_profile(
             fetched_at=None,
             message="Yahoo Finance did not provide a company profile for this instrument.",
             instrument_master=instrument_master,
+            shareholding_history=shareholding_history,
             company_info=dhan_info,
         )
     has_profile = any(
@@ -4391,6 +4402,7 @@ def get_instrument_company_profile(
             else "Yahoo Finance returned no company-profile fields for this instrument."
         ),
         instrument_master=instrument_master,
+        shareholding_history=shareholding_history,
         company_info=dhan_info,
     )
 
