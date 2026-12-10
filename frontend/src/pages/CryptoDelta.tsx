@@ -7,8 +7,9 @@ import { CryptoLiveReport } from '../crypto/CryptoLiveReport';
 import { CryptoLab } from '../crypto/CryptoLab';
 import { CryptoMarkets } from '../crypto/CryptoMarkets';
 import { DeltaResearchPage } from './DeltaResearch';
+import { CryptoZoneBoardPage } from './CryptoZoneBoard';
 
-type Tab = 'markets' | 'lab' | 'forward' | 'feed' | 'execution' | 'live';
+type Tab = 'markets' | 'lab' | 'forward' | 'feed' | 'execution' | 'live' | 'zones';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'markets', label: 'Markets & charts' },
   { id: 'lab', label: 'Strategy lab' },
@@ -16,6 +17,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'feed', label: 'Live feed' },
   { id: 'execution', label: 'Execution' },
   { id: 'live', label: 'Live report' },
+  { id: 'zones', label: 'Order blocks' },
 ];
 
 function remembered<T extends string>(key: string, fallback: T, allowed?: readonly string[]): T {
@@ -58,6 +60,7 @@ export function CryptoDeltaPage() {
       {tab === 'feed' && <DeltaResearchPage />}
       {tab === 'execution' && <CryptoExecution />}
       {tab === 'live' && <CryptoLiveReport />}
+      {tab === 'zones' && <CryptoZoneBoardPage />}
     </main>
   );
 }
