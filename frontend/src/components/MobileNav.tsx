@@ -1,7 +1,7 @@
 import { Activity, BookOpen, Landmark, Layers, LogOut, MoreHorizontal, Target, TrendingUp, Wallet } from 'lucide-react';
 import { useState } from 'react';
 
-export type NavView = 'overview' | 'journal' | 'market-data' | 'brokers' | 'alerts' | 'corporate-actions' | 'research' | 'signals' | 'crypto-delta' | 'market-watch' | 'zone-board' | 'crypto-zone-board';
+export type NavView = 'overview' | 'journal' | 'market-data' | 'brokers' | 'alerts' | 'corporate-actions' | 'research' | 'signals' | 'crypto-delta' | 'market-watch' | 'zone-board';
 type Props = { activeView: NavView; setActiveView: (view: NavView) => void; onSignOut: () => void };
 
 /** Bottom navigation for phones: one row of five icons (Overview, Watch, Research, Signals, More). Journal, Crypto, the Dhan connection page and Sign out live in the More sheet. */
