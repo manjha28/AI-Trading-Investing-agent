@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../api';
+import { CryptoPulse } from './cryptoZoneBoard/CryptoPulse';
 import { CryptoZoneChart } from './cryptoZoneBoard/CryptoZoneChart';
-import type { Board, Card, Detail, FlowCard } from './cryptoZoneBoard/types';
+import type { Board, Card, Detail } from './cryptoZoneBoard/types';
 import { groupIN, num } from './cryptoZoneBoard/types';
 import './zoneBoard/zoneBoard.css';
 
@@ -61,22 +62,6 @@ function Column({ dir, cards, total, untradeableHidden, rankingRule, sel, onPick
       {cards.length > SHOWN && <div className="zb-more"><button type="button" onClick={() => setAll((v) => !v)}>{all ? 'Show fewer' : `Show all ${cards.length}`}</button></div>}
       {untradeableHidden > 0 && <p className="zb-sub" style={{ fontSize: 11 }}>{untradeableHidden} more hidden by the tradeable filter - use "Show untradeable" above.</p>}
     </section>
-  );
-}
-
-function FlowStrip({ title, cards }: { title: string; cards: FlowCard[] }) {
-  if (cards.length === 0) return null;
-  return (
-    <div>
-      <b style={{ fontSize: 12 }}>{title}</b>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-        {cards.map((c) => (
-          <span key={c.symbol} className="zb-chip" title={`${c.symbol} 24h change`}>
-            {c.symbol} <span style={{ color: (c.change_24h_pct ?? 0) >= 0 ? 'var(--positive)' : 'var(--negative)' }}>{signed(c.change_24h_pct)}</span>
-          </span>
-        ))}
-      </div>
-    </div>
   );
 }
 
@@ -171,15 +156,7 @@ export function CryptoZoneBoardPage() {
       {board && (
         <>
           <div className="zb-banner" role="status">Built {when(board.built_at)}. {board.coverage.shown} of {board.coverage.universe_size} coins produced a usable zone board ({board.coverage.skipped} skipped).</div>
-          {(board.leaders.length > 0 || board.laggards.length > 0) && (
-            <section className="zb-panel" aria-label="24h flow">
-              <h3>24h flow <span>leaders and laggards, vs price 24h ago</span></h3>
-              <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
-                <FlowStrip title="Leaders" cards={board.leaders} />
-                <FlowStrip title="Laggards" cards={board.laggards} />
-              </div>
-            </section>
-          )}
+          <CryptoPulse leaders={board.leaders} laggards={board.laggards} />
           <div className="zb-grid">
             <div>
               <Column dir="bullish" cards={board.bullish} total={board.bullish_total} untradeableHidden={board.bullish_untradeable_hidden} rankingRule={board.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} />
