@@ -93,3 +93,23 @@ def test_walk_forward_split_boundaries_never_overlap():
     from app.research.ml_scanner.train import TRAIN_END, VALID_END, HOLDOUT_END_63D, HOLDOUT_END_252D
     assert pd.Timestamp(TRAIN_END) < pd.Timestamp(VALID_END) < pd.Timestamp(HOLDOUT_END_63D)
     assert pd.Timestamp(VALID_END) < pd.Timestamp(HOLDOUT_END_252D)
+
+
+def test_forward_label_end_date_tracks_symbol_trading_calendar():
+    bars = _bars("A", [100.0 + i for i in range(20)])
+    out = label_forward_return(bars, horizon_days=5, threshold=0.05, label_col="label")
+    assert out["label_end_d"].iloc[0] == bars["d"].iloc[5]
+    assert pd.isna(out["label_end_d"].iloc[-1])
+
+
+def test_purged_split_excludes_labels_that_resolve_after_boundary():
+    from app.research.ml_scanner.train import TRAIN_END, VALID_END
+    bars = _bars("A", [100.0 + i for i in range(800)])
+    labelled = label_forward_return(bars, horizon_days=252, threshold=0.15, label_col="label")
+    rows = labelled.dropna(subset=["label", "label_end_d"])
+    train = rows[(rows["d"] <= pd.Timestamp(TRAIN_END)) & (rows["label_end_d"] <= pd.Timestamp(TRAIN_END))]
+    valid = rows[(rows["d"] > pd.Timestamp(TRAIN_END)) & (rows["d"] <= pd.Timestamp(VALID_END))
+                 & (rows["label_end_d"] <= pd.Timestamp(VALID_END))]
+    assert (train["label_end_d"] <= pd.Timestamp(TRAIN_END)).all()
+    assert (valid["label_end_d"] <= pd.Timestamp(VALID_END)).all()
+    assert not set(train["d"]).intersection(set(valid["d"]))
