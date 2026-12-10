@@ -547,3 +547,12 @@ def test_live_refresh_runs_only_in_session_and_asks_for_a_short_overlap():
     assert s == at(3, 9, 15)                                                                  # the first pass of a day starts at the open
     parts = zl._chunk(list(range(10)), 4)
     assert sorted(x for p in parts for x in p) == list(range(10)) and len(parts) == 4
+
+
+def test_zone_source_candle_must_not_cross_back_before_session_start():
+    # The opposite-coloured source candle is in yesterday/warm-up data. A valid
+    # current-session impulse must not reach back across start to use it.
+    rows = quiet(20) + [(100.0, 100.2, 98.8, 99.0, 1000.0)] + quiet(4, 103.5)
+    rows += [(103.0, 107.2, 102.9, 107.0, 3000.0)] + quiet(3, 107.5)
+    o, h, l, c, v = arrays(rows)
+    assert zb.find_zones(o, h, l, c, v, 1, 25) == []
