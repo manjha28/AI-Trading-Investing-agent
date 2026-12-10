@@ -122,6 +122,14 @@
 .zb-legend .l::before { border-top: 1px dotted var(--caution); }
 .zb-legend .i::before { border-top: 2px dashed var(--text-muted); }
 .zb-note { margin: 0 var(--space-4) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--zb-text); }
+.zb-plan { margin: 0 var(--space-4) var(--space-3); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-2); }
+.zb-plan h4 { margin: 0 0 var(--space-2); display: flex; align-items: baseline; gap: var(--space-2); font: 600 var(--zb-text) var(--font-ui); }
+.zb-plan h4 small { color: var(--text-faint); font: var(--zb-label) var(--font-mono); text-transform: uppercase; letter-spacing: .05em; }
+.zb-plan dl { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--space-2); margin: 0; }
+.zb-plan dt { color: var(--text-muted); font: 500 var(--zb-label) var(--font-mono); text-transform: uppercase; }
+.zb-plan dd { margin: 2px 0 0; font-family: var(--font-mono); font-weight: 600; }
+.zb-plan-note { margin: var(--space-2) 0 0; color: var(--text-faint); font-size: var(--zb-label); }
+@media (max-width: 560px) { .zb-plan dl { grid-template-columns: 1fr 1fr; } }
 .zb-hold { margin: 0 var(--space-4) var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--info-strong); border-radius: var(--radius-md); font-size: var(--zb-text); }
 .zb-derive { padding: var(--space-3) var(--space-4) var(--space-4); border-top: 1px solid var(--border); background: var(--surface-1); color: var(--text-muted); font-size: var(--zb-text); }
 .zb-derive h4 { margin: 0 0 6px; color: var(--text); font: 500 var(--zb-label) var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }

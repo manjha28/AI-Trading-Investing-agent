@@ -4,7 +4,7 @@ import { ZoneChart } from './zoneBoard/ZoneChart';
 import { ZonePulse } from './zoneBoard/ZonePulse';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
 import type { Board, Card, Detail, Universe, Zone } from './zoneBoard/types';
-import { deliveryText, deliveryVsAvg, groupIN, oiText, oiUsable, signed } from './zoneBoard/types';
+import { deliveryText, deliveryVsAvg, groupIN, num, oiText, oiUsable, signed } from './zoneBoard/types';
 import './zoneBoard/zoneBoard.css';
 
 type Dir = 'bullish' | 'bearish';
@@ -103,6 +103,28 @@ function Derivation({ z, detail }: { z: Zone; detail: Detail }) {
   );
 }
 
+/** C1: a hypothetical reference built only from this zone's own stored numbers (stop mirrors the backend's realistic_reward_risk
+ * margin of 0.1 x ATR beyond the zone edge; R:R is the same net-of-costs figure already shown in the stats list) - never an order. */
+function TradePlan({ z, detail, bull }: { z: Zone; detail: Detail; bull: boolean }) {
+  const atr = z.atr ? num(z.atr) : null;
+  const entry = num(detail.last);
+  const stop = atr !== null ? (bull ? num(z.lo) - 0.1 * atr : num(z.hi) + 0.1 * atr) : null;
+  const risk = stop !== null && !Number.isNaN(entry) ? Math.abs(entry - stop) : null;
+  return (
+    <div className="zb-plan" aria-label="Hypothetical trade plan for this zone">
+      <h4>Trade plan <small>hypothetical, not an order</small></h4>
+      <dl>
+        <div><dt>Entry</dt><dd>{groupIN(detail.last)}</dd></div>
+        <div><dt>Stop</dt><dd>{stop !== null ? stop.toFixed(2) : '—'}</dd></div>
+        <div><dt>Target</dt><dd>{z.next_level ? `${groupIN(z.next_level.price)}` : '—'}</dd></div>
+        <div><dt>Risk / share</dt><dd>{risk !== null ? risk.toFixed(2) : '—'}</dd></div>
+        <div><dt>R:R net of costs</dt><dd>{z.reward_risk ? `1:${z.reward_risk}` : '—'}</dd></div>
+      </dl>
+      {!z.next_level && <p className="zb-plan-note">No further level is stored beyond this zone, so no target or R:R can be shown.</p>}
+    </div>
+  );
+}
+
 function DetailPanel({ detail, dir, rank, total, onOpen }: { detail: Detail; dir: Dir; rank: number | null; total: number; onOpen?: (instrumentId: string) => void }) {
   const z = detail.live_zones[dir];
   const bull = dir === 'bullish';
@@ -138,8 +160,9 @@ function DetailPanel({ detail, dir, rank, total, onOpen }: { detail: Detail; dir
       <ZoneChart detail={detail} direction={dir} />
       <div className="zb-legend"><span className="z">{bull ? 'Bullish' : 'Bearish'} zone</span><span className="k">Hollow candle = closed up, solid = closed down</span><span className="v">VWAP</span><span className="l">Support / resistance (swing levels)</span><span className="i">Invalidation</span></div>
       <dl className="zb-stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      <TradePlan z={z} detail={detail} bull={bull} />
       {detail.held && <p className="zb-hold"><strong>You hold this stock.</strong> It sits {z.inside || z.distance_pct === 0 ? 'inside' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`} a {dir} zone. This is context, not an order.</p>}
-      <p className="zb-note"><strong>{z.status[0].toUpperCase() + z.status.slice(1)}.</strong> {z.status === 'fresh' ? 'No later candle has traded into the zone.' : 'A later candle traded into the zone but no close went through it.'} A zone is context, not a signal: no entry, stop or target is drawn, and no hit rate is claimed until this rule has a measured record (100 or more resolved trades with a 95% interval above zero). {detail.state.feed === 'live' ? '' : `These are ${sessionLabel(detail.session_date)} session candles.`}</p>
+      <p className="zb-note"><strong>{z.status[0].toUpperCase() + z.status.slice(1)}.</strong> {z.status === 'fresh' ? 'No later candle has traded into the zone.' : 'A later candle traded into the zone but no close went through it.'} A zone is context, not a signal: the plan above is a hypothetical reference built from this zone's own numbers, not an order, and no hit rate is claimed until this rule has a measured record (100 or more resolved trades with a 95% interval above zero). {detail.state.feed === 'live' ? '' : `These are ${sessionLabel(detail.session_date)} session candles.`}</p>
       <Derivation z={z} detail={detail} />
     </section>
   );

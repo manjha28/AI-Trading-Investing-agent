@@ -65,9 +65,20 @@ describe('ZoneBoardPage', () => {
     const d = screen.getByRole('region', { name: 'AAA zone chart' });
     expect(within(d).getByText('How this zone was computed')).toBeTruthy();
     expect(within(d).getByText(/You hold this stock/)).toBeTruthy();
-    expect(within(d).getByText('1:2.5')).toBeTruthy();
+    expect(within(d).getAllByText('1:2.5').length).toBeGreaterThan(0);
     expect(within(d).getByText(/volume point of control \(unknown: not enough data\)/)).toBeTruthy();          // an unknown check says unknown, not failed
-    expect(within(d).getByText(/no entry, stop or target is drawn/)).toBeTruthy();
+    expect(within(d).getByText(/the plan above is a hypothetical reference/)).toBeTruthy();
+  });
+
+  it('C1: shows a hypothetical trade plan built from the zone\'s own stop, target and net R:R', async () => {
+    mockApi.mockImplementation(route(board()));
+    render(<ZoneBoardPage />);
+    const d = await screen.findByRole('region', { name: 'AAA zone chart' });
+    const plan = within(d).getByLabelText('Hypothetical trade plan for this zone');
+    expect(within(plan).getByText('98.92')).toBeTruthy();   // stop = zone lo (99.00) - 0.1 x ATR (0.80)
+    expect(within(plan).getByText('104.00')).toBeTruthy();  // target = the stored next level
+    expect(within(plan).getByText('2.58')).toBeTruthy();    // risk per share = |entry 101.50 - stop 98.92|
+    expect(within(plan).getByText('1:2.5')).toBeTruthy();
   });
 
   it('shows delivery % and open interest with their dates; an old OI day is dated and an unknown one is a dash', async () => {
