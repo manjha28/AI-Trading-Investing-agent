@@ -150,15 +150,20 @@ function Explainer() {
   );
 }
 
-export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instrumentId: string) => void } = {}) {
-  const [universe, setUniverse] = useState<Universe>('all');
-  const [showUntradeable, setShowUntradeable] = useState(false);
+export type ZoneBoardState = { universe: Universe; showUntradeable: boolean; sel: { symbol: string; direction: Dir } | null };
+
+export function ZoneBoardPage({ onOpenInstrument, initialState }: {
+  onOpenInstrument?: (instrumentId: string, boardState: ZoneBoardState) => void;
+  initialState?: ZoneBoardState | null;
+} = {}) {
+  const [universe, setUniverse] = useState<Universe>(initialState?.universe ?? 'all');
+  const [showUntradeable, setShowUntradeable] = useState(initialState?.showUntradeable ?? false);
   const [board, setBoard] = useState<Board | null>(null);
   const [bullMore, setBullMore] = useState<Card[]>([]);
   const [bearMore, setBearMore] = useState<Card[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [sel, setSel] = useState<{ symbol: string; direction: Dir } | null>(null);
+  const [sel, setSel] = useState<{ symbol: string; direction: Dir } | null>(initialState?.sel ?? null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
 
@@ -255,7 +260,7 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
                   <Column dir="bearish" cards={[...board.bearish, ...bearMore]} total={board.bearish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} onShowNext={() => void showNext('bearish')} />
                 </div>
                 <div className="zb-detail-wrap">
-                  {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument} detail={detail} dir={sel.direction} rank={rank} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
+                  {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument && ((id) => onOpenInstrument(id, { universe, showUntradeable, sel }))} detail={detail} dir={sel.direction} rank={rank} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
                 </div>
               </div>
               <section className="zb-panel" aria-label="Hidden by data checks">

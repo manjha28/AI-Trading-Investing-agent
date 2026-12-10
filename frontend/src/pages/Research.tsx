@@ -42,11 +42,12 @@ function NewsRow({ title, keyLine, chips, sentiment, impact, meta, url, why }: {
   </li>;
 }
 
-export function Research({ watchlist, addInstrumentToWatchlist, removeInstrumentFromWatchlist, focus }: {
+export function Research({ watchlist, addInstrumentToWatchlist, removeInstrumentFromWatchlist, focus, backTo }: {
   focus?: { instrumentId: string; nonce: number } | null;
   watchlist: WatchlistEntry[];
   addInstrumentToWatchlist: (instrumentId: string, symbol: string) => Promise<void>;
   removeInstrumentFromWatchlist: (instrumentId: string) => Promise<void>;
+  backTo?: { label: string; onBack: () => void } | null;
 }) {
   const [view, setView] = useState<'today' | 'stock' | 'multibagger'>('today');
   const [instrumentQuery, setInstrumentQuery] = useState('');
@@ -516,6 +517,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
       {view === 'today' && <DailyReport onOpen={openStock} />}
       {view === 'multibagger' && <Multibagger />}
       {view === 'stock' && <>
+      {backTo && <button type="button" className="rt-back-link" onClick={backTo.onBack}>← Back to {backTo.label}</button>}
       <section className="rt-card rt-command rt-command-slim" aria-label="Research command bar">
         <div className="rt-topbar">
         <form className="rt-search" onSubmit={searchInstruments} role="search">

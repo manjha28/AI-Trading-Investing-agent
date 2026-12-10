@@ -329,6 +329,8 @@
 .rt-skel { opacity: .75; } .rt-spin { color: var(--rt-mid); animation: rt-pulse 1.2s infinite; }
 .rt-skel-block { padding: 28px; text-align: center; color: var(--rt-muted); animation: rt-pulse 1.4s infinite; }
 .rt-modes { display: flex; gap: 8px; align-items: center; }
+.rt-back-link { background: none; border: 0; color: var(--link); cursor: pointer; padding: 4px 0 8px; font-size: 13px; text-align: left; }
+.rt-back-link:hover { text-decoration: underline; }
 
 /* ───── Stock research (redesign) ───── */
 .rt-command-slim { padding: 8px; background: transparent; border: 0; }

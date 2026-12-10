@@ -27,6 +27,7 @@ import { OverviewPage } from './pages/Overview';
 import { PortfolioSetupPage } from './pages/PortfolioSetup';
 const Research = lazy(() => import('./pages/Research').then((m) => ({ default: m.Research })));
 const ZoneBoardPage = lazy(() => import('./pages/ZoneBoard').then((m) => ({ default: m.ZoneBoardPage })));
+import type { ZoneBoardState } from './pages/ZoneBoard';
 const ForwardRecordPage = lazy(() => import('./pages/ForwardRecord').then((m) => ({ default: m.ForwardRecordPage })));
 
 export default function App() {
@@ -73,6 +74,11 @@ export default function App() {
   const [bellKey, setBellKey] = useState(0);
   const [researchFocus, setResearchFocus] = useState<{ instrumentId: string; nonce: number } | null>(null);
   const openStock = (instrumentId: string, tab: WatchFocus['tab'] = 'alerts') => { setWatchFocus((cur) => ({ instrumentId, tab, nonce: (cur?.nonce ?? 0) + 1 })); setActiveView('market-watch'); };
+
+  // B5: "Open stock page" from the Zone Board remembers its filter + selection, and Research shows a
+  // "Back to Zone board" link that restores it - only set while that's genuinely where the user came from.
+  const [zoneBoardState, setZoneBoardState] = useState<ZoneBoardState | null>(null);
+  const [cameFromZoneBoard, setCameFromZoneBoard] = useState(false);
 
   // What the sidebar and footer say about live orders is the backend's effective state per venue (OFF, ARMED BUT BLOCKED, LIVE), read once the session is verified.
   const sessionVerified = !!twoFactorStatus?.session_verified && !!user?.email_verified;
@@ -303,11 +309,18 @@ export default function App() {
         {typeof window !== 'undefined' && window.location.hash === '#forward-record' ? (
           <ForwardRecordPage />
         ) : activeView === 'research' ? (
-          <Research focus={researchFocus} watchlist={workspace.watchlist} addInstrumentToWatchlist={workspace.addInstrumentToWatchlist} removeInstrumentFromWatchlist={workspace.removeInstrumentFromWatchlist} />
+          <Research focus={researchFocus} watchlist={workspace.watchlist} addInstrumentToWatchlist={workspace.addInstrumentToWatchlist} removeInstrumentFromWatchlist={workspace.removeInstrumentFromWatchlist}
+            backTo={cameFromZoneBoard ? { label: 'Zone board', onBack: () => { setCameFromZoneBoard(false); setActiveView('zone-board'); } } : null} />
         ) : activeView === 'signals' ? (
           <SignalsWorkspace />
         ) : activeView === 'zone-board' ? (
-          <ZoneBoardPage onOpenInstrument={(id) => { workspace.setOpenMarketInstrumentId(id); workspace.setActiveView('market-data'); }} />
+          <ZoneBoardPage initialState={zoneBoardState}
+            onOpenInstrument={(id, boardState) => {
+              setZoneBoardState(boardState);
+              setCameFromZoneBoard(true);
+              setResearchFocus((cur) => ({ instrumentId: id, nonce: (cur?.nonce ?? 0) + 1 }));
+              setActiveView('research');
+            }} />
         ) : activeView === 'crypto-delta' ? (
           <CryptoDeltaPage />
         ) : activeView === 'market-watch' ? (

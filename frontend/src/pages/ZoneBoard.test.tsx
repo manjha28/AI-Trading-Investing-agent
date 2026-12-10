@@ -147,13 +147,20 @@ describe('ZoneBoardPage', () => {
     window.localStorage.removeItem('zone-board-explainer-closed');
   });
 
-  it('the selected stock links to its stock page', async () => {
+  it('the selected stock links to its stock page, carrying the board state for the way back', async () => {
     mockApi.mockImplementation(route(board()));
     const open = vi.fn();
     render(<ZoneBoardPage onOpenInstrument={open} />);
     await screen.findByRole('region', { name: 'AAA zone chart' });
     fireEvent.click(screen.getByRole('button', { name: 'Open stock page' }));
-    expect(open).toHaveBeenCalledWith('id-AAA');
+    expect(open).toHaveBeenCalledWith('id-AAA', { universe: 'all', showUntradeable: false, sel: { symbol: 'AAA', direction: 'bullish' } });
+  });
+
+  it('reopening with the carried-back state restores the same filter and selection', async () => {
+    mockApi.mockImplementation(route(board()));
+    render(<ZoneBoardPage initialState={{ universe: 'fno', showUntradeable: true, sel: { symbol: 'AAA', direction: 'bullish' } }} />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    expect(screen.getByRole('button', { name: /^F&O/ }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('a dot in the pulse can be selected to read its symbol', async () => {
