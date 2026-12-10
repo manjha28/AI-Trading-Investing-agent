@@ -22,10 +22,12 @@ from decimal import Decimal
 from typing import Any
 
 import numpy as np
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.crypto_delta.candles import load_candles, sync_candles, CandleDataError
 from app.delta_scanner.universe import fetch_tickers, top_liquid
+from app.models.crypto_delta import CryptoCandle
 from app.services.zone_board import ZoneConfig, find_zones, swing_levels, vwap_series, px, pct
 
 DISCLAIMER = ("Decision support, not investment advice. Zones are context, not signals or orders; hypothetical, never real portfolio P&L. "
@@ -53,10 +55,18 @@ def _universe(now: datetime | None = None) -> list[dict[str, Any]]:
     return top_liquid(tickers, n=TOP_N, max_spread_bps=MAX_SPREAD_BPS)
 
 
+COLD_START_FLOOR = 60      # fewer than this many stored 5m candles in the lookback window: treat as never-tracked, sync the full window
+
+
 def _refresh_and_load(db: Session, symbol: str, now: datetime) -> list:
     start = now - timedelta(days=LOOKBACK_DAYS)
+    stored = db.scalar(select(func.count()).select_from(CryptoCandle).where(
+        CryptoCandle.symbol == symbol, CryptoCandle.resolution == RESOLUTION, CryptoCandle.open_time >= start, CryptoCandle.open_time < now)) or 0
+    # a symbol synced for the first time (or dropped out of the top-20 for a while) only has whatever a 2-hour
+    # top-up gives it, which can never reach the multi-day warmup floor - pull the full window once, then top up.
+    sync_start = start if stored < COLD_START_FLOOR else now - timedelta(hours=2)
     try:
-        sync_candles(db, symbol, RESOLUTION, now - timedelta(hours=2), now, now=now)
+        sync_candles(db, symbol, RESOLUTION, sync_start, now, now=now)
     except CandleDataError:
         pass  # fall through to whatever is already stored
     return load_candles(db, symbol, RESOLUTION, start, now, now=now)
