@@ -62,6 +62,7 @@ class ZoneConfig:
     min_adtv_crore: float = 10.0         # 20-session average daily turnover, INR crore; below this, exit risk is too high
     opening_tick_bars: int = 5           # only the first N one-minute bars of a session are checked for a bad opening tick
     opening_tick_atr_mult: float = 3.0   # a high/low this many 1-minute ATR(14)s away from BOTH the bar's open and close is clipped to the body
+    between_zones_atr: float = 1.0       # a stock with both a bullish AND a bearish zone within this many ATRs of price is "between zones", not a pick
 
 
 CFG = ZoneConfig()
@@ -257,6 +258,25 @@ def realistic_reward_risk(z: dict[str, Any], last: float, next_price: float | No
     return round(reward / risk, 1) if reward > 0 else None
 
 
+def mark_between_zones(live: dict[str, Any], cfg: ZoneConfig = CFG) -> None:
+    """A stock with BOTH a live bullish and a live bearish zone within ``between_zones_atr`` of price is not a
+    directional pick either way (e.g. SCHAEFFLER, KOTARISUG on 9 Dec: overlapping zones a few ticks apart). Shown
+    once, not twice: the nearer zone is kept (marked untradeable with a shared reason, so it drops out of its
+    column's ranked list by default but stays reachable under "Show untradeable", same mechanism as A1), and the
+    farther zone's entry is dropped from ``live`` entirely so it can never also appear in the other column. Mutates
+    ``live`` in place."""
+    bull, bear = live.get("bullish"), live.get("bearish")
+    if bull is None or bear is None:
+        return
+    ba, be = bull.get("distance_atr"), bear.get("distance_atr")
+    if ba is None or be is None or ba > cfg.between_zones_atr or be > cfg.between_zones_atr:
+        return
+    keep, drop = ("bullish", "bearish") if ba <= be else ("bearish", "bullish")
+    live[keep]["tradeable"] = False
+    live[keep]["tradeable_reasons"] = ["Between zones: skip"]
+    del live[drop]
+
+
 def _zone_json(z: dict[str, Any], times: list[pd.Timestamp], last: float, checks: list[dict[str, Any]] | None, n: int, start: int,
                adtv_crore: float | None = None, cfg: ZoneConfig = CFG) -> dict[str, Any]:
     bull = z["direction"] > 0
@@ -334,6 +354,7 @@ def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float
             zj["next_level"] = nxt[0] if nxt else None
             zj["reward_risk"] = realistic_reward_risk(z, last, next_price, cfg)
             live["bullish" if d > 0 else "bearish"] = zj
+    mark_between_zones(live, cfg)
     day_open = float(so[0])
     path = _minute_path(today1, day_open, prev_close)
     p_clean = None if prof is None else {k: v_ for k, v_ in prof.items() if not k.startswith("_")}

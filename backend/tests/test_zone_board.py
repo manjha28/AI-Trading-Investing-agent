@@ -248,6 +248,27 @@ def test_realistic_reward_risk_is_none_with_no_next_level_or_no_atr():
     assert zb.realistic_reward_risk({"direction": 1, "lo": 495.0, "hi": 498.0, "atr": 0.0}, 500.0, 510.0, zb.CFG) is None
 
 
+def test_mark_between_zones_keeps_the_nearer_zone_once_and_drops_the_farther_one():
+    live = {"bullish": {"distance_atr": 0.5, "tradeable": True, "tradeable_reasons": []},
+            "bearish": {"distance_atr": 0.8, "tradeable": True, "tradeable_reasons": []}}
+    zb.mark_between_zones(live)
+    assert "bearish" not in live       # the farther zone is dropped entirely - never shown in either column
+    assert live["bullish"]["tradeable"] is False and live["bullish"]["tradeable_reasons"] == ["Between zones: skip"]
+
+
+def test_mark_between_zones_leaves_a_clear_directional_pick_alone():
+    live = {"bullish": {"distance_atr": 0.5, "tradeable": True, "tradeable_reasons": []},
+            "bearish": {"distance_atr": 3.0, "tradeable": True, "tradeable_reasons": []}}   # bearish zone far away: not "between"
+    zb.mark_between_zones(live)
+    assert live["bullish"]["tradeable"] is True and live["bearish"]["tradeable"] is True
+
+
+def test_mark_between_zones_is_a_noop_with_only_one_direction_live():
+    live = {"bullish": {"distance_atr": 0.1, "tradeable": True, "tradeable_reasons": []}}
+    zb.mark_between_zones(live)   # no bearish key at all - must not raise
+    assert live["bullish"]["tradeable"] is True
+
+
 def test_rank_hides_untradeable_zones_by_default_and_the_toggle_brings_them_back():
     board = {"stocks": {s["symbol"]: s for s in [_stock("A", 1.0, 2), _stock("B", 0.5, 4, tradeable=False)]}}
     assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["A"]
