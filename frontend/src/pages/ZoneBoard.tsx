@@ -9,6 +9,7 @@ import './zoneBoard/zoneBoard.css';
 
 type Dir = 'bullish' | 'bearish';
 const SHOWN = 7;
+const SHOWN_PAGE = 20;   // matches the backend's ZoneConfig.top_n page size
 const REASONS: Record<string, string> = {
   behind: 'Older bars', stale: 'Stale', incomplete: 'Incomplete', partial_session: 'Partial session', thin_volume: 'Thin volume', too_early: 'Too early', no_candles: 'No candles',
 };
@@ -52,10 +53,14 @@ function MiniCard({ card, rank, dir, selected, session, onPick }: { card: Card; 
   );
 }
 
-function Column({ dir, cards, total, sel, session, rankingRule, onPick }: { dir: Dir; cards: Card[]; total: number; session: string | null; rankingRule?: string; sel: { symbol: string; direction: Dir } | null; onPick: (c: Card) => void }) {
+function Column({ dir, cards, total, offset, sel, session, rankingRule, onPick, onShowNext }: {
+  dir: Dir; cards: Card[]; total: number; offset: number; session: string | null; rankingRule?: string;
+  sel: { symbol: string; direction: Dir } | null; onPick: (c: Card) => void; onShowNext: () => void;
+}) {
   const [all, setAll] = useState(false);
   const shown = all ? cards : cards.slice(0, SHOWN);
   const bull = dir === 'bullish';
+  const hasMore = offset + cards.length < total;
   return (
     <section className={`zb-side ${bull ? 'bull' : 'bear'}`} aria-label={`${bull ? 'Bullish' : 'Bearish'} zones`}>
       <div className="zb-sidehead"><b>{bull ? 'Bullish zones' : 'Bearish zones'} · {total}</b>
@@ -65,9 +70,10 @@ function Column({ dir, cards, total, sel, session, rankingRule, onPick }: { dir:
         </span>
       </div>
       {cards.length === 0 ? <p className="zb-empty">No fresh or tested {dir} zone within the distance limit in this universe.</p> : (
-        <div className="zb-cards">{shown.map((c, i) => <MiniCard key={c.symbol} card={c} rank={i + 1} dir={dir} session={session} selected={sel?.symbol === c.symbol && sel.direction === dir} onPick={() => onPick(c)} />)}</div>
+        <div className="zb-cards">{shown.map((c, i) => <MiniCard key={c.symbol} card={c} rank={offset + i + 1} dir={dir} session={session} selected={sel?.symbol === c.symbol && sel.direction === dir} onPick={() => onPick(c)} />)}</div>
       )}
-      {cards.length > SHOWN && <div className="zb-more"><button type="button" onClick={() => setAll((v) => !v)}>{all ? 'Show fewer' : `Show all ${cards.length}`}</button></div>}
+      {cards.length > SHOWN && <div className="zb-more"><button type="button" onClick={() => setAll((v) => !v)}>{all ? 'Show fewer' : `Show top ${offset + cards.length} of ${total}`}</button></div>}
+      {all && hasMore && <div className="zb-more"><button type="button" onClick={onShowNext}>Show next {Math.min(SHOWN_PAGE, total - offset - cards.length)}</button></div>}
     </section>
   );
 }
@@ -148,6 +154,8 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
   const [universe, setUniverse] = useState<Universe>('all');
   const [showUntradeable, setShowUntradeable] = useState(false);
   const [board, setBoard] = useState<Board | null>(null);
+  const [bullMore, setBullMore] = useState<Card[]>([]);
+  const [bearMore, setBearMore] = useState<Card[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [sel, setSel] = useState<{ symbol: string; direction: Dir } | null>(null);
@@ -159,6 +167,7 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
     try {
       const b = await apiRequest<Board>(`/zone-board?universe=${universe}&show_untradeable=${showUntradeable}`);
       setBoard(b);
+      setBullMore([]); setBearMore([]);   // a fresh load (universe/toggle change or refresh) resets any extra pages
       setError(null);
     } catch (e) {
       setError(messageOf(e));
@@ -166,6 +175,19 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
       setLoading(false);
     }
   }, [universe, showUntradeable]);
+
+  const showNext = useCallback(async (dir: Dir) => {
+    if (!board) return;
+    const offset = dir === 'bullish' ? board.bullish.length + bullMore.length : board.bearish.length + bearMore.length;
+    const param = dir === 'bullish' ? 'bullish_offset' : 'bearish_offset';
+    try {
+      const b = await apiRequest<Board>(`/zone-board?universe=${universe}&show_untradeable=${showUntradeable}&${param}=${offset}`);
+      if (dir === 'bullish') setBullMore((prev) => [...prev, ...b.bullish]);
+      else setBearMore((prev) => [...prev, ...b.bearish]);
+    } catch (e) {
+      setError(messageOf(e));
+    }
+  }, [board, bullMore, bearMore, universe, showUntradeable]);
 
   useEffect(() => { void load(); }, [load]);
   const live = board?.state.feed === 'live';
@@ -229,8 +251,8 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
               <ZonePulse pulse={board.pulse} paths={board.paths} grid={board.grid} />
               <div className={`zb-grid${board.state.feed === 'behind' ? ' zb-dim' : ''}`}>
                 <div>
-                  <Column dir="bullish" cards={board.bullish} total={board.bullish_total} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} />
-                  <Column dir="bearish" cards={board.bearish} total={board.bearish_total} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} />
+                  <Column dir="bullish" cards={[...board.bullish, ...bullMore]} total={board.bullish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} onShowNext={() => void showNext('bullish')} />
+                  <Column dir="bearish" cards={[...board.bearish, ...bearMore]} total={board.bearish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} onShowNext={() => void showNext('bearish')} />
                 </div>
                 <div className="zb-detail-wrap">
                   {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument} detail={detail} dir={sel.direction} rank={rank} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}

@@ -49,25 +49,29 @@ def _card(s: dict[str, Any], direction: str, held: set[str], ctx: dict[str, Any]
 
 
 @router.get("")
-def board(universe: Universe = Query(default="all"), show_untradeable: bool = Query(default=False), active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+def board(universe: Universe = Query(default="all"), show_untradeable: bool = Query(default=False),
+          bullish_offset: int = Query(default=0, ge=0), bearish_offset: int = Query(default=0, ge=0),
+          active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     b = zb.get_board(db)
     held = held_symbols(db, active_session.user_id)
     stocks = b["stocks"]
     counts = {"all": len(stocks), "fno": sum(1 for s in stocks.values() if s["fno"]), "held": sum(1 for s in stocks.values() if s["symbol"] in held)}
     ranked = {d: zb.rank(b, d, universe, held, show_untradeable=show_untradeable) for d in ("bullish", "bearish")}
     untradeable_hidden = {d: zb.untradeable_count(b, d, universe, held) for d in ("bullish", "bearish")}
+    offsets = {"bullish": bullish_offset, "bearish": bearish_offset}
+    page = {d: ranked[d][offsets[d]:offsets[d] + zb.CFG.top_n] for d in ("bullish", "bearish")}
     reasons: dict[str, int] = {}
     for h in b["hidden"]:
         reasons[h["reason"]] = reasons.get(h["reason"], 0) + 1
     known = sum(1 for s in stocks.values() if s["sector"])
-    shown = {s["symbol"] for d in ("bullish", "bearish") for s in ranked[d][:zb.CFG.top_n]}
+    shown = {s["symbol"] for d in ("bullish", "bearish") for s in page[d]}
     ctx = zc.attach(db, sorted(shown), _session(b), {x["symbol"] for x in stocks.values() if x["fno"]})
     return {
         "label": zb.DISCLAIMER, "state": b["state"], "built_at": b["built_at"], "params": b["params"],
         "universe": {"selected": universe, "counts": counts, "note": "Tracked NSE equities with stored 1-minute bars; this is not an index constituent list."},
         "pulse": zb.pulse(b, universe, held),
-        "bullish": [_card(s, "bullish", held, ctx) for s in ranked["bullish"][:zb.CFG.top_n]], "bullish_total": len(ranked["bullish"]), "bullish_untradeable_hidden": untradeable_hidden["bullish"],
-        "bearish": [_card(s, "bearish", held, ctx) for s in ranked["bearish"][:zb.CFG.top_n]], "bearish_total": len(ranked["bearish"]), "bearish_untradeable_hidden": untradeable_hidden["bearish"],
+        "bullish": [_card(s, "bullish", held, ctx) for s in page["bullish"]], "bullish_total": len(ranked["bullish"]), "bullish_untradeable_hidden": untradeable_hidden["bullish"], "bullish_offset": bullish_offset,
+        "bearish": [_card(s, "bearish", held, ctx) for s in page["bearish"]], "bearish_total": len(ranked["bearish"]), "bearish_untradeable_hidden": untradeable_hidden["bearish"], "bearish_offset": bearish_offset,
         "show_untradeable": show_untradeable,
         "grid": GRID,
         "paths": [{"symbol": s["symbol"], "p": s["path"]} for s in stocks.values() if zb._in_universe(s, universe, held)],

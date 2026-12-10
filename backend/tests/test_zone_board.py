@@ -469,6 +469,30 @@ def test_the_routes_need_a_verified_session_and_only_read(client, engine):
     assert missing.status_code == 404 and "not on the zone board" in missing.json()["detail"]
 
 
+def _full_stock(sym, passed, dist_atr=1.0):
+    """A stock dict with every field _card() reads, for the paging test (no DB rows needed)."""
+    return {"symbol": sym, "instrument_id": sym, "name": sym, "sector": None, "fno": False, "last": "100.00", "change_pct": 0.0, "vwap": "100.00", "path": [],
+            "zones": {"bullish": {"distance_pct": 0.1, "passed": passed, "tradeable": True, "distance_atr": dist_atr, "adtv_crore": 50.0}}}
+
+
+def test_b3_paging_top_20_of_n_and_show_next_20(monkeypatch, client, engine):
+    # 25 stocks, strictly ordered 1..25 by checks passed so the rank order is unambiguous.
+    board = {"built_at": "2026-12-10T10:00:00+00:00", "state": {"feed": "closed", "session_date": "2026-12-10", "market_open": False, "note": "x"},
+             "params": zb._params(zb.CFG), "stocks": {f"S{i:02d}": _full_stock(f"S{i:02d}", passed=25 - i) for i in range(1, 26)}, "hidden": []}
+    monkeypatch.setattr(zb, "get_board", lambda db, now=None: board)
+    login(client, engine)
+    page1 = client.get("/api/v1/zone-board").json()
+    assert page1["bullish_total"] == 25 and len(page1["bullish"]) == zb.CFG.top_n == 20
+    assert page1["bullish_offset"] == 0
+    assert [c["symbol"] for c in page1["bullish"]] == [f"S{i:02d}" for i in range(1, 21)]      # strongest 20 first
+
+    page2 = client.get(f"/api/v1/zone-board?bullish_offset={zb.CFG.top_n}").json()
+    assert page2["bullish_total"] == 25            # total is the TRUE count, unaffected by offset
+    assert len(page2["bullish"]) == 5               # only 5 remain beyond the first 20
+    assert [c["symbol"] for c in page2["bullish"]] == [f"S{i:02d}" for i in range(21, 26)]
+    assert page2["bullish_offset"] == 20
+
+
 # ---- delivery % and futures open interest (test data only) ----
 def _oi_rows(db, symbol, series):
     import uuid
