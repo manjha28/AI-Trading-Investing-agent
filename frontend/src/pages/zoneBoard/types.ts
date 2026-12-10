@@ -20,7 +20,7 @@ export type State = { feed: Feed; session_date: string | null; market_open: bool
 export type Universe = 'all' | 'fno' | 'held';
 export type SectorRow = { sector: string; avg_pct: number | null; share_up: number; n: number };
 export type Pulse = { up: number; down: number; total: number; sectors: SectorRow[]; leading: SectorRow | null; lagging: SectorRow | null; points: { symbol: string; pct: number }[] };
-export type Params = { impulse_atr: number; atr_len: number; break_bars: number; back_bars: number; volume_x: number; profile_bins: number; max_distance_pct: number; thin_zero_share: number; stale_minutes: number; candle: string };
+export type Params = { impulse_atr: number; atr_len: number; break_bars: number; back_bars: number; volume_x: number; profile_bins: number; max_distance_pct: number; thin_zero_share: number; stale_minutes: number; candle: string; ranking_rule?: string };
 export type Hidden = { symbol: string; reason: string; detail: string };
 export type Board = {
   label: string; state: State; built_at: string; params: Params;

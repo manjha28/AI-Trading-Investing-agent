@@ -156,8 +156,9 @@ def test_the_board_says_live_only_when_a_bar_from_the_open_session_is_stored():
 
 # ---- ranking and the pulse ------------------------------------------------------------------------
 
-def _stock(sym, dist, passed, fno=False, change=0.5, sector="Banks", direction="bullish", tradeable=True):
-    return {"symbol": sym, "name": sym, "fno": fno, "sector": sector, "change_pct": change, "zones": {direction: {"distance_pct": dist, "passed": passed, "tradeable": tradeable}}}
+def _stock(sym, dist, passed, fno=False, change=0.5, sector="Banks", direction="bullish", tradeable=True, dist_atr=None, adtv=None):
+    return {"symbol": sym, "name": sym, "fno": fno, "sector": sector, "change_pct": change,
+            "zones": {direction: {"distance_pct": dist, "passed": passed, "tradeable": tradeable, "distance_atr": dist_atr, "adtv_crore": adtv}}}
 
 
 # ---- A1: tradeable filter --------------------------------------------------------------------------
@@ -272,16 +273,51 @@ def test_mark_between_zones_is_a_noop_with_only_one_direction_live():
 def test_rank_hides_untradeable_zones_by_default_and_the_toggle_brings_them_back():
     board = {"stocks": {s["symbol"]: s for s in [_stock("A", 1.0, 2), _stock("B", 0.5, 4, tradeable=False)]}}
     assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["A"]
-    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set(), show_untradeable=True)] == ["B", "A"]
+    # B2: tradeable is the top-level sort key, so even B's higher checks count doesn't move it ahead of A once shown.
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set(), show_untradeable=True)] == ["A", "B"]
     assert zb.untradeable_count(board, "bullish", "all", set()) == 1
 
 
-def test_rank_orders_by_distance_then_checks_and_drops_zones_beyond_the_cap():
-    board = {"stocks": {s["symbol"]: s for s in [_stock("A", 1.0, 2), _stock("B", 0.0, 1), _stock("C", 0.0, 4), _stock("D", 3.5, 5), _stock("E", 2.9, 3, fno=True)]}}
-    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["C", "B", "A", "E"]
+def test_rank_orders_by_checks_then_atr_closeness_then_liquidity_and_drops_zones_beyond_the_cap():
+    # B2's rule: checks passed (desc) beats distance; distance in ATR (asc) only breaks ties within the same
+    # checks count; turnover (desc) only breaks ties within the same checks AND distance.
+    board = {"stocks": {s["symbol"]: s for s in [
+        _stock("A", 1.0, 2, dist_atr=0.3, adtv=50),
+        _stock("B", 0.0, 1, dist_atr=0.1, adtv=50),
+        _stock("C", 0.0, 4, dist_atr=2.0, adtv=50),   # fewer checks than nothing beats more checks, even though farther
+        _stock("D", 3.5, 5, dist_atr=0.1, adtv=50),   # beyond max_distance_pct: excluded regardless of everything else
+        _stock("E", 2.9, 3, dist_atr=0.5, adtv=50, fno=True),
+    ]}}
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["C", "E", "A", "B"]
     assert [s["symbol"] for s in zb.rank(board, "bullish", "fno", set())] == ["E"]
     assert [s["symbol"] for s in zb.rank(board, "bullish", "held", {"A", "D"})] == ["A"]
     assert zb.rank(board, "bearish", "all", set()) == []
+
+
+def test_rank_checks_beat_distance_even_when_distance_alone_would_say_otherwise():
+    # the exact regression from the 9 Dec review: a bearish list put KILITCH (1/5 checks) above OLECTRA (4/5)
+    # because the old rule sorted by raw distance_pct first. Checks now dominate regardless of distance.
+    board = {"stocks": {s["symbol"]: s for s in [
+        _stock("KILITCH", 0.2, 1, direction="bearish", dist_atr=0.1, adtv=20),   # very close, but weak (1/5)
+        _stock("OLECTRA", 1.8, 4, direction="bearish", dist_atr=1.2, adtv=20),   # farther, but strong (4/5)
+    ]}}
+    assert [s["symbol"] for s in zb.rank(board, "bearish", "all", set())] == ["OLECTRA", "KILITCH"]
+
+
+def test_rank_turnover_only_breaks_a_tie_after_checks_and_distance_are_equal():
+    board = {"stocks": {s["symbol"]: s for s in [
+        _stock("THIN", 0.5, 3, dist_atr=0.5, adtv=5),
+        _stock("LIQUID", 0.5, 3, dist_atr=0.5, adtv=80),
+    ]}}
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["LIQUID", "THIN"]
+
+
+def test_rank_treats_missing_distance_atr_or_turnover_as_last_never_as_best():
+    board = {"stocks": {s["symbol"]: s for s in [
+        _stock("KNOWN", 0.5, 3, dist_atr=2.0, adtv=5),
+        _stock("UNKNOWN_DIST", 0.5, 3, dist_atr=None, adtv=5),
+    ]}}
+    assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["KNOWN", "UNKNOWN_DIST"]
 
 
 def test_pulse_counts_stocks_from_the_open_and_names_unclassified_sectors_honestly():

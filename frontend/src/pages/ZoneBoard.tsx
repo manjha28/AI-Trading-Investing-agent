@@ -52,13 +52,18 @@ function MiniCard({ card, rank, dir, selected, session, onPick }: { card: Card; 
   );
 }
 
-function Column({ dir, cards, total, sel, session, onPick }: { dir: Dir; cards: Card[]; total: number; session: string | null; sel: { symbol: string; direction: Dir } | null; onPick: (c: Card) => void }) {
+function Column({ dir, cards, total, sel, session, rankingRule, onPick }: { dir: Dir; cards: Card[]; total: number; session: string | null; rankingRule?: string; sel: { symbol: string; direction: Dir } | null; onPick: (c: Card) => void }) {
   const [all, setAll] = useState(false);
   const shown = all ? cards : cards.slice(0, SHOWN);
   const bull = dir === 'bullish';
   return (
     <section className={`zb-side ${bull ? 'bull' : 'bear'}`} aria-label={`${bull ? 'Bullish' : 'Bearish'} zones`}>
-      <div className="zb-sidehead"><b>{bull ? 'Bullish zones' : 'Bearish zones'} · {total}</b><small>{bull ? 'price above a fresh or tested support zone' : 'price below a fresh or tested supply zone'}</small></div>
+      <div className="zb-sidehead"><b>{bull ? 'Bullish zones' : 'Bearish zones'} · {total}</b>
+        <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+          <small>{bull ? 'price above a fresh or tested support zone' : 'price below a fresh or tested supply zone'}</small>
+          {rankingRule && <small>{rankingRule}</small>}
+        </span>
+      </div>
       {cards.length === 0 ? <p className="zb-empty">No fresh or tested {dir} zone within the distance limit in this universe.</p> : (
         <div className="zb-cards">{shown.map((c, i) => <MiniCard key={c.symbol} card={c} rank={i + 1} dir={dir} session={session} selected={sel?.symbol === c.symbol && sel.direction === dir} onPick={() => onPick(c)} />)}</div>
       )}
@@ -224,8 +229,8 @@ export function ZoneBoardPage({ onOpenInstrument }: { onOpenInstrument?: (instru
               <ZonePulse pulse={board.pulse} paths={board.paths} grid={board.grid} />
               <div className={`zb-grid${board.state.feed === 'behind' ? ' zb-dim' : ''}`}>
                 <div>
-                  <Column dir="bullish" cards={board.bullish} total={board.bullish_total} session={board.state.session_date} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} />
-                  <Column dir="bearish" cards={board.bearish} total={board.bearish_total} session={board.state.session_date} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} />
+                  <Column dir="bullish" cards={board.bullish} total={board.bullish_total} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} />
+                  <Column dir="bearish" cards={board.bearish} total={board.bearish_total} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} />
                 </div>
                 <div className="zb-detail-wrap">
                   {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument} detail={detail} dir={sel.direction} rank={rank} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}

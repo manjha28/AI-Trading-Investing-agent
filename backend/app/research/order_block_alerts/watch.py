@@ -16,6 +16,10 @@ So this script pulls its own fresh bars each cycle via the same read-only, rate-
 path backend/scripts/fetch_equity_1m.py uses (app.services.intraday_backfill), then detects
 zones, then alerts. It is the live data feed for this feature, not a passive reader of one.
 
+Only alerts on the zone the Zone Board would actually SHOW for that stock/direction right now
+(nearest non-mitigated zone, within max_distance_pct) - not every raw find_zones hit, which
+fired on zones price had already moved away from and that never appear on the board at all.
+
 Dedup: a Postgres table (OrderBlockAlertSent), not a file. A file was tried first and silently
 never persisted - the only volume mounted into the api container is read-only - so every
 container restart re-alerted on every zone still open. A database row survives recreation.
@@ -118,27 +122,39 @@ def one_pass(db: Session, insts: list[Instrument], fno_set: set[str], send: bool
             o = c5["open"].to_numpy(dtype=float); h = c5["high"].to_numpy(dtype=float)
             l = c5["low"].to_numpy(dtype=float); c = c5["close"].to_numpy(dtype=float); v = c5["volume"].to_numpy(dtype=float)
             times = c5["time"]
+            last = float(c[-1])
             # live mode: only recent candles (older zones were already handled last cycle). dry run: the whole loaded window, for a full sanity check.
             start = 0 if not send else max(0, len(c) - 30)
             for direction in (1, -1):
-                for z in find_zones(o, h, l, c, v, direction, start, CFG):
-                    impulse_time = times.iloc[z["impulse"]]
-                    # belt-and-suspenders, independent of the dedup table: never alert on a zone formed before
-                    # today, so a cold-started table (or any dedup gap) can't resurface a multi-day-old zone.
-                    if impulse_time.astimezone(IST).date() != today:
-                        continue
-                    key = f"{inst.symbol}|{z['direction']}|{impulse_time.isoformat()}"
-                    if not send:  # dry run: report what would fire, never checks or writes dedup
-                        print(f"[dry-run would alert] {key} lo={z['lo']:.2f} hi={z['hi']:.2f} status={z['status']}", flush=True)
-                        found += 1
-                        continue
-                    if already_sent(db, inst.symbol, z["direction"], impulse_time):
-                        continue
-                    mark_sent(db, inst.symbol, z["direction"], impulse_time)
+                # Only the zone the Zone Board would actually SHOW for this stock/direction right now: the
+                # nearest non-mitigated zone, same tie-break as zone_board.analyse_stock, and within the same
+                # max_distance_pct cutoff. Alerting on every raw find_zones hit fired on zones price had already
+                # moved away from (so they'd never appear on the board at all) - matches the user's own report:
+                # "I got messages on SBIN/AXISBANK but neither is shown on the board."
+                cand = [z for z in find_zones(o, h, l, c, v, direction, start, CFG) if z["status"] != "mitigated"]
+                if not cand:
+                    continue
+                z = min(cand, key=lambda q: (max(0.0, (last - q["hi"]) if direction > 0 else (q["lo"] - last)), -q["bar"]))
+                dist_pct = (max(0.0, (last - z["hi"]) if direction > 0 else (z["lo"] - last)) / last * 100) if last else None
+                if dist_pct is None or dist_pct > CFG.max_distance_pct:
+                    continue
+                impulse_time = times.iloc[z["impulse"]]
+                # belt-and-suspenders, independent of the dedup table: never alert on a zone formed before
+                # today, so a cold-started table (or any dedup gap) can't resurface a multi-day-old zone.
+                if impulse_time.astimezone(IST).date() != today:
+                    continue
+                key = f"{inst.symbol}|{z['direction']}|{impulse_time.isoformat()}"
+                if not send:  # dry run: report what would fire, never checks or writes dedup
+                    print(f"[dry-run would alert] {key} lo={z['lo']:.2f} hi={z['hi']:.2f} status={z['status']}", flush=True)
                     found += 1
-                    msg = format_alert(inst.symbol, inst.symbol.upper() in fno_set, z, impulse_time)
-                    ok = telegram.send(msg)
-                    print(f"{datetime.now(IST):%H:%M:%S} alert sent={ok} {key}", flush=True)
+                    continue
+                if already_sent(db, inst.symbol, z["direction"], impulse_time):
+                    continue
+                mark_sent(db, inst.symbol, z["direction"], impulse_time)
+                found += 1
+                msg = format_alert(inst.symbol, inst.symbol.upper() in fno_set, z, impulse_time)
+                ok = telegram.send(msg)
+                print(f"{datetime.now(IST):%H:%M:%S} alert sent={ok} {key}", flush=True)
         except Exception as e:  # noqa: BLE001 - one instrument's failure must never stop the rest
             print(f"skip {inst.symbol}: {type(e).__name__}: {e}", flush=True)
             continue

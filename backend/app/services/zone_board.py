@@ -505,7 +505,7 @@ def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG)
 
 def _params(cfg: ZoneConfig) -> dict[str, Any]:
     return {"impulse_atr": cfg.impulse_atr, "atr_len": cfg.atr_len, "break_bars": cfg.break_bars, "back_bars": cfg.back_bars, "volume_x": cfg.vol_x, "profile_bins": cfg.bins,
-            "max_distance_pct": cfg.max_distance_pct, "thin_zero_share": cfg.thin_zero_share, "stale_minutes": cfg.stale_minutes, "candle": "5m"}
+            "max_distance_pct": cfg.max_distance_pct, "thin_zero_share": cfg.thin_zero_share, "stale_minutes": cfg.stale_minutes, "candle": "5m", "ranking_rule": RANKING_RULE}
 
 
 def get_board(db: Session, now: datetime | None = None) -> dict[str, Any]:
@@ -551,8 +551,24 @@ def clear_cache() -> None:
         _cache.update(at=0.0, board=None)
 
 
+RANKING_RULE = "Ranked by: checks, then closeness, then liquidity"
+
+
+def _rank_key(s: dict[str, Any], direction: str) -> tuple[Any, ...]:
+    """One rule for both lists (B2): tradeable first, then checks passed (desc), then distance in ATR (asc),
+    then turnover (desc). A missing distance_atr sorts last (treated as farthest, never as nearest); missing
+    turnover sorts last within its tradeable/checks group (never assumed liquid)."""
+    z = s["zones"][direction]
+    passed = z.get("passed") or 0
+    dist_atr = z.get("distance_atr")
+    adtv = z.get("adtv_crore")
+    return (0 if z.get("tradeable", True) else 1, -passed, dist_atr if dist_atr is not None else float("inf"),
+            -adtv if adtv is not None else float("inf"), s["symbol"])
+
+
 def rank(board: dict[str, Any], direction: str, universe: str, held: set[str], cfg: ZoneConfig = CFG, show_untradeable: bool = False) -> list[dict[str, Any]]:
-    """Stocks with a live zone of this direction within ``max_distance_pct`` of the last close, nearest first, then more checks passed.
+    """Stocks with a live zone of this direction within ``max_distance_pct`` of the last close. Sorted by
+    ``RANKING_RULE`` (checks passed, then closeness in ATR, then liquidity), same rule for both directions.
     Untradeable zones (too narrow, too cheap, or too illiquid to clear costs) are excluded unless ``show_untradeable``."""
     out = []
     for s in board["stocks"].values():
@@ -564,7 +580,7 @@ def rank(board: dict[str, Any], direction: str, universe: str, held: set[str], c
         if not show_untradeable and not z.get("tradeable", True):
             continue
         out.append(s)
-    out.sort(key=lambda s: (s["zones"][direction]["distance_pct"], -s["zones"][direction]["passed"], s["symbol"]))
+    out.sort(key=lambda s: _rank_key(s, direction))
     return out
 
 
