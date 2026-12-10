@@ -56,6 +56,10 @@ def label_forward_return(bars: pd.DataFrame, horizon_days: int, threshold: float
     out = bars.copy()
     g = out.groupby("symbol", sort=False)
     fwd_close = g["close"].shift(-horizon_days)
+    # Keep the actual per-symbol date on which the forward outcome resolves.
+    # Calendar-date split purging must use this, not a fixed calendar-day offset:
+    # exchange holidays and symbol-specific missing sessions make that unsafe.
+    out["label_end_d"] = g["d"].shift(-horizon_days)
     fwd_ret = fwd_close / out["close"] - 1.0
     out[label_col] = np.where(fwd_close.isna(), np.nan, (fwd_ret >= threshold).astype(float))
     return out
