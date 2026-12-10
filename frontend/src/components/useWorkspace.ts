@@ -496,7 +496,7 @@ export function useWorkspace() {
   const [csvContent, setCsvContent] = useState('');
   const [csvPreview, setCsvPreview] = useState<CsvImportPreview | null>(null);
   const [importingCsv, setImportingCsv] = useState(false);
-  const [activeView, setActiveViewRaw] = useState<'overview' | 'journal' | 'market-data' | 'brokers' | 'alerts' | 'corporate-actions' | 'research' | 'signals' | 'crypto-delta' | 'market-watch' | 'zone-board'>(
+  const [activeView, setActiveViewRaw] = useState<'overview' | 'journal' | 'market-data' | 'brokers' | 'alerts' | 'corporate-actions' | 'research' | 'signals' | 'crypto-delta' | 'market-watch' | 'zone-board' | 'crypto-zone-board'>(
     () => new URLSearchParams(window.location.search).has('broker_connected') ? 'brokers' : viewFromHash(window.location.hash) ?? 'overview',
   );
   const [, setRouteTick] = useState(0);

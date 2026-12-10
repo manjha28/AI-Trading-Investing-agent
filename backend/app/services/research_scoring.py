@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from app.services import valuation_scoring
 from app.config import settings
+from app.research.pm_selector import nse_disclosures as _nse_disclosures
 from app.config import (
     NSE_CALENDAR_YEARS,
     NSE_EQUITY_HOLIDAYS,
@@ -152,7 +153,28 @@ def _annual(periods: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 # ───────────────────────── Fundamental (levels / ratios) ─────────────────────────
-def score_fundamental(fundamentals: dict[str, Any], sector: str | None, industry: str | None) -> dict[str, Any]:
+def _governance_flags(symbol: str | None) -> list[str]:
+    """Promoter-holding-trend and auditor-announcement flags, from the NSE disclosure cache built for the PM
+    Selector (`app.research.pm_selector.nse_disclosures`). Read-only, cache-only: never fetches live here. A
+    symbol with no cached entry, or a cache miss, yields no flag - that is 'unscreened', not 'passed clean',
+    same as every other flag in this component; the richer unscreened/passed/failed distinction lives in the
+    PM Selector's own output, not in this simpler flags list."""
+    if not symbol:
+        return []
+    try:
+        import json
+        cache_file = _nse_disclosures.CACHE_DIR / f"{symbol}.json"
+        entry = json.loads(cache_file.read_text()) if cache_file.exists() else None
+    except Exception:  # noqa: BLE001 - a cache read must never break scoring
+        entry = None
+    out: list[str] = []
+    for flagged, reason in (_nse_disclosures.promoter_trend_flag(entry, symbol), _nse_disclosures.auditor_flag(entry)):
+        if flagged and reason:
+            out.append(reason)
+    return out
+
+
+def score_fundamental(fundamentals: dict[str, Any], sector: str | None, industry: str | None, symbol: str | None = None) -> dict[str, Any]:
     key = "fundamental"
     annual = [p for p in _annual(fundamentals.get("periods") or [])
               if any(_field(p["values"], f) is not None for f in ("revenue", "net_income", "total_equity"))]
@@ -224,6 +246,7 @@ def score_fundamental(fundamentals: dict[str, Any], sector: str | None, industry
         else:
             metrics.append(_metric("share_change", "Share count change", m, "%", _lerp(m, [(-1, 100), (0, 85), (2, 60), (5, 30), (10, 0)]), "year-on-year shares outstanding"))
     missing.append("Interest coverage: interest expense is not stored.")
+    flags.extend(_governance_flags(symbol))
     if financial:
         notes.append("Bank/NBFC/insurer: leverage, margin and cash-flow ratios are not comparable and are excluded; asset quality, NIM and capital adequacy are not stored, so confidence is capped at 50.")
     min_metrics = 2 if financial else 3
@@ -528,14 +551,14 @@ def assess_horizons(components: dict[str, dict[str, Any]], technical_override: d
 
 
 def build_assessment(sections: dict[str, Any], *, instrument_id: str, now: datetime | None = None, technical_override: dict[str, float] | None = None,
-                     news_context_only: bool = False) -> dict[str, Any]:
+                     news_context_only: bool = False, symbol: str | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     fundamentals = sections["fundamentals"]
     snap_values = (fundamentals.get("snapshot") or {}).get("values") or {}
     sector = (snap_values.get("sector") or {}).get("value")
     industry = (snap_values.get("industry") or {}).get("value")
     components = {
-        "fundamental": score_fundamental(fundamentals, sector, industry),
+        "fundamental": score_fundamental(fundamentals, sector, industry, symbol),
         "technical": score_technical(sections["technicals"]),
         "financial_trends": score_financial_trends(sections["financials_trend"], fundamentals),
         "news_sentiment": score_news_sentiment(sections.get("news_sentiment"), instrument_id, now),

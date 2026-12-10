@@ -1,0 +1,8 @@
+{
+  "n_real_trades_sampled_from": 1657,
+  "n_control_draws": 33140,
+  "control_win_pct": 25.4,
+  "control_mean_net_pct": -0.1167,
+  "real_win_pct": 38.4,
+  "real_mean_net_pct": -0.0456
+}

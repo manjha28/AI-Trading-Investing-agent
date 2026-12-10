@@ -823,7 +823,7 @@ def render_brief(
         sections["valuation"] = {"error": f"Valuation metrics failed ({type(exc).__name__}); other sections are unaffected."}
     # Scoring failure must never discard the evidence pack; it is reported, not swallowed.
     try:
-        sections["assessment"] = build_assessment(sections, instrument_id=str(instrument.id))
+        sections["assessment"] = build_assessment(sections, instrument_id=str(instrument.id), symbol=instrument.symbol)
     except Exception as exc:  # noqa: BLE001
         logger.exception("research_assessment_failed error_class=%s", type(exc).__name__)
         sections["assessment"] = {"error": f"Scoring failed ({type(exc).__name__}); evidence is unaffected."}
@@ -865,7 +865,7 @@ def render_brief(
             if gates is not None:
                 gates_v2.apply_to_levels(sections["levels"], gates)
             engine_scores = {h: float(c["technical_score"]) for h, c in (sections["technical_engine"].get("horizons") or {}).items() if c.get("status") == "available"}
-            sections["assessment"] = build_assessment(sections, instrument_id=str(instrument.id), technical_override=engine_scores, news_context_only=True)
+            sections["assessment"] = build_assessment(sections, instrument_id=str(instrument.id), technical_override=engine_scores, news_context_only=True, symbol=instrument.symbol)
             try:
                 sections["factor_rank"] = factor_rank.rank_for(db, instrument.id)
             except Exception as exc:  # noqa: BLE001 - a ranking failure must never remove the decision; the grade then shows without a rank

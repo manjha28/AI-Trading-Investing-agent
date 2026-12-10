@@ -1,0 +1,74 @@
+{
+  "fwd_3": {
+    "ob_n": 21680,
+    "ob_mean_bps": 0.23,
+    "ob_median_bps": -1.33,
+    "ob_pct_positive": 46.4,
+    "all_n": 727911,
+    "all_mean_bps": -0.17,
+    "nonob_n": 14826,
+    "nonob_mean_bps": -0.29,
+    "diff_vs_all_ci95": [
+      0.01,
+      0.85
+    ],
+    "diff_vs_nonob_ci95": [
+      -0.14,
+      1.13
+    ]
+  },
+  "fwd_6": {
+    "ob_n": 21680,
+    "ob_mean_bps": 0.37,
+    "ob_median_bps": -1.55,
+    "ob_pct_positive": 46.9,
+    "all_n": 694110,
+    "all_mean_bps": -0.13,
+    "nonob_n": 13254,
+    "nonob_mean_bps": -0.18,
+    "diff_vs_all_ci95": [
+      -0.05,
+      1.02
+    ],
+    "diff_vs_nonob_ci95": [
+      -0.33,
+      1.43
+    ]
+  },
+  "fwd_12": {
+    "ob_n": 20405,
+    "ob_mean_bps": 0.74,
+    "ob_median_bps": -1.49,
+    "ob_pct_positive": 47.8,
+    "all_n": 626508,
+    "all_mean_bps": 0.15,
+    "nonob_n": 11188,
+    "nonob_mean_bps": -0.32,
+    "diff_vs_all_ci95": [
+      -0.23,
+      1.43
+    ],
+    "diff_vs_nonob_ci95": [
+      -0.19,
+      2.38
+    ]
+  },
+  "fwd_1515": {
+    "ob_n": 21681,
+    "ob_mean_bps": 1.16,
+    "ob_median_bps": -0.85,
+    "ob_pct_positive": 49.1,
+    "all_n": 738397,
+    "all_mean_bps": 0.27,
+    "nonob_n": 15378,
+    "nonob_mean_bps": -0.71,
+    "diff_vs_all_ci95": [
+      -0.3,
+      2.01
+    ],
+    "diff_vs_nonob_ci95": [
+      0.21,
+      3.64
+    ]
+  }
+}

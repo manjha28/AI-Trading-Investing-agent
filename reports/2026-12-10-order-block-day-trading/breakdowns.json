@@ -1,0 +1,58 @@
+{
+  "time_of_day": [
+    {
+      "cut": "10:30-13:00",
+      "n": 830,
+      "win_pct": 40.2,
+      "mean_net_pct": -0.0449
+    },
+    {
+      "cut": "<10:30",
+      "n": 137,
+      "win_pct": 43.1,
+      "mean_net_pct": -0.0444
+    },
+    {
+      "cut": ">13:00",
+      "n": 690,
+      "win_pct": 35.2,
+      "mean_net_pct": -0.0467
+    }
+  ],
+  "impulse_volume": [
+    {
+      "cut": "vol>=1.5x",
+      "n": 1034,
+      "win_pct": 39.0,
+      "mean_net_pct": -0.0389
+    },
+    {
+      "cut": "vol<1.5x",
+      "n": 623,
+      "win_pct": 37.4,
+      "mean_net_pct": -0.0568
+    }
+  ],
+  "zone_status": [
+    {
+      "cut": "tested",
+      "n": 1657,
+      "win_pct": 38.4,
+      "mean_net_pct": -0.0456
+    }
+  ],
+  "regime": [
+    {
+      "cut": "down",
+      "n": 917,
+      "win_pct": 37.9,
+      "mean_net_pct": -0.0494
+    },
+    {
+      "cut": "up",
+      "n": 740,
+      "win_pct": 38.9,
+      "mean_net_pct": -0.0408
+    }
+  ]
+}

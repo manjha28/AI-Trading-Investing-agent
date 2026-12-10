@@ -27,6 +27,7 @@ import { OverviewPage } from './pages/Overview';
 import { PortfolioSetupPage } from './pages/PortfolioSetup';
 const Research = lazy(() => import('./pages/Research').then((m) => ({ default: m.Research })));
 const ZoneBoardPage = lazy(() => import('./pages/ZoneBoard').then((m) => ({ default: m.ZoneBoardPage })));
+const CryptoZoneBoardPage = lazy(() => import('./pages/CryptoZoneBoard').then((m) => ({ default: m.CryptoZoneBoardPage })));
 const ForwardRecordPage = lazy(() => import('./pages/ForwardRecord').then((m) => ({ default: m.ForwardRecordPage })));
 
 export default function App() {
@@ -239,6 +240,7 @@ export default function App() {
           <button className={activeView === 'signals' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('signals')}><Target size={17} /><span>Signals</span></button>
           <button className={activeView === 'zone-board' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('zone-board')}><Layers size={17} /><span>Zone board</span></button>
           <button className={activeView === 'crypto-delta' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('crypto-delta')}><Bitcoin size={17} /><span>Crypto · Delta</span></button>
+          <button className={activeView === 'crypto-zone-board' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('crypto-zone-board')}><Layers size={17} /><span>Crypto zone board</span></button>
         </nav>
         <div className="sidebar-foot">
         <DhanStatusRow allowed={sessionVerified} onOpen={() => setActiveView('brokers')} />
@@ -310,6 +312,8 @@ export default function App() {
           <ZoneBoardPage onOpenInstrument={(id) => { workspace.setOpenMarketInstrumentId(id); workspace.setActiveView('market-data'); }} />
         ) : activeView === 'crypto-delta' ? (
           <CryptoDeltaPage />
+        ) : activeView === 'crypto-zone-board' ? (
+          <CryptoZoneBoardPage />
         ) : activeView === 'market-watch' ? (
           <MarketWatch
             initialQuery={watchSearch.q}
