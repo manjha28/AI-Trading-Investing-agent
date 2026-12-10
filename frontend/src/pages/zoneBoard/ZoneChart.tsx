@@ -15,6 +15,8 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
   const clip = useId().replace(/:/g, '');
   const svgRef = useRef<SVGSVGElement | null>(null);
   const drag = useRef<{ x: number; from: number } | null>(null);
+  const touches = useRef<Map<number, number>>(new Map());   // active touch pointers: pointerId -> last clientX, for the one-finger-scrolls/two-finger-pans split
+  const pinch = useRef<{ dist: number; n: number } | null>(null);
   const [view, setView] = useState({ from: 0, n: N });
   const [hover, setHover] = useState<number | null>(null);
   const font = useSvgFont(W);
@@ -78,6 +80,7 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
     const el = svgRef.current;
     if (!el) return undefined;
     const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;   // B4: plain wheel scrolls the page; only Ctrl/Cmd+wheel zooms the chart
       const i = idxAt(e.clientX);
       if (i === null) return;
       e.preventDefault();
@@ -87,11 +90,36 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
     return () => el.removeEventListener('wheel', onWheel);
   });
 
+  // B4: a mouse click-drag always pans. A touch drag only pans/pinch-zooms with TWO fingers down; one finger
+  // is left alone entirely (no capture, no preventDefault) so the page scrolls normally, same as everywhere else.
   const down = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'touch') {
+      touches.current.set(e.pointerId, e.clientX);
+      if (touches.current.size !== 2) return;
+      const xs = Array.from(touches.current.values());
+      pinch.current = { dist: Math.max(1, Math.abs(xs[0] - xs[1])), n };
+      drag.current = { x: (xs[0] + xs[1]) / 2, from };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
     drag.current = { x: e.clientX, from };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const move = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'touch') {
+      if (!touches.current.has(e.pointerId)) return;   // a one-finger touch we deliberately never captured
+      touches.current.set(e.pointerId, e.clientX);
+      if (touches.current.size !== 2 || !drag.current || !pinch.current) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      if (!r.width) return;
+      const xs = Array.from(touches.current.values());
+      const midX = (xs[0] + xs[1]) / 2;
+      const dist = Math.max(1, Math.abs(xs[0] - xs[1]));
+      const newN = pinch.current.n * (pinch.current.dist / dist);   // fingers spreading apart: dist grows, n shrinks -> zoom in
+      const candles = ((midX - drag.current.x) / r.width) * W / step;
+      setView(fit(drag.current.from - candles, newN));
+      return;
+    }
     const r = e.currentTarget.getBoundingClientRect();
     if (drag.current && r.width) {
       const candles = ((e.clientX - drag.current.x) / r.width) * W / step;
@@ -99,7 +127,16 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
     }
     setHover(idxAt(e.clientX));
   };
-  const up = (e: React.PointerEvent<SVGSVGElement>) => { drag.current = null; if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); };
+  const up = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType === 'touch') {
+      touches.current.delete(e.pointerId);
+      if (touches.current.size < 2) { drag.current = null; pinch.current = null; }
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+      return;
+    }
+    drag.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+  };
   const key = (e: React.KeyboardEvent) => {
     const mid = from + Math.floor(n / 2);
     if (e.key === 'ArrowLeft') setView((v) => fit(v.from - Math.max(1, Math.round(v.n / 8)), v.n));
@@ -154,7 +191,7 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
   return (
     <div className="zb-chartbox">
       <div className="zb-chartbar" role="group" aria-label="Chart controls">
-        <span>Drag to pan · scroll to zoom · hover for details</span>
+        <span>Click-drag to pan (two fingers on touch) · Ctrl/Cmd+scroll, pinch or +/− to zoom · hover for details</span>
         <button type="button" onClick={() => setView((v) => fit(v.from - Math.max(1, Math.round(v.n / 4)), v.n))} aria-label="Pan earlier" disabled={from === 0}>‹</button>
         <button type="button" onClick={() => setView((v) => fit(v.from + Math.max(1, Math.round(v.n / 4)), v.n))} aria-label="Pan later" disabled={to >= N}>›</button>
         <button type="button" onClick={() => zoomAt(1 / 1.4, from + Math.floor(n / 2))} aria-label="Zoom in" disabled={n <= Math.min(MIN_VISIBLE, N)}>+</button>

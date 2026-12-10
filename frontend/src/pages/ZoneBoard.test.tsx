@@ -99,6 +99,25 @@ describe('ZoneBoardPage', () => {
     expect(reset.disabled).toBe(true);
   });
 
+  it('B4: a plain wheel over the chart does nothing (the page scrolls natively); Ctrl/Cmd+wheel zooms', async () => {
+    const rect = vi.spyOn(SVGElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      { width: 640, height: 540, left: 0, top: 0, right: 640, bottom: 540, x: 0, y: 0, toJSON: () => '' } as DOMRect);
+    mockApi.mockImplementation(route(board()));
+    render(<ZoneBoardPage />);
+    const d = await screen.findByRole('region', { name: 'AAA zone chart' });
+    const svg = within(d).getByRole('img', { name: /completed 5-minute candles/ });
+    const reset = within(d).getByRole('button', { name: 'Reset' }) as HTMLButtonElement;
+    expect(reset.disabled).toBe(true);
+    fireEvent.wheel(svg, { deltaY: -100, clientX: 300 });               // plain wheel: must NOT zoom
+    expect(reset.disabled).toBe(true);
+    fireEvent.wheel(svg, { deltaY: -100, clientX: 300, ctrlKey: true }); // Ctrl+wheel: zooms
+    expect(reset.disabled).toBe(false);
+    fireEvent.click(reset);
+    fireEvent.wheel(svg, { deltaY: -100, clientX: 300, metaKey: true }); // Cmd+wheel: zooms too
+    expect(reset.disabled).toBe(false);
+    rect.mockRestore();
+  });
+
   it('OI more than 3 days older than the session is hidden with its last stored date; a recent one is shown', async () => {
     const withOi = (day: string) => board({ bullish: [card('AAA', 'bullish', { fno: true, context: { delivery: null, oi: { oi: 1250000, day, current: false, change_pct: 2.5, note: null } } })], bullish_total: 1, bearish: [], bearish_total: 0 });
     mockApi.mockImplementation(route(withOi('2026-11-04')));
