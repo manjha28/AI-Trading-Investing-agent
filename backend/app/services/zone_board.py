@@ -254,15 +254,19 @@ def _zone_json(z: dict[str, Any], times: list[pd.Timestamp], last: float, checks
     return out
 
 
-def _minute_path(today1: pd.DataFrame, day_open: float) -> list[float | None]:
-    """Move from the day's open at each completed 1-minute close, one slot per minute from 09:15. A minute with no trade carries the last close forward (the price did not change); slots before the first bar and after the last stored bar stay unknown."""
+def _minute_path(today1: pd.DataFrame, day_open: float, prev_close: float | None = None) -> list[float | None]:
+    """Move at each completed 1-minute close, one slot per minute from 09:15, against the PREVIOUS SESSION'S CLOSE
+    (same reference every trading terminal uses) when it is known; falls back to the day's own open only for a
+    stock with no stored daily history yet (e.g. newly tracked). A minute with no trade carries the last close
+    forward (the price did not change); slots before the first bar and after the last stored bar stay unknown."""
+    base = prev_close if prev_close else day_open
     t = today1["time"].dt.tz_convert(IST)
     slots = ((t.dt.hour * 60 + t.dt.minute) - 555).to_numpy()
     closes = today1["close"].to_numpy(dtype=float)
     out: list[float | None] = [None] * SESSION_SLOTS
     for k, c in zip(slots, closes):
         if 0 <= k < SESSION_SLOTS:
-            out[int(k)] = pct((c / day_open - 1) * 100, 3)
+            out[int(k)] = pct((c / base - 1) * 100, 3)
     seen = [i for i, v in enumerate(out) if v is not None]
     if seen:
         for i in range(seen[0], seen[-1] + 1):
@@ -311,7 +315,7 @@ def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float
             zj["reward_risk"] = round(reward / risk, 1) if risk > 0 and reward > 0 else None       # geometry only: distance to the next level over distance to the invalidation
             live["bullish" if d > 0 else "bearish"] = zj
     day_open = float(so[0])
-    path = _minute_path(today1, day_open)
+    path = _minute_path(today1, day_open, prev_close)
     p_clean = None if prof is None else {k: v_ for k, v_ in prof.items() if not k.startswith("_")}
     day_change_pct = pct((last / prev_close - 1) * 100) if prev_close else None
     card = {"last": px(last), "day_open": px(day_open), "change_pct": pct((last / day_open - 1) * 100), "day_change_pct": day_change_pct,

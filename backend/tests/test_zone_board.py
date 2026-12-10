@@ -91,6 +91,23 @@ def test_prices_are_decimal_strings_built_from_strings_never_floats():
     assert isinstance(zb.px(99.999), str) and Decimal(zb.px(99.999)) == Decimal("100.00")
 
 
+def _today1(day, rows):
+    """rows: (hh, mm, close) -> a minimal today1 frame for _minute_path (only time/close are read)."""
+    return pd.DataFrame({"time": [datetime.combine(day, time(hh, mm), IST).astimezone(timezone.utc) for hh, mm, _ in rows],
+                         "close": [c for _, _, c in rows]})
+
+
+def test_minute_path_is_against_the_previous_close_not_todays_open_when_known():
+    path = zb._minute_path(_today1(WED, [(9, 15, 102.0), (9, 16, 103.0)]), day_open=102.0, prev_close=100.0)
+    assert path[0] == pytest.approx(2.0)      # (102/100 - 1) * 100, NOT (102/102 - 1) * 100 = 0
+    assert path[1] == pytest.approx(3.0)
+
+
+def test_minute_path_falls_back_to_the_days_open_when_no_previous_close_is_stored():
+    path = zb._minute_path(_today1(WED, [(9, 15, 102.0)]), day_open=102.0, prev_close=None)
+    assert path[0] == pytest.approx(0.0)
+
+
 def test_volume_profile_spreads_volume_over_the_candle_range_and_splits_up_and_down():
     o, h, l, c, v = (np.array(x, dtype=float) for x in ([10, 12], [11, 12], [10, 10], [11, 10], [100, 60]))   # an up minute 10-11, a down minute 12 -> 10
     p = zb.volume_profile(o, h, l, c, v, 4)
