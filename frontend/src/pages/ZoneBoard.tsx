@@ -18,8 +18,16 @@ const UNIVERSE_LABEL: Record<Universe, string> = { all: 'All tracked', fno: 'F&O
 const messageOf = (e: unknown) => (e instanceof Error && e.message ? e.message : 'The zone board could not be loaded.');
 const when = (iso: string) => new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }).format(new Date(iso));
 const sessionLabel = (d: string | null) => (d ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`)) : '—');
+const candleMinutes = (candle?: string) => Number(/^(\d+)/.exec(candle ?? '')?.[1] ?? 5);
+/** "zone formed 6 candles (30m) ago" / "... (2.5h) ago" - the same wording for every status, so "tested" never just says a bare candle count. */
+const ageText = (ageCandles: number, mins: number) => {
+  const totalMin = ageCandles * mins;
+  const hours = totalMin / 60;
+  const span = hours >= 1 ? `${Number(hours.toFixed(1))}h` : `${totalMin}m`;
+  return `zone formed ${ageCandles} candle${ageCandles === 1 ? '' : 's'} (${span}) ago`;
+};
 
-function MiniCard({ card, rank, dir, selected, session, onPick }: { card: Card; rank: number; dir: Dir; selected: boolean; session: string | null; onPick: () => void }) {
+function MiniCard({ card, rank, dir, selected, session, candleMins, onPick }: { card: Card; rank: number; dir: Dir; selected: boolean; session: string | null; candleMins: number; onPick: () => void }) {
   const z = card.zone;
   const passed = z.passed ?? 0;
   const distance = z.inside || z.distance_pct === 0 ? 'inside zone' : `${(z.distance_pct ?? 0).toFixed(2)}% ${dir === 'bullish' ? 'above' : 'below'}`;
@@ -35,7 +43,7 @@ function MiniCard({ card, rank, dir, selected, session, onPick }: { card: Card; 
       </div>
       <div className="zb-dots" title={`${passed} of 5 zone checks pass`}>{Array.from({ length: 5 }, (_, i) => <i key={i} className={i < passed ? 'on' : ''} aria-hidden="true" />)}<span className="zb-dots-n">{passed}/5 checks</span></div>
       <ZoneProfile card={card} big={rank === 1} />
-      <div className="zb-info"><span>{distance}</span><span>{z.status} · {z.age_candles} candles</span></div>
+      <div className="zb-info"><span>{distance}</span><span>{z.status} · {ageText(z.age_candles, candleMins)}</span></div>
       {z.tradeable === false && z.tradeable_reasons && z.tradeable_reasons.length > 0 && (
         <div className="zb-chips"><span className="zb-chip" title="Hidden by default; shown because 'Show untradeable' is on">{z.tradeable_reasons[0]}</span></div>
       )}
@@ -53,8 +61,8 @@ function MiniCard({ card, rank, dir, selected, session, onPick }: { card: Card; 
   );
 }
 
-function Column({ dir, cards, total, offset, sel, session, rankingRule, onPick, onShowNext }: {
-  dir: Dir; cards: Card[]; total: number; offset: number; session: string | null; rankingRule?: string;
+function Column({ dir, cards, total, offset, sel, session, rankingRule, candleMins, onPick, onShowNext }: {
+  dir: Dir; cards: Card[]; total: number; offset: number; session: string | null; rankingRule?: string; candleMins: number;
   sel: { symbol: string; direction: Dir } | null; onPick: (c: Card) => void; onShowNext: () => void;
 }) {
   const [all, setAll] = useState(false);
@@ -70,7 +78,7 @@ function Column({ dir, cards, total, offset, sel, session, rankingRule, onPick, 
         </span>
       </div>
       {cards.length === 0 ? <p className="zb-empty">No fresh or tested {dir} zone within the distance limit in this universe.</p> : (
-        <div className="zb-cards">{shown.map((c, i) => <MiniCard key={c.symbol} card={c} rank={offset + i + 1} dir={dir} session={session} selected={sel?.symbol === c.symbol && sel.direction === dir} onPick={() => onPick(c)} />)}</div>
+        <div className="zb-cards">{shown.map((c, i) => <MiniCard key={c.symbol} card={c} rank={offset + i + 1} dir={dir} session={session} candleMins={candleMins} selected={sel?.symbol === c.symbol && sel.direction === dir} onPick={() => onPick(c)} />)}</div>
       )}
       {cards.length > SHOWN && <div className="zb-more"><button type="button" onClick={() => setAll((v) => !v)}>{all ? 'Show fewer' : `Show top ${offset + cards.length} of ${total}`}</button></div>}
       {all && hasMore && <div className="zb-more"><button type="button" onClick={onShowNext}>Show next {Math.min(SHOWN_PAGE, total - offset - cards.length)}</button></div>}
@@ -166,6 +174,16 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
   const [sel, setSel] = useState<{ symbol: string; direction: Dir } | null>(initialState?.sel ?? null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [noZoneSymbol, setNoZoneSymbol] = useState<string | null>(null);
+
+  /** A pulse dot opens that stock's card and chart when it has one on the board; otherwise it just says so, leaving the chart alone. */
+  const pickSymbol = useCallback((symbol: string) => {
+    const inBull = [...(board?.bullish ?? []), ...bullMore].some((c) => c.symbol === symbol);
+    const inBear = [...(board?.bearish ?? []), ...bearMore].some((c) => c.symbol === symbol);
+    if (inBull) { setNoZoneSymbol(null); setSel({ symbol, direction: 'bullish' }); }
+    else if (inBear) { setNoZoneSymbol(null); setSel({ symbol, direction: 'bearish' }); }
+    else setNoZoneSymbol(symbol);
+  }, [board, bullMore, bearMore]);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -253,11 +271,11 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
           <Explainer />
           {board.state.feed === 'none' ? <p className="table-empty">No stored 1-minute bars were found, so there is nothing to show. Nothing is estimated.</p> : (
             <>
-              <ZonePulse pulse={board.pulse} paths={board.paths} grid={board.grid} />
+              <ZonePulse pulse={board.pulse} paths={board.paths} grid={board.grid} universe={universe} heldTotal={board.universe.held_total} onSelectSymbol={pickSymbol} noZoneSymbol={noZoneSymbol} />
               <div className={`zb-grid${board.state.feed === 'behind' ? ' zb-dim' : ''}`}>
                 <div>
-                  <Column dir="bullish" cards={[...board.bullish, ...bullMore]} total={board.bullish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} onShowNext={() => void showNext('bullish')} />
-                  <Column dir="bearish" cards={[...board.bearish, ...bearMore]} total={board.bearish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} onShowNext={() => void showNext('bearish')} />
+                  <Column dir="bullish" cards={[...board.bullish, ...bullMore]} total={board.bullish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: 'bullish' }); }} onShowNext={() => void showNext('bullish')} />
+                  <Column dir="bearish" cards={[...board.bearish, ...bearMore]} total={board.bearish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: 'bearish' }); }} onShowNext={() => void showNext('bearish')} />
                 </div>
                 <div className="zb-detail-wrap">
                   {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument && ((id) => onOpenInstrument(id, { universe, showUntradeable, sel }))} detail={detail} dir={sel.direction} rank={rank} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
@@ -267,7 +285,7 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
                 <h3>Hidden by data checks <span>{board.hidden.total} of {board.coverage.stocks_shown + board.coverage.stocks_hidden} tracked stocks</span></h3>
                 <ul className="zb-hidden-list">
                   <li>{Object.entries(board.hidden.by_reason).map(([k, n]) => <span key={k}><span className="zb-reason">{REASONS[k] ?? k}</span> {n}{'  '}</span>)}{board.hidden.total === 0 && <span>Every tracked stock passed the checks.</span>}</li>
-                  {board.hidden.examples.map((h) => <li key={h.symbol}><span className="zb-reason">{REASONS[h.reason] ?? h.reason}</span><b>{h.symbol}</b>{h.detail}</li>)}
+                  {board.hidden.examples.map((h) => <li key={h.symbol}><span className="zb-reason">{REASONS[h.reason] ?? h.reason}</span><b>{h.symbol}</b><span className="zb-hidden-detail">{h.detail}</span></li>)}
                 </ul>
               </section>
               <section className="zb-panel" aria-label="Data behind the board">

@@ -5,30 +5,37 @@ import { signed, useSvgFont } from './types';
 const AXIS = 4;                                                  // the strip spans -4% .. +4%
 const clamp = (x: number, m: number) => Math.max(-m, Math.min(m, x));
 
-function Swarm({ points }: { points: Pulse['points'] }) {
+function Swarm({ points, onSelect, noZoneSymbol }: { points: Pulse['points']; onSelect?: (symbol: string) => void; noZoneSymbol?: string | null }) {
   const [pick, setPick] = useState<string | null>(null);
-  const W = 900, H = 150, x0 = 40, x1 = 860, axis = 112, R = 4.2, GAP = 9.5;
+  const W = 900, H = 150, x0 = 40, x1 = 860, axis = 112, R = 4.2, GAP = 9.5, ARROW = 6;
   const font = useSvgFont(W);
   const X = (p: number) => x0 + ((clamp(p, AXIS) + AXIS) / (2 * AXIS)) * (x1 - x0);
   const bins: Record<number, number> = {};
   const dots = [...points].sort((a, b) => a.pct - b.pct).map((p) => {
     const k = Math.round(p.pct / 0.11);
     bins[k] = (bins[k] ?? 0) + 1;
-    return { ...p, cy: axis - 8 - (bins[k] - 1) * GAP };                         // dots stack upward from the axis, so none sits on a label
+    return { ...p, cy: axis - 8 - (bins[k] - 1) * GAP, offscale: Math.abs(p.pct) > AXIS };   // dots stack upward from the axis, so none sits on a label
   });
   const chosen = dots.find((d) => d.symbol === pick) ?? null;
+  const pickText = noZoneSymbol ? `${noZoneSymbol}  No zone today` : chosen ? `${chosen.symbol}  ${signed(chosen.pct)}` : 'Select a dot to see the stock';
+  const select = (symbol: string) => { setPick(symbol); onSelect?.(symbol); };
   return (
     <div className="zb-scroll">
-      <svg className="zb-swarm" ref={font.ref} style={font.style} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Every stock in the universe as a dot at its move from the day's open, from minus 4 to plus 4 percent. Select a dot to read its symbol.">
-        <text x={x0} y={18} className="zb-pick">{chosen ? `${chosen.symbol}  ${signed(chosen.pct)}` : 'Select a dot to see the stock'}</text>
-        <text x={x1} y={18} textAnchor="end">filled dot = up from open · ring = down from open</text>
+      <svg className="zb-swarm" ref={font.ref} style={font.style} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Every stock in the universe as a dot at its move from the day's open, from minus 4 to plus 4 percent. Select a dot to open its card and chart, or to read its true move if it is off the +/-4% scale.">
+        <text x={x0} y={18} className="zb-pick">{pickText}</text>
+        <text x={x1} y={18} textAnchor="end">filled dot = up from open · ring = down from open · arrow = off the +/-4% scale</text>
         <line x1={x0} x2={x1} y1={axis} y2={axis} stroke="var(--border-strong)" strokeWidth={1.5} />
         <line x1={X(0)} x2={X(0)} y1={26} y2={axis} stroke="var(--border)" strokeDasharray="3 4" />
         {[-4, -3, -2, -1, 0, 1, 2, 3, 4].map((t) => <g key={t}><line x1={X(t)} x2={X(t)} y1={axis} y2={axis + 5} stroke="var(--text-muted)" /><text x={X(t)} y={axis + 22} textAnchor="middle">{t > 0 ? '+' : ''}{t}%</text></g>)}
         {dots.map((d) => (
-          <circle key={d.symbol} cx={X(d.pct)} cy={d.cy} r={d.symbol === pick ? R + 2 : R} fill={d.pct >= 0 ? 'var(--positive)' : 'none'} opacity={pick && d.symbol !== pick ? 0.45 : 0.9}
-            stroke={d.symbol === pick ? 'var(--text)' : d.pct >= 0 ? 'none' : 'var(--negative)'} strokeWidth={d.symbol === pick ? 1.5 : 1.6} role="button" tabIndex={0} aria-label={`${d.symbol} ${signed(d.pct)}`} style={{ cursor: 'pointer' }}
-            onClick={() => setPick(d.symbol === pick ? null : d.symbol)} onMouseEnter={() => setPick(d.symbol)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setPick(d.symbol); }}><title>{`${d.symbol} ${signed(d.pct)}`}</title></circle>
+          <g key={d.symbol} role="button" tabIndex={0} aria-label={`${d.symbol} ${signed(d.pct)}${d.offscale ? ', off the plus or minus 4 percent scale' : ''}`} style={{ cursor: 'pointer' }}
+            onClick={() => select(d.symbol)} onMouseEnter={() => setPick(d.symbol)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') select(d.symbol); }}>
+            <title>{`${d.symbol} ${signed(d.pct)}`}</title>
+            {d.offscale && <polygon points={d.pct > 0 ? `${X(d.pct) + ARROW + 1},${d.cy} ${X(d.pct) + 2},${d.cy - ARROW / 1.6} ${X(d.pct) + 2},${d.cy + ARROW / 1.6}` : `${X(d.pct) - ARROW - 1},${d.cy} ${X(d.pct) - 2},${d.cy - ARROW / 1.6} ${X(d.pct) - 2},${d.cy + ARROW / 1.6}`}
+              fill={d.pct >= 0 ? 'var(--positive)' : 'var(--negative)'} opacity={pick && d.symbol !== pick ? 0.45 : 0.9} />}
+            <circle cx={X(d.pct)} cy={d.cy} r={d.symbol === pick ? R + 2 : R} fill={d.pct >= 0 ? 'var(--positive)' : 'none'} opacity={pick && d.symbol !== pick ? 0.45 : 0.9}
+              stroke={d.symbol === pick ? 'var(--text)' : d.pct >= 0 ? 'none' : 'var(--negative)'} strokeWidth={d.symbol === pick ? 1.5 : 1.6} />
+          </g>
         ))}
       </svg>
     </div>
@@ -106,20 +113,26 @@ function SectorChip({ s }: { s: SectorRow }) {
   );
 }
 
-export function ZonePulse({ pulse, paths, grid }: { pulse: Pulse; paths: Board['paths']; grid: string[] }) {
+export function ZonePulse({ pulse, paths, grid, universe, heldTotal, onSelectSymbol, noZoneSymbol }: {
+  pulse: Pulse; paths: Board['paths']; grid: string[]; universe?: 'all' | 'fno' | 'held'; heldTotal?: number;
+  onSelectSymbol?: (symbol: string) => void; noZoneSymbol?: string | null;
+}) {
   const [view, setView] = useState<'dots' | 'flow'>('dots');
+  const emptyText = universe === 'held'
+    ? (heldTotal ?? 0) === 0 ? 'You hold no open positions, so there is nothing to show here.' : 'Your held stocks did not pass the zone board\'s data checks (see "Hidden by data checks" below).'
+    : 'No stock in this universe passed the data checks.';
   return (
     <section className="zb-panel" aria-label="Market pulse">
       <div className="zb-pulse-top">
-        <div><span className="zb-lab">Lagging sector</span><div className="zb-big neg">{pulse.lagging ? `${pulse.lagging.sector} ${signed(pulse.lagging.avg_pct)}` : '—'}</div></div>
-        <div><span className="zb-lab">Leading sector</span><div className="zb-big pos">{pulse.leading ? `${pulse.leading.sector} ${signed(pulse.leading.avg_pct)}` : '—'}</div></div>
+        <div><span className="zb-lab">Lagging sector</span><div className="zb-big neg">{pulse.lagging ? `${pulse.lagging.sector} ${signed(pulse.lagging.avg_pct)}` : '—'}</div><small className="zb-rule">Sectors with 3 or more stocks</small></div>
+        <div><span className="zb-lab">Leading sector</span><div className="zb-big pos">{pulse.leading ? `${pulse.leading.sector} ${signed(pulse.leading.avg_pct)}` : '—'}</div><small className="zb-rule">Sectors with 3 or more stocks</small></div>
         <div className="zb-seg" role="group" aria-label="Pulse view">
           <button type="button" aria-pressed={view === 'dots'} onClick={() => setView('dots')}>Dots</button>
           <button type="button" aria-pressed={view === 'flow'} onClick={() => setView('flow')}>Flow replay</button>
         </div>
         <div className="zb-counts"><div><span className="zb-lab">Up from open</span><b className="pos">{pulse.up}</b></div><div><span className="zb-lab">Down from open</span><b className="neg">{pulse.down}</b></div></div>
       </div>
-      {pulse.total === 0 ? <p className="zb-empty">No stock in this universe passed the data checks.</p> : view === 'dots' ? <Swarm points={pulse.points} /> : <Flow paths={paths} grid={grid} />}
+      {pulse.total === 0 ? <p className="zb-empty">{emptyText}</p> : view === 'dots' ? <Swarm points={pulse.points} onSelect={onSelectSymbol} noZoneSymbol={noZoneSymbol} /> : <Flow paths={paths} grid={grid} />}
       <div className="zb-sectors">{pulse.sectors.map((s) => <SectorChip key={s.sector} s={s} />)}</div>
     </section>
   );

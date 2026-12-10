@@ -19,7 +19,7 @@ const card = (symbol: string, direction: 'bullish' | 'bearish', o: Partial<Card>
 const board = (o: Partial<Board> = {}): Board => ({
   label: 'Decision support, not investment advice.', built_at: '2026-12-02T10:00:00+00:00', state: { feed: 'closed', session_date: '2026-12-02', market_open: false, note: 'Market closed. Zones are from the 02 Dec 2026 session.' },
   params: { impulse_atr: 1.8, atr_len: 14, break_bars: 5, back_bars: 5, volume_x: 1.5, profile_bins: 26, max_distance_pct: 3, thin_zero_share: 0.2, stale_minutes: 10, candle: '5m' },
-  universe: { selected: 'all', counts: { all: 3, fno: 1, held: 1 }, note: 'Tracked NSE equities with stored 1-minute bars; this is not an index constituent list.' },
+  universe: { selected: 'all', counts: { all: 3, fno: 1, held: 1 }, held_total: 1, note: 'Tracked NSE equities with stored 1-minute bars; this is not an index constituent list.' },
   pulse: { up: 2, down: 1, total: 3, sectors: [{ sector: 'Industrials', avg_pct: 0.5, share_up: 0.66, n: 3 }], leading: { sector: 'Industrials', avg_pct: 0.5, share_up: 0.66, n: 3 }, lagging: null, points: [{ symbol: 'AAA', pct: 1.2 }, { symbol: 'BBB', pct: -0.8 }] },
   bullish: [card('AAA', 'bullish', { held: true }), card('CCC', 'bullish')], bullish_total: 2, bullish_untradeable_hidden: 0, bullish_offset: 0,
   bearish: [card('BBB', 'bearish', { change_pct: -0.8 })], bearish_total: 1, bearish_untradeable_hidden: 0, bearish_offset: 0, show_untradeable: false,
@@ -169,6 +169,79 @@ describe('ZoneBoardPage', () => {
     await screen.findByRole('region', { name: 'AAA zone chart' });
     fireEvent.click(screen.getByRole('button', { name: 'AAA +1.20%' }));
     expect(screen.getByText(/^AAA\s+\+1\.20%/, { selector: 'text' })).toBeTruthy();
+  });
+
+  it('a dot for a stock that has a zone opens that card and its chart', async () => {
+    mockApi.mockImplementation(route(board()));
+    render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    fireEvent.click(screen.getByRole('button', { name: 'BBB -0.80%' }));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'BBB zone chart' })).toBeTruthy());
+  });
+
+  it('a dot for a stock with no zone today says so plainly, and leaves the current chart alone', async () => {
+    const b = board();
+    mockApi.mockImplementation(route({ ...b, pulse: { ...b.pulse, points: [...b.pulse.points, { symbol: 'DDD', pct: 0.3 }] } }));
+    render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    fireEvent.click(screen.getByRole('button', { name: 'DDD +0.30%' }));
+    expect(screen.getByText(/^DDD\s+No zone today/, { selector: 'text' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'AAA zone chart' })).toBeTruthy();   // the chart stayed on AAA
+  });
+
+  it('a dot beyond +/-4% carries an off-scale arrow but its tooltip still reads the true percent', async () => {
+    const b = board();
+    mockApi.mockImplementation(route({ ...b, pulse: { ...b.pulse, points: [...b.pulse.points, { symbol: 'EEE', pct: 6.4 }] } }));
+    render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    expect(screen.getByRole('button', { name: /^EEE \+6\.40%, off the plus or minus 4 percent scale/ })).toBeTruthy();
+  });
+
+  it('states the "3 or more stocks" rule under both the leading and lagging sector', async () => {
+    mockApi.mockImplementation(route(board()));
+    render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    expect(screen.getAllByText('Sectors with 3 or more stocks').length).toBe(2);
+  });
+
+  it('a tested zone states how many candles old it is and the elapsed time, not a bare candle count', async () => {
+    mockApi.mockImplementation(route(board({ bullish: [card('AAA', 'bullish', { held: true, zone: zone('bullish', { status: 'tested', age_candles: 6 }) }), card('CCC', 'bullish')] })));
+    render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    expect(screen.getByText('tested · zone formed 6 candles (30m) ago')).toBeTruthy();
+  });
+
+  it('"My holdings" with no open positions explains why, not a data-check failure', async () => {
+    const empty = board({
+      universe: { selected: 'held', counts: { all: 3, fno: 1, held: 0 }, held_total: 0, note: board().universe.note },
+      pulse: { up: 0, down: 0, total: 0, sectors: [], leading: null, lagging: null, points: [] },
+      bullish: [], bearish: [], bullish_total: 0, bearish_total: 0,
+    });
+    mockApi.mockImplementation((path: string) => (path.includes('universe=held') ? Promise.resolve(empty) : route(board())(path)));
+    render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    fireEvent.click(screen.getByRole('button', { name: /^My holdings/ }));
+    await waitFor(() => expect(screen.getByText('You hold no open positions, so there is nothing to show here.')).toBeTruthy());
+  });
+
+  it('the chart opens on the same default window size whether the zone is young or old', async () => {
+    const N = 80;
+    const candles = Array.from({ length: N }, (_, i) => ({ t: `2026-12-02T${String(3 + Math.floor((45 + 5 * i) / 60)).padStart(2, '0')}:${String((45 + 5 * i) % 60).padStart(2, '0')}:00+00:00`, o: '100.00', h: '101.00', l: '99.50', c: i % 2 ? '100.40' : '100.10', v: 1000 }));
+    const wide = (symbol: string, zoneIndex: number): Detail => ({ ...detail(symbol, 'bullish'), candles, vwap: Array(N).fill('100.20'), live_zones: { bullish: zone('bullish', { zone_index: zoneIndex }) }, zones: [zone('bullish', { zone_index: zoneIndex })] });
+    mockApi.mockImplementation((path: string) => {
+      if (path === '/zone-board/stocks/AAA') return Promise.resolve(wide('AAA', 5));
+      if (path === '/zone-board/stocks/CCC') return Promise.resolve(wide('CCC', 70));
+      return Promise.resolve(board());
+    });
+    const { container } = render(<ZoneBoardPage />);
+    await screen.findByRole('region', { name: 'AAA zone chart' });
+    const candleCount = () => container.querySelectorAll('svg.zb-chart g[opacity]').length;
+    await waitFor(() => expect(candleCount()).toBeLessThan(N));   // let the per-symbol windowing effect settle before snapshotting
+    const aaaCount = candleCount();
+    fireEvent.click(screen.getByRole('button', { name: /^CCC, bullish zone/ }));
+    await waitFor(() => expect(screen.getByRole('region', { name: 'CCC zone chart' })).toBeTruthy());
+    await waitFor(() => expect(candleCount()).toBe(aaaCount));
+    expect(aaaCount).toBeLessThan(N);   // the fixed default window is narrower than the full 80-candle session
   });
 
   it('picking another card loads that stock; a bearish pick draws the bearish chart', async () => {

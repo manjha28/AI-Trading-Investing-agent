@@ -68,7 +68,7 @@ def board(universe: Universe = Query(default="all"), show_untradeable: bool = Qu
     ctx = zc.attach(db, sorted(shown), _session(b), {x["symbol"] for x in stocks.values() if x["fno"]})
     return {
         "label": zb.DISCLAIMER, "state": b["state"], "built_at": b["built_at"], "params": b["params"],
-        "universe": {"selected": universe, "counts": counts, "note": "Tracked NSE equities with stored 1-minute bars; this is not an index constituent list."},
+        "universe": {"selected": universe, "counts": counts, "held_total": len(held), "note": "Tracked NSE equities with stored 1-minute bars; this is not an index constituent list."},
         "pulse": zb.pulse(b, universe, held),
         "bullish": [_card(s, "bullish", held, ctx) for s in page["bullish"]], "bullish_total": len(ranked["bullish"]), "bullish_untradeable_hidden": untradeable_hidden["bullish"], "bullish_offset": bullish_offset,
         "bearish": [_card(s, "bearish", held, ctx) for s in page["bearish"]], "bearish_total": len(ranked["bearish"]), "bearish_untradeable_hidden": untradeable_hidden["bearish"], "bearish_offset": bearish_offset,

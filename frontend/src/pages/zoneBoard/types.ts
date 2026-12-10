@@ -24,7 +24,7 @@ export type Params = { impulse_atr: number; atr_len: number; break_bars: number;
 export type Hidden = { symbol: string; reason: string; detail: string };
 export type Board = {
   label: string; state: State; built_at: string; params: Params;
-  universe: { selected: Universe; counts: Record<Universe, number>; note: string };
+  universe: { selected: Universe; counts: Record<Universe, number>; held_total: number; note: string };
   pulse: Pulse; bullish: Card[]; bullish_total: number; bullish_untradeable_hidden: number; bullish_offset: number;
   bearish: Card[]; bearish_total: number; bearish_untradeable_hidden: number; bearish_offset: number; show_untradeable: boolean;
   grid: string[]; paths: { symbol: string; p: (number | null)[] }[];

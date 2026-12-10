@@ -4,6 +4,7 @@ import { groupIN, istTime, num, useSvgFont } from './types';
 
 type Dir = 'bullish' | 'bearish';
 const MIN_VISIBLE = 12;
+const DEFAULT_WINDOW = 40;   // every stock opens showing this many candles, so the default zoom level never depends on how old its zone is
 const W = 640, H = 540, PL = 8, PR = 68, PT = 14, PB = 26, VOL = 64;     // drawn close to its on-screen width, so 12px labels stay about 12px
 const PLOT_W = W - PL - PR;
 
@@ -22,11 +23,13 @@ export function ZoneChart({ detail, direction }: { detail: Detail; direction: Di
   const font = useSvgFont(W);
   const setSvg = useCallback((el: SVGSVGElement | null) => { svgRef.current = el; return font.ref(el); }, [font.ref]);
 
-  // Open on the order block, not the whole session: from 10 candles before it to the latest candle (at least 30 shown), so the candle and the impulse after it are readable.
+  // Open on the order block, not the whole session: a fixed-size window starting 10 candles before it, so every
+  // stock opens at the same default zoom level regardless of how old its zone is (a wide session never leaks in).
   useEffect(() => {
     const zi = detail.live_zones[direction]?.zone_index ?? -1;
-    const from0 = zi >= 0 ? Math.max(0, Math.min(zi - 10, N - 30)) : 0;
-    setView({ from: from0, n: N - from0 });
+    const n0 = Math.min(N, DEFAULT_WINDOW);
+    const from0 = zi >= 0 ? Math.max(0, Math.min(zi - 10, N - n0)) : Math.max(0, N - n0);
+    setView({ from: from0, n: n0 });
     setHover(null);
   }, [detail.symbol, direction, N]); // eslint-disable-line react-hooks/exhaustive-deps
 

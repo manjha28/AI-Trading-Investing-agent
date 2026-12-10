@@ -29,6 +29,7 @@
 .zb-pulse-top { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3) var(--space-6); padding: var(--space-3) var(--space-4) 0; }
 .zb-lab { display: block; color: var(--text-faint); font: 500 var(--zb-label) var(--font-mono); text-transform: uppercase; letter-spacing: .08em; }
 .zb-big { font-size: var(--zb-value); font-weight: 700; letter-spacing: -.3px; }
+.zb-rule { display: block; color: var(--text-faint); font: var(--zb-label) var(--font-mono); }
 .zb-counts { display: flex; gap: var(--space-5); margin-left: auto; text-align: right; }
 .zb-counts b { display: block; font: 500 var(--zb-count) / 1 var(--font-mono); }
 .pos { color: var(--positive); } .neg { color: var(--negative); }
@@ -141,6 +142,7 @@
 .zb-reason { padding: 1px 7px; font: 600 var(--zb-label) var(--font-mono); text-transform: uppercase; border: 1px solid var(--caution-line); border-radius: var(--radius-pill); background: var(--caution-soft); color: var(--caution); }
 .zb-hidden-list { margin: 0; padding: var(--space-3) var(--space-4) var(--space-4); list-style: none; color: var(--text-muted); font-size: var(--zb-text); }
 .zb-hidden-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-3); padding: 3px 0; }
+.zb-hidden-detail { flex: 1 1 260px; min-width: 0; overflow-wrap: break-word; word-break: normal; }
 .zb-hidden-list b { color: var(--text); font: 500 var(--zb-text) var(--font-mono); }
 .zb-foot { margin: 0; color: var(--text-faint); font-size: var(--zb-text); }
 
