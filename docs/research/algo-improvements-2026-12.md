@@ -12,6 +12,7 @@ The stock scanner previously selected train/validation/holdout rows using only t
 - Each split now admits only samples whose complete label window ends within that split.
 - This is a true label-window purge using the symbol's stored trading calendar, rather than a rough fixed calendar-day embargo.
 - Added tests for label-end dates and boundary purging.
+- Added a 63-session equal-weighted tracked-universe return proxy for up/down regime diagnostics; the training report now includes regime-sliced AUC/top-decile precision and Brier score, plus overall Brier score. This is explicitly a diagnostic proxy, not an index benchmark.
 
 The model, feature set, target thresholds, and published acceptance threshold are otherwise unchanged. Expect sample counts to fall, especially for the 252-session target. Re-run the frozen evaluation and report counts/AUC/precision before interpreting any change as improved predictive performance.
 
