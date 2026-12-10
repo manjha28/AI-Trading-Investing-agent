@@ -45,6 +45,7 @@ from app.services.trading_calendar import TRADING, classify_day  # noqa: E402
 IST = ZoneInfo("Asia/Kolkata")
 WINDOW = timedelta(hours=2)
 SLOW_SLICE = 40                 # slow-tier symbols advanced per cycle (round-robin); ~40s added per cycle at the 1 req/s ceiling
+BREATHING_ROOM_SECONDS = 20     # idle time left on the shared Dhan rate-limit lock each cycle, so real user requests aren't starved
 
 
 def market_open_now(now: datetime) -> bool:
@@ -148,7 +149,14 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001 - the loop must survive any single cycle's failure
             print(f"{datetime.now(IST):%H:%M:%S} cycle FAILED: {type(e).__name__}: {e}", flush=True)
             dt = time.time() - t0
-        time.sleep(max(2, 5 - dt))   # the per-symbol 1 req/s throttle already paces the work; no extra cycle delay needed
+        # BREATHING_ROOM, not just "no extra delay needed": _wait_for_dhan_market_data() is ONE process-wide 1 req/s
+        # lock, shared with every live user-facing Dhan call the web app itself makes. Looping back-to-back (the
+        # old `max(2, 5 - dt)` left ~2s of gap after a 103s cycle) kept that lock saturated nearly the whole
+        # session, so a real user's request queued behind however many background requests were ahead of it -
+        # reported as "the backend feels slow". This deliberately leaves the lock free for real requests between
+        # cycles, at the cost of slightly less frequent background refreshes (fresh data roughly every ~2.3min
+        # instead of ~1.75min for the fast tier - still far better than the 18-hour staleness before any of this).
+        time.sleep(max(BREATHING_ROOM_SECONDS, 5 - dt))
 
 
 if __name__ == "__main__":
