@@ -41,6 +41,7 @@ from sqlalchemy import create_engine, select  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
+from app.api import market_data as md  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.models import BrokerCredential, Instrument, MarketBar, User  # noqa: E402
 from app.models.derivatives import DerivativeInstrument  # noqa: E402
@@ -81,9 +82,17 @@ def mark_sent(db: Session, symbol: str, direction: int, impulse_time) -> None:
 
 
 def refresh_bars(db: Session, insts: list[Instrument], owner_id, lookback_min: int = 20) -> None:
+    """Every cycle crashed here with a KeyError: new_job() only builds the job dict, it never registers it into
+    market_data._history_sync_jobs - and run_batch() looks the job up there to record progress. Same mistake as
+    fetch_equity_1m.py avoids by registering the job first; this never did, so it silently failed every cycle
+    (caught by main()'s broad except, so alerts kept working off whatever live_equity_feed.py had already
+    fetched - but this instrument's own supplemental refresh was doing nothing)."""
     now = datetime.now(timezone.utc)
     start = now - timedelta(minutes=lookback_min)
     job = intraday_backfill.new_job(owner_id, insts, start, now)
+    with md._history_sync_jobs_lock:
+        md._history_sync_jobs[job["id"]] = job
+        md._history_sync_jobs_in_flight[(owner_id, intraday_backfill.BATCH_KEY)] = job["id"]
     intraday_backfill.run_batch(job["id"], owner_id, [i.id for i in insts], start, now)
 
 
