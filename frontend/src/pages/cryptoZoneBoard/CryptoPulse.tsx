@@ -67,7 +67,7 @@ const HOUR_MS = 3_600_000;
 function Flow({ cards }: { cards: FlowCard[] }) {
   const font = useSvgFont(900);
   const series = useMemo(() => cards.map((c) => ({
-    symbol: c.symbol, change: c.change_24h_pct,
+    symbol: c.symbol,
     pts: c.path.filter((p) => p.pct !== null).map((p) => ({ hoursAgo24: 24 - (Date.now() - Date.parse(p.t)) / HOUR_MS, pct: p.pct as number })),
   })).filter((s) => s.pts.length > 1), [cards]);
   const lastHour = useMemo(() => series.reduce((m, s) => Math.max(m, s.pts[s.pts.length - 1]?.hoursAgo24 ?? 0), 0), [series]);
@@ -131,7 +131,7 @@ function Flow({ cards }: { cards: FlowCard[] }) {
         <input type="range" min={0} max={lastHour} step={0.1} value={h} aria-label="Replay time" onChange={(e) => { setPlaying(false); setH(Number(e.target.value)); }} />
         <span>Replay to {clockLabel(h)}</span>
       </div>
-      <p className="zb-sub zb-ctl">Each string is one coin's rolling change vs its own price 24 hours before - the same reference every crypto venue quotes, not a session open (crypto has none). From completed {'5m'} candles. Beads move along the 10 strongest and 10 weakest strings into ranked cards, which re-rank as the clock moves. A coin with no candle yet at that point in its own 24h window is left out until it has one.</p>
+      <p className="zb-sub zb-ctl">Each string is one coin's rolling change vs its own price 24 hours before - the same reference every crypto venue quotes, not a session open (crypto has none). From completed 5-minute candles. Beads move along the 10 strongest and 10 weakest strings into ranked cards, which re-rank as the clock moves. A coin with no candle yet at that point in its own 24h window is left out until it has one.</p>
     </div>
   );
 }

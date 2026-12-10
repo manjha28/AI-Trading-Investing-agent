@@ -1,0 +1,191 @@
+{
+  "frozen_rules": "reports/2026-12-10-crypto-order-block-backtest-rules.md",
+  "generated_at": "2026-12-10T16:00:00+00:00",
+  "symbols": [
+    "BTCUSD",
+    "ETHUSD",
+    "SOLUSD",
+    "XRPUSD",
+    "DOGEUSD",
+    "ADAUSD",
+    "AVAXUSD",
+    "LINKUSD",
+    "LTCUSD",
+    "BCHUSD",
+    "AAVEUSD",
+    "ARBUSD",
+    "APTUSD",
+    "NEARUSD",
+    "DOTUSD"
+  ],
+  "lookback_days": 370,
+  "round_trip_cost_pct": 0.118,
+  "coverage": {
+    "BTCUSD": {
+      "bars": 106561,
+      "gaps_gt_5m": 0,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "ETHUSD": {
+      "bars": 106561,
+      "gaps_gt_5m": 0,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "SOLUSD": {
+      "bars": 106561,
+      "gaps_gt_5m": 0,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "XRPUSD": {
+      "bars": 106561,
+      "gaps_gt_5m": 0,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "DOGEUSD": {
+      "bars": 106561,
+      "gaps_gt_5m": 0,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "ADAUSD": {
+      "bars": 106553,
+      "gaps_gt_5m": 2,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "AVAXUSD": {
+      "bars": 106556,
+      "gaps_gt_5m": 1,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "LINKUSD": {
+      "bars": 106559,
+      "gaps_gt_5m": 2,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "LTCUSD": {
+      "bars": 106559,
+      "gaps_gt_5m": 2,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "BCHUSD": {
+      "bars": 106558,
+      "gaps_gt_5m": 1,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "AAVEUSD": {
+      "bars": 106547,
+      "gaps_gt_5m": 5,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "ARBUSD": {
+      "bars": 106257,
+      "gaps_gt_5m": 24,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "APTUSD": {
+      "bars": 106020,
+      "gaps_gt_5m": 38,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "NEARUSD": {
+      "bars": 106513,
+      "gaps_gt_5m": 16,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    },
+    "DOTUSD": {
+      "bars": 106549,
+      "gaps_gt_5m": 6,
+      "start": "2025-12-05T16:00:00+00:00",
+      "end": "2026-12-10T16:00:00+00:00"
+    }
+  },
+  "main_table": {
+    "in_sample_combined": {
+      "n": 4295,
+      "win_pct": 43.1,
+      "avg_r_gross": 0.304,
+      "expectancy_bps_net": -4.58,
+      "profit_factor_net": 0.804
+    },
+    "out_of_sample_combined": {
+      "n": 2323,
+      "win_pct": 43.6,
+      "avg_r_gross": 0.313,
+      "expectancy_bps_net": -3.23,
+      "profit_factor_net": 0.869
+    },
+    "out_of_sample_long": {
+      "n": 1206,
+      "win_pct": 42.1,
+      "avg_r_gross": 0.27,
+      "expectancy_bps_net": -3.9,
+      "profit_factor_net": 0.844
+    },
+    "out_of_sample_short": {
+      "n": 1117,
+      "win_pct": 45.2,
+      "avg_r_gross": 0.359,
+      "expectancy_bps_net": -2.49,
+      "profit_factor_net": 0.897
+    },
+    "out_of_sample_board_rule": {
+      "n": 2323,
+      "expectancy_bps_net": -13.17
+    }
+  },
+  "variants_by_target": {
+    "1R": {
+      "n": 2323,
+      "win_pct": 65.9,
+      "avg_r_gross": 0.321,
+      "expectancy_bps_net": -2.41,
+      "profit_factor_net": 0.839
+    },
+    "1.5R": {
+      "n": 2323,
+      "win_pct": 53.4,
+      "avg_r_gross": 0.339,
+      "expectancy_bps_net": -2.37,
+      "profit_factor_net": 0.884
+    },
+    "2R": {
+      "n": 2323,
+      "win_pct": 43.6,
+      "avg_r_gross": 0.313,
+      "expectancy_bps_net": -3.23,
+      "profit_factor_net": 0.869
+    },
+    "3R": {
+      "n": 2323,
+      "win_pct": 31.5,
+      "avg_r_gross": 0.265,
+      "expectancy_bps_net": -4.6,
+      "profit_factor_net": 0.845
+    }
+  },
+  "control": {
+    "n": 132360,
+    "mean_net_pct": -0.107,
+    "win_pct": 34.8,
+    "real_n": 2323,
+    "real_mean_net_pct": -0.0323,
+    "real_win_pct": 43.6
+  },
+  "robustness_drop_best_10": {
+    "mean_net_pct_with_all": -0.0323,
+    "mean_net_pct_drop_best_10": -0.0439
+  }
+}
