@@ -42,9 +42,14 @@ def build_features(bars: pd.DataFrame) -> pd.DataFrame:
     # same window, on the SAME day - no index series is stored (confirmed this session for the order-block
     # work too), so the tracked universe's own mean return is the established substitute regime proxy.
     for days, col in (("ret_63d", "rel_strength_63d"), ("ret_126d", "rel_strength_126d")):
-        base_col = days
-        universe_mean = out.groupby("d")[base_col].transform("mean")
-        out[col] = out[base_col] - universe_mean
+        universe_mean = out.groupby("d")[days].transform("mean")
+        out[col] = out[days] - universe_mean
+        if days == "ret_63d":
+            # Observable-at-signal-time, equal-weighted tracked-universe proxy.
+            # This is not a substitute for a point-in-time index series; label it
+            # explicitly so regime breakdowns are not mistaken for benchmark alpha.
+            out["market_return_63d_proxy"] = universe_mean
+            out["market_regime"] = np.where(universe_mean >= 0, "up", "down")
 
     return out.drop(columns=["_logret"])
 
