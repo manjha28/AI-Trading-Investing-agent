@@ -113,3 +113,14 @@ def test_purged_split_excludes_labels_that_resolve_after_boundary():
     assert (train["label_end_d"] <= pd.Timestamp(TRAIN_END)).all()
     assert (valid["label_end_d"] <= pd.Timestamp(VALID_END)).all()
     assert not set(train["d"]).intersection(set(valid["d"]))
+
+
+def test_market_regime_proxy_uses_only_same_day_tracked_universe_returns():
+    n = 300
+    a = _bars("A", [100.0 * (1.01 ** i) for i in range(n)])
+    b = _bars("B", [100.0 * (1.005 ** i) for i in range(n)])
+    feat = build_features(pd.concat([a, b], ignore_index=True))
+    day = feat["d"].max()
+    rows = feat[feat["d"] == day]
+    assert set(rows["market_regime"]) == {"up"}
+    assert (rows["market_return_63d_proxy"] > 0).all()
