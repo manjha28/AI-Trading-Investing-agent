@@ -14,6 +14,7 @@ Hypothetical, never real P&L. Decision support, not investment advice.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time as _time
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ from app.services.timeframes import EQUITY_IN, aggregate
 from app.services.trading_calendar import TRADING, UNKNOWN, classify_day
 
 IST = ZoneInfo("Asia/Kolkata")
+logger = logging.getLogger(__name__)
 DISCLAIMER = "Decision support, not investment advice. Zones are context, not signals or orders; hypothetical, never real portfolio P&L."
 CACHE_SECONDS = 90
 SESSION_SLOTS = 375                      # 09:15 .. 15:29 one-minute candles (the Flow replay); zones and cards still use 5-minute candles
@@ -57,6 +59,8 @@ class ZoneConfig:
     min_zone_width_pct: float = 0.15     # percent of price; the wider of the two floors (ATR-based, percent-based) applies
     min_tradeable_price: float = 50.0    # below this, tick size and costs dominate
     min_adtv_crore: float = 10.0         # 20-session average daily turnover, INR crore; below this, exit risk is too high
+    opening_tick_bars: int = 5           # only the first N one-minute bars of a session are checked for a bad opening tick
+    opening_tick_atr_mult: float = 3.0   # a high/low this many 1-minute ATR(14)s away from BOTH the bar's open and close is clipped to the body
 
 
 CFG = ZoneConfig()
@@ -85,6 +89,37 @@ def atr_before(tr: np.ndarray, i: int, n: int) -> float:
     """Mean true range of the up-to-n candles BEFORE candle i (candle i itself is the impulse being measured)."""
     seg = tr[max(1, i - n):i]
     return float(seg.mean()) if len(seg) else 0.0
+
+
+def clip_opening_tick_wicks(frame1: pd.DataFrame, symbol: str, cfg: ZoneConfig = CFG) -> pd.DataFrame:
+    """A bad print on one of the first few 1-minute bars of a session (seen: a wick far below the day's actual range, e.g. a
+    fat-finger or feed glitch) squashes the whole session's chart and skews the from-open %. Only the first
+    ``opening_tick_bars`` 1-minute bars of EACH session are checked; a bar's high/low is clipped to its own body (open/close)
+    when it sits more than ``opening_tick_atr_mult`` x the 1-minute ATR(14) away from BOTH the open and the close. Every clip
+    is logged with the exact before/after values; nothing here is silently dropped."""
+    if frame1.empty:
+        return frame1
+    out = frame1.copy().reset_index(drop=True)
+    day = out["time"].dt.tz_convert(IST).dt.date
+    h, l = out["high"].to_numpy(dtype=float), out["low"].to_numpy(dtype=float)
+    o, c = out["open"].to_numpy(dtype=float), out["close"].to_numpy(dtype=float)
+    tr = true_range(h, l, c)
+    for d in day.unique():
+        idx = np.flatnonzero((day == d).to_numpy())[:cfg.opening_tick_bars]
+        for i in idx:
+            atr = atr_before(tr, i, 14)
+            if atr <= 0:
+                continue
+            body_hi, body_lo = max(o[i], c[i]), min(o[i], c[i])
+            if h[i] - body_hi > cfg.opening_tick_atr_mult * atr:
+                logger.info("opening_tick_clip symbol=%s time=%s high %.2f -> %.2f (body top, %.1fx ATR14)",
+                            symbol, out["time"].iloc[i], h[i], body_hi, (h[i] - body_hi) / atr)
+                out.loc[i, "high"] = body_hi
+            if body_lo - l[i] > cfg.opening_tick_atr_mult * atr:
+                logger.info("opening_tick_clip symbol=%s time=%s low %.2f -> %.2f (body bottom, %.1fx ATR14)",
+                            symbol, out["time"].iloc[i], l[i], body_lo, (body_lo - l[i]) / atr)
+                out.loc[i, "low"] = body_lo
+    return out
 
 
 def find_zones(o: np.ndarray, h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray, direction: int, start: int, cfg: ZoneConfig = CFG) -> list[dict[str, Any]]:
@@ -413,7 +448,8 @@ def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG)
         prev = [d for d in days if d < session]
         warm = g.loc[g["_date"] == prev[-1], cols] if prev else g.iloc[0:0][cols]
         warm = warm[(warm[["open", "high", "low", "close"]] > 0).all(axis=1) & (warm["high"] >= warm["low"]) & (warm["volume"] >= 0)]
-        res = analyse_stock(pd.concat([warm, clean], ignore_index=True).sort_values("time", kind="stable").reset_index(drop=True), cfg, adtv.get(iid), prev_close.get(iid))
+        combined = clip_opening_tick_wicks(pd.concat([warm, clean], ignore_index=True).sort_values("time", kind="stable").reset_index(drop=True), sym, cfg)
+        res = analyse_stock(combined, cfg, adtv.get(iid), prev_close.get(iid))
         if "hidden" in res:
             base["hidden"].append({"symbol": sym, "reason": res["hidden"], "detail": res["detail"]})
             continue

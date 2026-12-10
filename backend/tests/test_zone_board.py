@@ -174,6 +174,42 @@ def test_zone_tradeable_flags_thin_turnover_below_the_floor():
     assert tradeable is False and any("turnover" in r for r in reasons)
 
 
+# ---- A3: clip bad opening-tick wicks -------------------------------------------------------------
+
+def _minute_frame(day, start_hm, rows):
+    """rows: (open, high, low, close, volume) tuples, one per consecutive minute from start_hm (IST) on ``day``."""
+    hh, mm = start_hm
+    base = datetime.combine(day, time(hh, mm), tzinfo=IST).astimezone(timezone.utc)
+    return pd.DataFrame({"time": [base + timedelta(minutes=i) for i in range(len(rows))],
+                         "open": [r[0] for r in rows], "high": [r[1] for r in rows], "low": [r[2] for r in rows],
+                         "close": [r[3] for r in rows], "volume": [r[4] for r in rows]})
+
+
+def test_clip_opening_tick_wicks_clips_a_bad_low_in_the_first_5_minutes_of_a_session():
+    warm_rows = [(100.0 + 0.1 * (i % 2), 100.6, 99.6, 100.0, 1000.0) for i in range(20)]   # quiet, true range ~1.0 -> ATR14 ~1.0
+    today_rows = [(100.0, 100.6, 99.6, 100.0, 1000.0),      # 09:15 normal
+                  (100.0, 100.8, 85.0, 100.2, 1000.0),      # 09:16 bad: low 85.0 is 15 below the body, way past 3x ATR
+                  (100.2, 100.9, 99.7, 100.3, 1000.0),       # 09:17 normal
+                  (100.3, 101.0, 99.8, 100.4, 1000.0),       # 09:18 normal
+                  (100.4, 101.1, 99.9, 100.5, 1000.0)]       # 09:19 normal (last of the first-5 window)
+    frame = pd.concat([_minute_frame(TUE, (15, 0), warm_rows), _minute_frame(WED, (9, 15), today_rows)], ignore_index=True)
+    out = zb.clip_opening_tick_wicks(frame, "TESTCO")
+    bad = out.iloc[20 + 1]   # the 09:16 bar
+    assert bad["low"] == bad["open"]   # clipped to the body (open < close here, so body bottom = open)
+    assert bad["low"] != 85.0
+    # a normal bar in the same window is left untouched
+    normal = out.iloc[20]
+    assert normal["low"] == 99.6
+
+
+def test_clip_opening_tick_wicks_leaves_a_bad_wick_outside_the_first_5_minutes_alone():
+    warm_rows = [(100.0 + 0.1 * (i % 2), 100.6, 99.6, 100.0, 1000.0) for i in range(20)]
+    today_rows = [(100.0, 100.6, 99.6, 100.0, 1000.0) for _ in range(5)] + [(100.0, 100.8, 85.0, 100.2, 1000.0)]   # bad wick at minute 6, outside the window
+    frame = pd.concat([_minute_frame(TUE, (15, 0), warm_rows), _minute_frame(WED, (9, 15), today_rows)], ignore_index=True)
+    out = zb.clip_opening_tick_wicks(frame, "TESTCO")
+    assert out.iloc[-1]["low"] == 85.0   # untouched: only the first opening_tick_bars minutes are checked
+
+
 def test_rank_hides_untradeable_zones_by_default_and_the_toggle_brings_them_back():
     board = {"stocks": {s["symbol"]: s for s in [_stock("A", 1.0, 2), _stock("B", 0.5, 4, tradeable=False)]}}
     assert [s["symbol"] for s in zb.rank(board, "bullish", "all", set())] == ["A"]
