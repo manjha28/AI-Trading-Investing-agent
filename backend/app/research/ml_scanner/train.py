@@ -52,9 +52,14 @@ def run_target(feat: pd.DataFrame, target: dict) -> dict:
     labelled = label_forward_return(feat, target["horizon"], target["threshold"], "label")
     rows = labelled.dropna(subset=[*FEATURE_COLUMNS, "label"]).copy()
 
-    train = rows[split_mask(rows["d"], None, TRAIN_END)]
-    valid = rows[split_mask(rows["d"], TRAIN_END, VALID_END)]
-    holdout = rows[split_mask(rows["d"], VALID_END, target["holdout_end"])]
+    # A sample belongs to a split only when its complete forward-label window
+    # resolves inside that split. This purges cross-boundary labels rather than
+    # merely separating signal dates (which leaks future returns across splits).
+    train = rows[(rows["d"] <= pd.Timestamp(TRAIN_END)) & (rows["label_end_d"] <= pd.Timestamp(TRAIN_END))]
+    valid = rows[(rows["d"] > pd.Timestamp(TRAIN_END)) & (rows["d"] <= pd.Timestamp(VALID_END))
+                 & (rows["label_end_d"] <= pd.Timestamp(VALID_END))]
+    holdout = rows[(rows["d"] > pd.Timestamp(VALID_END)) & (rows["d"] <= pd.Timestamp(target["holdout_end"]))
+                   & (rows["label_end_d"] <= pd.Timestamp(target["holdout_end"]))]
 
     def xy(frame: pd.DataFrame):
         return frame[FEATURE_COLUMNS].to_numpy(dtype=float), frame["label"].to_numpy(dtype=float)
@@ -67,6 +72,7 @@ def run_target(feat: pd.DataFrame, target: dict) -> dict:
 
     result = {"target": target["name"], "status": "trained",
               "n_train": int(len(train)), "n_valid": int(len(valid)), "n_holdout": int(len(holdout)),
+              "validation": "purged_forward_label_end_within_split",
               "base_rate_train": float(y_train.mean())}
     for split_name, frame in (("valid", valid), ("holdout", holdout)):
         if len(frame) == 0:
