@@ -16,26 +16,31 @@ So this script pulls its own fresh bars each cycle via the same read-only, rate-
 path backend/scripts/fetch_equity_1m.py uses (app.services.intraday_backfill), then detects
 zones, then alerts. It is the live data feed for this feature, not a passive reader of one.
 
-Dedup: a JSON file under /opt/nexus/var (outside the git repo, persistent across restarts),
-not a new Postgres table - a deliberate simplification given the single-pass build budget.
+Dedup: a Postgres table (OrderBlockAlertSent), not a file. A file was tried first and silently
+never persisted - the only volume mounted into the api container is read-only - so every
+container restart re-alerted on every zone still open. A database row survives recreation.
+Also never alerts on a zone whose impulse candle is from before today, independent of the
+dedup table, so a cold-started table can't resurface a multi-day-old zone either.
 """
 from __future__ import annotations
 
-import json
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # backend/
 
 from sqlalchemy import create_engine, select  # noqa: E402
+from sqlalchemy.exc import IntegrityError  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.config import settings  # noqa: E402
 from app.models import BrokerCredential, Instrument, MarketBar, User  # noqa: E402
 from app.models.derivatives import DerivativeInstrument  # noqa: E402
+from app.models.order_block_alerts import OrderBlockAlertSent  # noqa: E402
 from app.services import intraday_backfill, telegram  # noqa: E402
 from app.services.bar_quality import clean_and_validate  # noqa: E402
 from app.services.timeframes import EQUITY_IN, aggregate  # noqa: E402
@@ -44,7 +49,6 @@ from app.services.zone_board import ZoneConfig, find_zones  # noqa: E402
 
 IST = ZoneInfo("Asia/Kolkata")
 CFG = ZoneConfig()
-STATE_PATH = Path("/opt/nexus/var/order_block_alerts_seen.json")
 POLL_SECONDS = 300  # matches MARKET_DATA_REFRESH_SECONDS; no fresher data exists than this cadence anyway
 DISCLAIMER = "Decision support, not investment advice. Zones are context, not signals or orders."
 
@@ -58,18 +62,18 @@ def fno_equity_universe(db: Session) -> list[Instrument]:
     return [i for i in insts if i.symbol.upper() in syms]
 
 
-def load_seen() -> set[str]:
-    if STATE_PATH.exists():
-        try:
-            return set(json.loads(STATE_PATH.read_text()))
-        except (json.JSONDecodeError, OSError):
-            return set()
-    return set()
+def already_sent(db: Session, symbol: str, direction: int, impulse_time) -> bool:
+    return db.scalar(select(OrderBlockAlertSent.id).where(
+        OrderBlockAlertSent.symbol == symbol, OrderBlockAlertSent.direction == direction,
+        OrderBlockAlertSent.impulse_time == impulse_time)) is not None
 
 
-def save_seen(seen: set[str]) -> None:
-    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    STATE_PATH.write_text(json.dumps(sorted(seen)))
+def mark_sent(db: Session, symbol: str, direction: int, impulse_time) -> None:
+    db.add(OrderBlockAlertSent(id=uuid4(), symbol=symbol, direction=direction, impulse_time=impulse_time, sent_at=datetime.now(timezone.utc)))
+    try:
+        db.commit()
+    except IntegrityError:   # another cycle/process already recorded this exact zone - fine, it's the dedup doing its job
+        db.rollback()
 
 
 def refresh_bars(db: Session, insts: list[Instrument], owner_id, lookback_min: int = 20) -> None:
@@ -92,12 +96,6 @@ def load_1m(db: Session, instrument_id, since_days: int = 3):
                           "low": [float(x) for x in l], "close": [float(x) for x in c], "volume": [float(x) for x in v]})
 
 
-def zone_key(symbol: str, z: dict, impulse_time) -> str:
-    """Stable across cycles: the impulse candle's actual timestamp, not its array index (which shifts every time the
-    rolling window reloads - using the index caused the same zone to re-key, and re-alert, on every single cycle)."""
-    return f"{symbol}|{z['direction']}|{impulse_time.isoformat()}"
-
-
 def format_alert(symbol: str, fno: bool, z: dict, impulse_time) -> str:
     bull = z["direction"] > 0
     return (f"Order block — {symbol} ({'F&O' if fno else 'equity'})\n"
@@ -106,8 +104,9 @@ def format_alert(symbol: str, fno: bool, z: dict, impulse_time) -> str:
             f"{DISCLAIMER}")
 
 
-def one_pass(db: Session, insts: list[Instrument], fno_set: set[str], seen: set[str], send: bool = True) -> int:
+def one_pass(db: Session, insts: list[Instrument], fno_set: set[str], send: bool = True) -> int:
     found = 0
+    today = datetime.now(IST).date()
     for inst in insts:
         try:
             frame1 = load_1m(db, inst.id)
@@ -124,17 +123,22 @@ def one_pass(db: Session, insts: list[Instrument], fno_set: set[str], seen: set[
             for direction in (1, -1):
                 for z in find_zones(o, h, l, c, v, direction, start, CFG):
                     impulse_time = times.iloc[z["impulse"]]
-                    key = zone_key(inst.symbol, z, impulse_time)
-                    if key in seen:
+                    # belt-and-suspenders, independent of the dedup table: never alert on a zone formed before
+                    # today, so a cold-started table (or any dedup gap) can't resurface a multi-day-old zone.
+                    if impulse_time.astimezone(IST).date() != today:
                         continue
-                    seen.add(key)
+                    key = f"{inst.symbol}|{z['direction']}|{impulse_time.isoformat()}"
+                    if not send:  # dry run: report what would fire, never checks or writes dedup
+                        print(f"[dry-run would alert] {key} lo={z['lo']:.2f} hi={z['hi']:.2f} status={z['status']}", flush=True)
+                        found += 1
+                        continue
+                    if already_sent(db, inst.symbol, z["direction"], impulse_time):
+                        continue
+                    mark_sent(db, inst.symbol, z["direction"], impulse_time)
                     found += 1
                     msg = format_alert(inst.symbol, inst.symbol.upper() in fno_set, z, impulse_time)
-                    if send:
-                        ok = telegram.send(msg)
-                        print(f"{datetime.now(IST):%H:%M:%S} alert sent={ok} {key}", flush=True)
-                    else:
-                        print(f"[dry-run would alert] {key} lo={z['lo']:.2f} hi={z['hi']:.2f} status={z['status']}", flush=True)
+                    ok = telegram.send(msg)
+                    print(f"{datetime.now(IST):%H:%M:%S} alert sent={ok} {key}", flush=True)
         except Exception as e:  # noqa: BLE001 - one instrument's failure must never stop the rest
             print(f"skip {inst.symbol}: {type(e).__name__}: {e}", flush=True)
             continue
@@ -159,7 +163,6 @@ def main(dry_run: bool = False) -> None:
         insts = fno_equity_universe(db)
         fno_set = {i.symbol.upper() for i in insts}
         print(f"watching {len(insts)} F&O-equity symbols, dry_run={dry_run}", flush=True)
-        seen = load_seen() if not dry_run else set()  # dry run never persists or skips based on prior alerts
         while True:
             now = datetime.now(timezone.utc)
             if not dry_run and not market_open_now(now):
@@ -171,9 +174,7 @@ def main(dry_run: bool = False) -> None:
                     refresh_bars(db, insts, owner_id)
                 except Exception as e:  # noqa: BLE001
                     print(f"refresh_bars failed: {type(e).__name__}: {e}", flush=True)
-            n = one_pass(db, insts, fno_set, seen, send=not dry_run)
-            if not dry_run:
-                save_seen(seen)
+            n = one_pass(db, insts, fno_set, send=not dry_run)
             print(f"{datetime.now(IST):%H:%M:%S} cycle done, {n} zones this cycle", flush=True)
             if dry_run:
                 break

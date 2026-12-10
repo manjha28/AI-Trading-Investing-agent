@@ -1216,6 +1216,7 @@ from app.models.delta_scanner import DeltaScanner  # noqa: F401,E402
 from app.models.five_ema_paper import FiveEmaFrozenSignal  # noqa: F401,E402
 from app.models.crypto_paper import CryptoPaperSignal  # noqa: F401,E402
 from app.models.market_watch import MarketWatchExtra  # noqa: F401
+from app.models.order_block_alerts import OrderBlockAlertSent  # noqa: F401
 from app.models.forward_live import DhanLiveOrder, DhanLiveState, ForwardTest  # noqa: F401
 from app.models.derivatives import (DerivativeContract, DerivativeDataCoverage, DerivativeIngestionJob, DerivativeIngestionTask, DerivativeInstrument,  # noqa: F401
                                     DerivativeMasterSnapshot, FuturesCandle1d, FuturesCandle1m, OptionCandle1m, OptionChainSnapshot, RollingOptionCandle1m)
