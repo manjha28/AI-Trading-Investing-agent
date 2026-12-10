@@ -137,7 +137,10 @@ def find_zones(o: np.ndarray, h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np
         if imp and not prev_imp:
             vols = v[max(0, i - 20):i]
             avg_v = float(vols.mean()) if len(vols) else 0.0
-            for k in range(i - 1, max(-1, i - 1 - cfg.back_bars), -1):
+            # start is the first candle of the active session. Warm-up
+            # candles may inform ATR/breakout context, but an order-block source
+            # candle must belong to the same session as its impulse.
+            for k in range(i - 1, max(start - 1, i - 1 - cfg.back_bars), -1):
                 if (c[k] < o[k]) if up else (c[k] > o[k]):
                     lo, hi = float(min(o[k], c[k])), float(max(o[k], c[k]))
                     status, touch = "fresh", None
