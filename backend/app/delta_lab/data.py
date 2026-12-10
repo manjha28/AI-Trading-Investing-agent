@@ -12,11 +12,11 @@ import pandas as pd
 BASE = "https://api.india.delta.exchange"
 DATA_DIR = Path(__file__).resolve().parents[3] / "diagnostics" / "delta_lab_data"
 RES_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "1d": 86400}
-PAGE_BARS = 3500
+PAGE_BARS = 1800  # Delta documents a hard maximum of 2,000 candles per response.
 
 
 def fetch_candles(symbol: str, resolution: str, start: int, end: int, client: httpx.Client | None = None) -> pd.DataFrame:
-    """Pages backwards in windows the API accepts (it caps a response at 4000 bars). Returns an ascending, de-duplicated frame."""
+    """Pages backwards with a safety margin below Delta's 2,000-candle cap."""
     own = client is None
     client = client or httpx.Client(base_url=BASE, timeout=30)
     step = RES_SECONDS[resolution] * PAGE_BARS
@@ -29,14 +29,22 @@ def fetch_candles(symbol: str, resolution: str, start: int, end: int, client: ht
                 try:
                     r = client.get("/v2/history/candles", params={"symbol": symbol, "resolution": resolution, "start": lo, "end": hi})
                     r.raise_for_status()
-                    rows.extend(r.json().get("result") or [])
+                    payload = r.json()
+                    if payload.get("success") is False:
+                        raise ValueError(f"Delta API rejected request: {payload}")
+                    page = payload.get("result") or []
+                    if len(page) > 2000:
+                        raise ValueError(f"Delta returned {len(page)} candles, above its documented 2,000-bar cap")
+                    rows.extend(page)
                     break
-                except (httpx.HTTPError, ValueError):
-                    time.sleep(1.5 * (attempt + 1))
+                except (httpx.HTTPError, ValueError) as exc:
+                    if attempt == 4:
+                        raise RuntimeError(f"Delta candle request failed for {symbol} {resolution} {lo}-{hi}: {exc}") from exc
+                    time.sleep(min(30.0, 2.0 ** attempt))
             else:
                 raise RuntimeError(f"Delta candle download failed for {symbol} {resolution} {lo}-{hi}")
             hi = lo
-            time.sleep(0.05)
+            time.sleep(0.15)
     finally:
         if own:
             client.close()

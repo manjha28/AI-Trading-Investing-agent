@@ -52,9 +52,14 @@ def run_target(feat: pd.DataFrame, target: dict) -> dict:
     labelled = label_forward_return(feat, target["horizon"], target["threshold"], "label")
     rows = labelled.dropna(subset=[*FEATURE_COLUMNS, "label"]).copy()
 
-    train = rows[split_mask(rows["d"], None, TRAIN_END)]
-    valid = rows[split_mask(rows["d"], TRAIN_END, VALID_END)]
-    holdout = rows[split_mask(rows["d"], VALID_END, target["holdout_end"])]
+    # A sample belongs to a split only when its complete forward-label window
+    # resolves inside that split. This purges cross-boundary labels rather than
+    # merely separating signal dates (which leaks future returns across splits).
+    train = rows[(rows["d"] <= pd.Timestamp(TRAIN_END)) & (rows["label_end_d"] <= pd.Timestamp(TRAIN_END))]
+    valid = rows[(rows["d"] > pd.Timestamp(TRAIN_END)) & (rows["d"] <= pd.Timestamp(VALID_END))
+                 & (rows["label_end_d"] <= pd.Timestamp(VALID_END))]
+    holdout = rows[(rows["d"] > pd.Timestamp(VALID_END)) & (rows["d"] <= pd.Timestamp(target["holdout_end"]))
+                   & (rows["label_end_d"] <= pd.Timestamp(target["holdout_end"]))]
 
     def xy(frame: pd.DataFrame):
         return frame[FEATURE_COLUMNS].to_numpy(dtype=float), frame["label"].to_numpy(dtype=float)
@@ -67,6 +72,7 @@ def run_target(feat: pd.DataFrame, target: dict) -> dict:
 
     result = {"target": target["name"], "status": "trained",
               "n_train": int(len(train)), "n_valid": int(len(valid)), "n_holdout": int(len(holdout)),
+              "validation": "purged_forward_label_end_within_split",
               "base_rate_train": float(y_train.mean())}
     for split_name, frame in (("valid", valid), ("holdout", holdout)):
         if len(frame) == 0:
@@ -78,8 +84,25 @@ def run_target(feat: pd.DataFrame, target: dict) -> dict:
         top_decile_cut = np.quantile(prob, 0.9)
         top_mask = prob >= top_decile_cut
         precision_top_decile = float(y[top_mask].mean()) if top_mask.sum() else float("nan")
-        result[split_name] = {"n": int(len(frame)), "base_rate": float(y.mean()), "auc": float(auc),
-                              "precision_top_decile": precision_top_decile, "n_top_decile": int(top_mask.sum())}
+        split_result = {"n": int(len(frame)), "base_rate": float(y.mean()), "auc": float(auc),
+                        "precision_top_decile": precision_top_decile, "n_top_decile": int(top_mask.sum()),
+                        "brier_score": float(np.mean((prob - y) ** 2))}
+        # Diagnostic only: the equal-weighted tracked-universe 63d return is a
+        # broad-market proxy, not an index benchmark and not a model feature.
+        by_regime = {}
+        for regime in ("up", "down"):
+            mask = frame["market_regime"].to_numpy() == regime
+            if not mask.any():
+                continue
+            yr, pr = y[mask], prob[mask]
+            cut = np.quantile(pr, 0.9)
+            top = pr >= cut
+            by_regime[regime] = {"n": int(mask.sum()), "base_rate": float(yr.mean()),
+                                 "auc": float(roc_auc(yr, pr)),
+                                 "precision_top_decile": float(yr[top].mean()) if top.any() else float("nan"),
+                                 "brier_score": float(np.mean((pr - yr) ** 2))}
+        split_result["by_market_regime"] = by_regime
+        result[split_name] = split_result
     holdout_auc = result.get("holdout", {}).get("auc", float("nan"))
     holdout_base = result.get("holdout", {}).get("base_rate", float("nan"))
     holdout_prec = result.get("holdout", {}).get("precision_top_decile", float("nan"))

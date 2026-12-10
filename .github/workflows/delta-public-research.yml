@@ -1,0 +1,47 @@
+name: Delta public crypto research
+
+on:
+  push:
+    branches:
+      - research/algo-improvements-2026-12
+    paths:
+      - ".github/workflows/delta-public-research.yml"
+      - "backend/app/delta_lab/data.py"
+      - "backend/scripts/download_delta_r3_public.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  delta-r3-public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: research/algo-improvements-2026-12
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt numpy pandas
+      - name: Download Delta public 1-minute candles and rerun frozen R3 grid
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: python scripts/download_delta_r3_public.py
+      - name: Upload private-run research artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: delta-r3-public-research
+          path: |
+            data/delta_1m/
+            research_output/delta_r3/
+          if-no-files-found: warn
+          retention-days: 14
