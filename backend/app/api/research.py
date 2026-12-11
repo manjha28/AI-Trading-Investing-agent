@@ -993,6 +993,63 @@ def get_multibagger_detail(
             "class_if_unknown_checks_cleared": c.get("class_if_unknown_checks_cleared"), "disclaimer": DISCLAIMER}
 
 
+@router.get("/screener")
+def get_ml_screener(
+    weighting: str = Query(default="equal", pattern="^(equal|pc1|inverse_variance)$"),
+    data_variant: str = Query(default="full", pattern="^(full|technical_fundamental|coverage_adjusted)$"),
+    limit: int = Query(default=50, ge=1, le=400),
+    _session: UserSession = Depends(require_verified_session),
+    db: Session = Depends(get_db),
+) -> dict:
+    """ML screener: ranks today's already-researched stocks against each other on the five lens
+    scores research_scoring.py already computes (fundamental, technical, financial_trends,
+    news_sentiment, valuation), standardized and combined. A FILTER, not a return forecast - no
+    forward-looking label is used anywhere in this feature (see docs/ml-screener-methodology.md).
+    Visible by default (no feature flag), owner-scoped, read-only. If nothing has been computed
+    yet today, computes and persists it now (cheap: numpy over at most a few hundred rows)."""
+    from app.models.ml_screener import MlScreenerRank
+    from app.research.ml_screener import daily_scan as ml_screener_daily_scan
+    from app.services import lab
+
+    weighting_version = f"{weighting}-v1"
+    latest_date = db.scalar(select(func.max(MlScreenerRank.scan_date)).where(
+        MlScreenerRank.user_id == _session.user_id,
+        MlScreenerRank.weighting_version == weighting_version,
+        MlScreenerRank.data_variant == data_variant,
+    ))
+    if latest_date is None:
+        ml_screener_daily_scan.run_and_store(db, _session.user_id)
+        latest_date = db.scalar(select(func.max(MlScreenerRank.scan_date)).where(
+            MlScreenerRank.user_id == _session.user_id,
+            MlScreenerRank.weighting_version == weighting_version,
+            MlScreenerRank.data_variant == data_variant,
+        ))
+    universe_count = len(lab.master_instruments(db, _session.user_id))
+    if latest_date is None:
+        return {"enabled": True, "as_of": None, "weighting": weighting, "weighting_version": weighting_version,
+                "data_variant": data_variant, "universe_count": universe_count, "researched_count": 0, "items": [],
+                "methodology_note": "No research briefs exist yet for this universe, so nothing can be ranked.",
+                "disclaimer": DISCLAIMER}
+    rows = db.execute(select(MlScreenerRank, Instrument.symbol).join(Instrument, Instrument.id == MlScreenerRank.instrument_id)
+                      .where(MlScreenerRank.user_id == _session.user_id, MlScreenerRank.scan_date == latest_date,
+                             MlScreenerRank.weighting_version == weighting_version, MlScreenerRank.data_variant == data_variant)
+                      .order_by(MlScreenerRank.rank.is_(None), MlScreenerRank.rank.asc())).all()
+    items = [{"symbol": sym, "instrument_id": str(r.instrument_id), "rank": r.rank,
+              "composite_score": float(r.composite_score) if r.composite_score is not None else None,
+              "coverage": float(r.coverage), "lens_breakdown": r.lens_breakdown, "archetype": r.archetype,
+              "brief_created_at": r.brief_created_at.isoformat()} for r, sym in rows]
+    return {
+        "enabled": True, "as_of": latest_date.isoformat(), "model_version": rows[0][0].model_version if rows else None,
+        "weighting": weighting, "weighting_version": weighting_version, "data_variant": data_variant,
+        "universe_count": universe_count, "researched_count": len(rows), "items": items[:limit],
+        "methodology_note": "This ranks today's already-researched stocks against each other on the same lenses "
+                             "used elsewhere in Research (fundamentals, technicals, financial trends, news, "
+                             "valuation) - it does not predict returns and is not a buy signal. A high rank means "
+                             "'relatively stronger than peers today,' not 'will go up.'",
+        "disclaimer": DISCLAIMER,
+    }
+
+
 @router.get("/stock/{symbol}/verdict")
 def get_stock_verdict(
     symbol: str,
