@@ -1,4 +1,11 @@
 /* Research terminal: scoped dark theme. Every rule is under .rt-root / .rt-* so other pages are untouched. */
+/* Market watch's Full details tab shows the same cards outside .rt-root, so it needs the same colour variables (the confidence ring has no stroke without them). */
+.watch-details {
+  --rt-bg: #080b11; --rt-panel: #171c22; --rt-raised: #121926; --rt-border: #1d2633; --rt-text: #e6eaee; --rt-muted: #8b96a3;
+  --rt-accent: #19d38a; --rt-good: #19d38a; --rt-mid: #f5a524; --rt-bad: #ff5160;
+}
+.watch-details .rt-conf-row .rt-ring { flex: none; display: grid; justify-items: center; gap: 2px; }
+.watch-details .rt-conf-row .rt-ring small { font-size: 10px; color: var(--rt-muted); }
 .rt-root {
   --rt-bg: #080b11; --rt-panel: #171c22; --rt-raised: #121926; --rt-border: #1d2633; --rt-text: #e6eaee; --rt-muted: #8b96a3;
   --rt-accent: #19d38a; --rt-good: #19d38a; --rt-mid: #f5a524; --rt-bad: #ff5160;

@@ -4,6 +4,7 @@ import { inr, type Row } from './DailyReport';
 import { EngineSummary } from './EngineSummary';
 import { ResearchBriefView } from './ResearchReport';
 import type { Brief, HorizonKey, Instrument } from './researchTypes';
+import './research.css';
 
 /** Everything the app knows about one stock, from the same stored research the Research page uses: the call and confidence, levels, fundamentals, technicals, news and data quality. */
 export function StockFullDetails({ instrumentId, symbol, name, onOpenResearch }: { instrumentId: string; symbol: string; name: string; onOpenResearch?: (id: string) => void }) {

@@ -729,6 +729,6 @@ export function ResearchBriefView({ brief, instrument, horizon = 'positional', o
         <p className="rt-note">Run {brief.status} · started {ist(brief.started_at)}{brief.finished_at ? ` · finished ${ist(brief.finished_at)}` : ''} · {brief.sources_succeeded}/{brief.sources_attempted} permitted sources succeeded.</p>
       </>}
     </section>
-    <p className="rt-disclaimer">{brief.sections.disclaimer} Decision support, not investment advice.</p>
+    <p className="rt-disclaimer">{/not investment advice/i.test(brief.sections.disclaimer ?? '') ? brief.sections.disclaimer : `${brief.sections.disclaimer ?? ''} Decision support, not investment advice.`.trim()}</p>
   </div>;
 }
