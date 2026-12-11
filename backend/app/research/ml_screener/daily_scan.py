@@ -24,7 +24,11 @@ logger = logging.getLogger(__name__)
 def run_and_store(db: Session, user_id: UUID, *, now: datetime | None = None) -> int:
     """Computes every (weighting, data_variant) combination and replaces today's rows for this
     user (idempotent - safe to call more than once a day, e.g. the live-request fallback in the
-    API plus this nightly job). Returns the number of rows written."""
+    API racing the nightly job). Commits after each combination rather than batching all nine into
+    one transaction: a delete-then-insert of the SAME combination's rows must be visible to the
+    unique constraint before the next combination's own delete/insert runs, and a long-lived
+    transaction here would also hold a lock across the whole scan needlessly. Returns the number
+    of rows written."""
     now = now or datetime.now(timezone.utc)
     today = now.date()
     written = 0
@@ -46,7 +50,7 @@ def run_and_store(db: Session, user_id: UUID, *, now: datetime | None = None) ->
                     brief_created_at=item["brief_created_at"], created_at=now,
                 ))
                 written += 1
-    db.commit()
+            db.commit()
     return written
 
 
