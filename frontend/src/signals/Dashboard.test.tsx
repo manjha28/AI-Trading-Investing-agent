@@ -31,6 +31,16 @@ describe('Dashboard market-data health', () => {
   });
 });
 
+describe('Dashboard scan data skips', () => {
+  it('counts stocks the latest scan skipped for data reasons instead of saying no problems', () => {
+    const clean: Health = { ...health, data_health: [health.data_health[1]],
+      latest_scan: { scan_run_id: 's', started_at: '2026-12-11T09:45:15+00:00', finished_at: null, candle_close: null, instruments_scanned: 400, data_skips: 42, data_skips_by_reason: { stale_data: 40, no_history: 2 } } };
+    render(<Dashboard health={clean} loading={false} error={null} goto={() => undefined} />);
+    expect(screen.getByText(/skipped 42 of 400 stock\(s\) for data reasons: 40 stale data, 2 no history/)).toBeTruthy();
+    expect(screen.getByText('Price data health: 42 stock(s) need attention')).toBeTruthy();
+  });
+});
+
 describe('Dashboard slow loading', () => {
   it('says "Still loading (slow backend)" after 10 s instead of "No data", and shows the real error if one comes back', () => {
     vi.useFakeTimers();

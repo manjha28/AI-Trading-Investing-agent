@@ -684,10 +684,24 @@ def _record_owner_snapshot(db: Session, owner_id, captured_at: datetime) -> None
         [broker.get("provenance", {}) for broker in brokers]
     )
     timestamps = [
-        datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00"))
+        datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
         for item in observations
-        if item.get("timestamp")
+        # a stored daily close's "timestamp" is its session key (UTC midnight, shown as 05:30 IST); the fetch time is the real provider time
+        if (stamp := item.get("provider_timestamp") or item.get("timestamp"))
     ]
+    captured_local = captured_at.astimezone(IST)
+    if captured_local.time() >= NSE_FRESHNESS_SESSION_END:
+        # an after-close value must be priced at today's close; a holding still priced at an earlier session's close
+        # (taken before today's daily bars were stored) is disclosed, never shown as today's complete value
+        earlier = sorted({
+            str(item.get("symbol"))
+            for item in observations
+            if item.get("basis_date") and str(item["basis_date"]) < captured_local.date().isoformat()
+        })
+        if earlier:
+            reasons.append(
+                f"Priced at an earlier session's close (today's close not stored yet): {', '.join(earlier)}."
+            )
     bases = {str(item["price_basis"]) for item in observations if item.get("price_basis")}
     valuation_basis = next(iter(bases)) if len(bases) == 1 else "mixed" if bases else "unavailable"
     source = str(summary.get("source") or "unavailable")
@@ -925,18 +939,79 @@ def _capture_dhan_session_closes(captured_at: datetime) -> bool:
         return all_resolved
 
 
+CLOSE_SNAPSHOT_FIRST = time(15, 35)
+CLOSE_SNAPSHOT_RETRY_SECONDS = 1800
+CLOSE_SNAPSHOT_MAX_ATTEMPTS = 5
+
+
+def _close_capture_day(now: datetime):
+    """The IST trading day whose after-close holdings value is due (from 15:35 until midnight IST), else None."""
+    local = now.astimezone(IST)
+    if local.time() < CLOSE_SNAPSHOT_FIRST:
+        return None
+    probe = datetime.combine(local.date(), time(15, 40), IST).astimezone(timezone.utc)
+    return local.date() if _nse_snapshot_slot(probe) is not None else None
+
+
+def _close_snapshot_complete(now: datetime) -> bool:
+    """True when every owner already has a complete, valued snapshot taken after today's 15:30 IST close."""
+    local = now.astimezone(IST)
+    close_start = datetime.combine(local.date(), NSE_FRESHNESS_SESSION_END, IST).astimezone(timezone.utc)
+    with Session(engine) as db:
+        owners = set(db.scalars(select(User.id)))
+        done = set(db.scalars(select(PortfolioValuationSnapshot.owner_id).where(
+            PortfolioValuationSnapshot.scope == "owner",
+            PortfolioValuationSnapshot.timestamp >= close_start,
+            PortfolioValuationSnapshot.complete.is_(True),
+            PortfolioValuationSnapshot.market_value.is_not(None),
+        )))
+    return owners <= done
+
+
 async def portfolio_snapshot_loop() -> None:
     last_slot: str | None = None
     last_close_check = 0.0
+    close_day = None
+    close_attempts = 0
+    last_close_attempt = float("-inf")
     while True:
         now = datetime.now(timezone.utc)
         slot = _nse_snapshot_slot(now)
-        if slot is not None and slot != last_slot:
+        if slot is not None and slot != last_slot and not slot.endswith(":close"):
             try:
                 await asyncio.to_thread(_capture_owner_snapshots, now)
             except SQLAlchemyError:
                 logger.exception("Portfolio snapshot capture encountered a database error")
             last_slot = slot
+        # The day's close value used to get one in-memory chance (15:35-16:10): a restart, a leader change or a slow
+        # session-close fetch in that window left the day missing from the history. Now it is retried, from what is
+        # stored, until a complete value exists; today's closes are fetched first so they are what gets valued.
+        day = _close_capture_day(now)
+        if day is not None:
+            if day != close_day:
+                close_day, close_attempts, last_close_attempt = day, 0, float("-inf")
+            loop_now = asyncio.get_running_loop().time()
+            if (
+                close_attempts < CLOSE_SNAPSHOT_MAX_ATTEMPTS
+                and loop_now - last_close_attempt >= CLOSE_SNAPSHOT_RETRY_SECONDS
+            ):
+                last_close_attempt = loop_now
+                try:
+                    done = await asyncio.to_thread(_close_snapshot_complete, now)
+                except SQLAlchemyError:
+                    logger.exception("Portfolio close snapshot check encountered a database error")
+                    done = False
+                if not done:
+                    close_attempts += 1
+                    try:
+                        await asyncio.to_thread(_capture_dhan_session_closes, now)
+                    except Exception as error:
+                        logger.warning("Dhan session-close fetch before the close snapshot failed error_class=%s", type(error).__name__)
+                    try:
+                        await asyncio.to_thread(_capture_owner_snapshots, now)
+                    except SQLAlchemyError:
+                        logger.exception("Portfolio close snapshot capture encountered a database error")
+                    logger.info("portfolio_close_snapshot_attempt day=%s attempt=%d", day.isoformat(), close_attempts)
         if asyncio.get_running_loop().time() - last_close_check >= 300:
             try:
                 await asyncio.to_thread(_capture_dhan_session_closes, now)

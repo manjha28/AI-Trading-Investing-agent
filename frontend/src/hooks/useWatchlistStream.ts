@@ -300,6 +300,8 @@ export function useWatchlistStream({
           }
           if (parsed.type === 'status' && parsed.status) {
             const next = parsed.status as WatchlistStreamStatus;
+            // after the close the upstream feed keeps reconnecting; that must not turn "Market closed" back into "Connecting"
+            if (lastStatus === 'market_closed' && (next === 'connecting' || next === 'reconnecting')) return;
             lastStatus = next;
             if (next === 'unavailable') unavailableReceived = true;
             setStatus(next);

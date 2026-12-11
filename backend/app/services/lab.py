@@ -30,10 +30,11 @@ def _counts(db: Session) -> dict[UUID, int]:
         select(MarketBar.instrument_id, func.count()).where(MarketBar.interval == "1m", MarketBar.is_synthetic.is_(False)).group_by(MarketBar.instrument_id))}
 
 
-def master_instruments(db: Session, user_id: UUID, *, min_bars: int = 0) -> list[Instrument]:
+def master_instruments(db: Session, user_id: UUID, *, min_bars: int = 0, limit: int | None = MAX_MASTER_INSTRUMENTS) -> list[Instrument]:
     """The caller's whole Market watch master list: the Dhan-mapped NSE universe, plus what they added, plus their watchlist.
 
     ``min_bars`` > 0 keeps only instruments with at least that many stored real 1-minute bars (a scanner needs history to evaluate indicators).
+    ``limit=None`` returns the whole list (the cap protects heavy per-instrument work such as scans, not a daily-close top-up).
     """
     from app.api.market_data import _universe_instrument_ids
     from app.models.market_watch import MarketWatchExtra
@@ -47,7 +48,8 @@ def master_instruments(db: Session, user_id: UUID, *, min_bars: int = 0) -> list
     if min_bars > 0:
         counts = _counts(db)
         found = [i for i in found if counts.get(i.id, 0) >= min_bars]
-    return sorted(found, key=lambda i: i.symbol)[:MAX_MASTER_INSTRUMENTS]
+    ordered = sorted(found, key=lambda i: i.symbol)
+    return ordered if limit is None else ordered[:limit]
 
 
 def resolve_universe(db: Session, user_id: UUID, preset: str) -> dict[str, Any]:

@@ -68,7 +68,7 @@ def run_pass(now: datetime | None = None, *, budget_seconds: float | None = None
         wanted = list(db.scalars(select(User).join(UserMarketDataSettings, UserMarketDataSettings.user_id == User.id).join(BrokerCredential, BrokerCredential.user_id == User.id).where(
             User.email_verified.is_(True), UserMarketDataSettings.selected_provider == "dhan", BrokerCredential.broker == "dhan")))
         for user in wanted:
-            instruments = lab.master_instruments(db, user.id)
+            instruments = lab.master_instruments(db, user.id, limit=None)   # every stock Market watch shows, not only the first 400 by symbol
             todo = stale_instruments(db, instruments, now)
             if not todo:
                 continue
@@ -85,9 +85,10 @@ def run_pass(now: datetime | None = None, *, budget_seconds: float | None = None
                 try:
                     md.sync_history(instrument_id=inst.id, start=now - timedelta(days=LOOKBACK_DAYS), end=now, interval="1d", limit=30, provider=provider, _user=user, db=db, background_tasks=None)
                     refreshed += 1
-                except Exception:  # noqa: BLE001
+                except Exception as error:  # noqa: BLE001
                     db.rollback()
                     errors += 1
+                    logger.warning("daily_close_refresh_symbol_failed symbol=%s last_close=%s error=%s", inst.symbol, _last, type(error).__name__ + ": " + str(error)[:200])
     return {"users": users, "stale": stale, "refreshed": refreshed, "errors": errors}
 
 

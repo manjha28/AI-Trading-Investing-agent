@@ -148,6 +148,8 @@ def _blue_sky_review_once_a_day(now: datetime) -> None:
             delivery_ingest.log_nightly(db)           # Phase 7b: delivery % from the NSE full bhavcopy (last 5 sessions, tracked symbols)
             from app.services import futures_oi_topup
             futures_oi_topup.start_thread()           # zone board: daily futures open interest for F&O stocks (Dhan data requests only), in its own thread
+            from app.services import benchmark_index
+            logger.info("nifty_index_refresh %s", benchmark_index.refresh_from_dhan(db))   # the verdict's relative strength needs a current index
             for user_id in db.scalars(select(User.id).where(User.email_verified.is_(True))).all():
                 _start_nse_nightly(user_id)               # NSE shareholding + filed results (flags off in code, on in the owner's .env); its own slow, polite thread
                 shadow_outcomes.log_review(db, user_id)

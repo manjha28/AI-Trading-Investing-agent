@@ -8119,6 +8119,9 @@ async def _dhan_quote_stream(
         return
 
     active_user_id = active_session.user_id
+    # end the request session's read transaction: a long-lived stream must not pin a pooled Postgres connection
+    # for its whole life (enough open tabs exhausted the pool and stalled other requests for ~20 s); later work uses its own sessions
+    db.commit()
     adapter = DhanAdapter()
     current_market_instrument_ids: set[str] = set()
     current_market_security_ids: dict[str, str] = {}
@@ -8676,6 +8679,10 @@ async def _dhan_quote_stream(
         while True:
             event = await feed_queue.get()
             if event["type"] == "status":
+                if market_closed_status_sent:
+                    # the shared hub keeps reconnecting after the close; its connecting/reconnecting
+                    # must not overwrite this client's "market closed" (cleared when the market reopens)
+                    continue
                 await send_status(
                     event["status"],
                     feed_health=event.get("feed_health"),

@@ -284,7 +284,36 @@ def health(db: Session = Depends(get_db), active_session: UserSession = Depends(
     sigs = db.scalars(select(IntradaySignal).where(IntradaySignal.user_id == uid).order_by(IntradaySignal.created_at.desc()).limit(8))
     runs = db.scalars(select(BacktestRun).where(BacktestRun.user_id == uid).order_by(BacktestRun.created_at.desc()).limit(8))
     return {"counts": counts, "recent_signals": [_signal_out(db, x) for x in sigs], "recent_backtests": [_summary_of(r) for r in runs],
-            "data_health": runner.data_health(db, list(insts.values())[:30], _now()), "disclaimer": DISCLAIMER}
+            "data_health": runner.data_health(db, list(insts.values())[:30], _now()), "latest_scan": latest_scan_data_skips(db, uid),
+            "disclaimer": DISCLAIMER}
+
+
+SCAN_DATA_SKIP_REASONS = ("stale_data", "no_history", "insufficient_bars", "missing_data_limit", "synthetic_data")
+
+
+def latest_scan_data_skips(db: Session, user_id: UUID) -> dict[str, Any] | None:
+    """What the newest finished scan skipped for data reasons, so the dashboard cannot say "0 data warnings" while scans skip stocks.
+
+    Registry strategies scan the whole Market watch list, which ``data_health`` does not sample; the scan's own rejection counts do cover it."""
+    newest = db.scalar(select(ScanRun).where(ScanRun.user_id == user_id, ScanRun.status == "succeeded")
+                       .order_by(ScanRun.started_at.desc()).limit(1))
+    if newest is None:
+        return None
+    rows = list(db.scalars(select(ScanRun).where(ScanRun.user_id == user_id, ScanRun.scan_run_id == newest.scan_run_id)))
+    instruments: set[str] = set()
+    for r in rows:
+        instruments.update(str(i) for i in (r.instrument_ids or []))
+    # distinct stocks per reason (two strategies skipping the same stock count it once)
+    skipped = db.execute(select(ScanRejection.reason_code, ScanRejection.instrument_id).where(
+        ScanRejection.user_id == user_id, ScanRejection.scan_run_id == newest.scan_run_id,
+        ScanRejection.reason_code.in_(SCAN_DATA_SKIP_REASONS)).distinct()).all()
+    by_reason: dict[str, int] = {}
+    for code, _ in skipped:
+        by_reason[code] = by_reason.get(code, 0) + 1
+    finished = max((r.finished_at for r in rows if r.finished_at), default=None)
+    return {"scan_run_id": str(newest.scan_run_id), "started_at": newest.started_at.isoformat(), "finished_at": finished.isoformat() if finished else None,
+            "candle_close": newest.candle_close.isoformat() if newest.candle_close else None, "instruments_scanned": len(instruments),
+            "data_skips": len({iid for _, iid in skipped}), "data_skips_by_reason": by_reason}
 
 
 # ───────────────────────── strategies ─────────────────────────

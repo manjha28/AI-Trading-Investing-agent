@@ -22,9 +22,12 @@ GRID = [f"{(555 + i) // 60:02d}:{(555 + i) % 60:02d}" for i in range(zb.SESSION_
 
 
 def held_symbols(db: Session, user_id: UUID) -> set[str]:
-    """Symbols of the caller's own open positions (net quantity above zero in any of their portfolios)."""
+    """Symbols of the caller's own open positions: net quantity above zero in any of their portfolios, plus the latest synced Dhan holdings
+    (holdings that exist only at Dhan used to leave "My holdings" empty)."""
     from app.api.portfolio_transactions import calculate_portfolio_ledger
-    out: set[str] = set()
+    from app.models import BrokerMirror
+    out: set[str] = {m.symbol.strip().upper().removesuffix("-EQ") for m in db.scalars(select(BrokerMirror).where(
+        BrokerMirror.user_id == user_id, BrokerMirror.broker == "dhan", BrokerMirror.kind == "holding")) if m.quantity and m.quantity > 0}
     for pid in db.scalars(select(Portfolio.id).where(Portfolio.user_id == user_id)):
         open_symbols = {sym for sym, pos in calculate_portfolio_ledger(db, user_id, pid).positions.items() if pos.quantity > 0}
         if not open_symbols:

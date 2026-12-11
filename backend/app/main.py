@@ -37,6 +37,7 @@ from app.services import fundamentals_feed
 from app.api.market_stream import router as market_stream_router
 from app.api.research import router as research_router
 from app.api.health import router as health_router
+from app.api.status import router as status_router
 from app.api.market_data import (
     dhan_live_feed_hub,
     indicators_router,
@@ -382,6 +383,7 @@ app.add_middleware(
 )
 
 app.include_router(health_router, prefix="/api/v1")
+app.include_router(status_router, prefix="/api/v1")          # public data-health status: times, states and counts only
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(alerts_router, prefix="/api/v1")
 app.include_router(portfolios_router, prefix="/api/v1")

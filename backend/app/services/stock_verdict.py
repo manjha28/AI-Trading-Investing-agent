@@ -276,7 +276,11 @@ def compose(*, sections: dict[str, Any], ev: dict[str, Any], mb: dict[str, Any] 
         reasons = (d["reasons"] + [f for lens in ("chart", "fundamentals", "financial_trends") for f in lenses[lens].get("facts", [])[:1]])[:3]
         out_h[h] = {"verdict": d["verdict"], "veto": d["veto"], "reasons": reasons, "size": d["size"], "evidence": e, "confidence": calib, "grade": grade,
                     "levels": ({"entry_status": card.get("entry_status"), "entry_zone": card.get("entry_zone"), "planned_entry": card.get("planned_entry"), "stop": card.get("stop"), "targets": card.get("targets"),
-                                "ready_to_buy": card.get("ready_to_buy"), "entry_label": card.get("entry_label")} if have_card and d["verdict"] in ("buy_now", "buy_on_trigger", "watch") else None),
+                                "ready_to_buy": card.get("ready_to_buy"), "entry_label": card.get("entry_label"),
+                                # the card's reference fields: without them the Research card's "Last close" line was blank
+                                "reference_close": card.get("reference_close"), "prior_high_reference": card.get("prior_high_reference"),
+                                "selected_setup": card.get("selected_setup"), "breakout_trigger": card.get("breakout_trigger"),
+                                "event_gate": card.get("event_gate")} if have_card and d["verdict"] in ("buy_now", "buy_on_trigger", "watch") else None),
                     "lenses": {k: {kk: vv for kk, vv in v.items() if kk != "detectors"} for k, v in lenses.items()}}
         unknown_any[h] = d["unknown_veto"]
     headline_h = min(HORIZONS, key=lambda h: (_RANK[out_h[h]["verdict"]], -out_h[h]["evidence"]["score"]))

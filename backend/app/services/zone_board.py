@@ -452,7 +452,20 @@ def _daily_stats(db: Session, ids: list[Any], session: Any) -> tuple[dict[Any, f
 def _meta(db: Session, ids: list[Any]) -> tuple[dict[Any, Instrument], dict[Any, str | None], set[str]]:
     from app.models.derivatives import DerivativeInstrument
     inst = {i.id: i for i in db.scalars(select(Instrument).where(Instrument.id.in_(ids)))}
-    sectors = {r[0]: r[1] for r in db.execute(select(InstrumentSnapshot.instrument_id, InstrumentSnapshot.sector).where(InstrumentSnapshot.instrument_id.in_(ids)))}
+    # same order as valuation.classification: Dhan's sector (stored for the whole tracked universe), then Yahoo's, then the legacy
+    # snapshot column (only refreshed for watchlist and ledger stocks, which left ~50 board stocks "Unclassified")
+    from app.models import ValuationProviderInput
+    sectors: dict[Any, str | None] = {}
+    rank = {"dhan": 0, "yfinance": 1}
+    best: dict[Any, tuple[int, str]] = {}
+    for iid, provider, text in db.execute(select(ValuationProviderInput.instrument_id, ValuationProviderInput.provider, ValuationProviderInput.text_value).where(
+            ValuationProviderInput.instrument_id.in_(ids), ValuationProviderInput.metric == "sector", ValuationProviderInput.provider.in_(tuple(rank)))):
+        if text and (iid not in best or rank[provider] < best[iid][0]):
+            best[iid] = (rank[provider], text)
+    sectors.update({iid: text for iid, (_r, text) in best.items()})
+    for iid, sector in db.execute(select(InstrumentSnapshot.instrument_id, InstrumentSnapshot.sector).where(InstrumentSnapshot.instrument_id.in_(ids))):
+        if sectors.get(iid) is None:
+            sectors[iid] = sector
     fno = {str(s).upper() for s in db.scalars(select(DerivativeInstrument.underlying_symbol).where(DerivativeInstrument.category == "stock", DerivativeInstrument.has_futures.is_(True), DerivativeInstrument.status == "active"))}
     return inst, sectors, fno
 

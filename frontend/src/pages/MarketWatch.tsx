@@ -45,7 +45,7 @@ type ViewRow = UniverseRow & { starred: boolean; hasAlert: boolean; ltp: string 
 const INTERVALS = ['1m', '5m', '15m', '1h', '1d'] as const;
 /** Days of history shown per interval (display window only). */
 const WINDOW_DAYS: Record<string, number> = { '1m': 2, '5m': 10, '15m': 30, '1h': 90, '1d': 400 };
-const RENDER_LIMIT = 400;
+const RENDER_LIMIT = 600;                                   // the whole Market watch list (462 today) fits; the "first N" note still covers a bigger list
 
 const price = (value: string | null) => tickPrice(value);                      // one tick-rounded formatter, shared with Research
 const compact = (value: string | null) => (value === null || !Number.isFinite(Number(value)) ? '—'

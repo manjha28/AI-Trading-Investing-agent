@@ -163,6 +163,7 @@ export type BackfillJob = {
 };
 export type Health = {
   counts: { total: number; active: number; suspended: number; retired: number }; recent_signals: SignalRow[]; recent_backtests: RunRow[]; data_health: HealthRow[];
+  latest_scan?: { scan_run_id: string; started_at: string; finished_at: string | null; candle_close: string | null; instruments_scanned: number; data_skips: number; data_skips_by_reason: Record<string, number> } | null;
 };
 
 export type PineDiagnosisGroup = { key: string; label: string; blocking: boolean; count: number; follow_on_count: number; example_line: number | null; example_message: string };

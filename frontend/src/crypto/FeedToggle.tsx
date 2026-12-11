@@ -23,7 +23,9 @@ export function FeedToggle({ onChange }: { onChange?: (wanted: boolean) => void 
 
   if (!feed) return error ? <p role="alert" className="crypto-error">{error}</p> : null;
   if (!feed.available) return <span className="crypto-sub">Feed not configured on this server.</span>;
-  const live = feed.wanted && feed.connected;
+  // a brief upstream reconnect drops `connected` for a moment; prices that arrived in the last 90 s still mean the feed is live
+  const recent = feed.last_event_at != null && Date.now() - Date.parse(feed.last_event_at) < 90_000;
+  const live = feed.wanted && (feed.connected || recent);
   return (
     <span className="feed-toggle">
       <span className={`feed-dot ${live ? 'on' : feed.wanted ? 'wait' : 'off'}`} aria-hidden="true" />

@@ -28,6 +28,7 @@ PUBLIC = {
     ("get", "/api/v1/health"),
     ("get", "/api/v1/healthz"),         # liveness only: no database, no data
     ("get", "/api/v1/ready"),
+    ("get", "/api/v1/status"),          # data-health for the hourly uptime check: times, states and counts only (added 11 Dec 2026)
     ("post", "/api/v1/auth/register"),
     ("post", "/api/v1/auth/login"),
     ("post", "/api/v1/auth/verify-email"),

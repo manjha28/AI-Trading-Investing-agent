@@ -14,6 +14,10 @@ export function Dashboard({ health, loading, error, goto, reload }: { health: He
   if (!health) return <p className="sl-muted" role="status" aria-busy="true">{slow ? 'Still loading (slow backend). This can take up to a minute…' : loading ? 'Loading dashboard…' : 'Loading data health…'}</p>;
   const bad = health.data_health.filter((h) => h.status !== 'ok');
   const windowDays = health.data_health.find((h) => h.window_days != null)?.window_days ?? 5;
+  // the newest scan's own data skips cover the whole Market watch list, which the sampled health table above does not
+  const scanSkips = health.latest_scan?.data_skips ?? 0;
+  const warnings = bad.length + scanSkips;
+  const skipReasons = Object.entries(health.latest_scan?.data_skips_by_reason ?? {}).map(([k, v]) => `${v} ${k.replace(/_/g, ' ')}`).join(', ');
   return (
     <div className="sl-dashboard">
       {(health.counts.active === 0 || health.recent_backtests.length === 0) && (
@@ -30,8 +34,9 @@ export function Dashboard({ health, loading, error, goto, reload }: { health: He
       <div className="sl-stats" aria-label="Strategy counts">
         <Stat label="Total strategies" value={health.counts.total} /><Stat label="Active" value={health.counts.active} tone={health.counts.active ? 'pos' : undefined} />
         <Stat label="Suspended" value={health.counts.suspended} /><Stat label="Retired" value={health.counts.retired} />
-        <Stat label="Data warnings" value={bad.length} tone={bad.length ? 'neg' : undefined} hint="Instruments used by your strategies whose recent 1-minute data is missing, stale or has gaps" />
+        <Stat label="Data warnings" value={warnings} tone={warnings ? 'neg' : undefined} hint="Instruments used by your strategies whose recent 1-minute data is missing, stale or has gaps, plus stocks the latest scan skipped for data reasons" />
       </div>
+      {scanSkips > 0 && health.latest_scan && <Notice tone="warn">The latest scan ({fmtTime(health.latest_scan.started_at)}) skipped {scanSkips} of {health.latest_scan.instruments_scanned} stock(s) for data reasons: {skipReasons}. See Jobs for the list.</Notice>}
       {bad.length > 0 && <Notice tone="warn">{bad.length} instrument(s) have 1-minute data problems. Backtests refuse severely incomplete data and live signals are suppressed when data is stale.</Notice>}
       <div className="sl-grid-2">
         <section className="sl-card"><header className="sl-card-head"><h3>Latest signals</h3><button type="button" onClick={() => goto('live')}>Open</button></header>
@@ -45,7 +50,7 @@ export function Dashboard({ health, loading, error, goto, reload }: { health: He
           </tbody></table></Scroll> : <Empty title="No backtests yet">Run one under Backtest.</Empty>}
         </section>
       </div>
-      <details className="sl-health" open={bad.length > 0}><summary>Price data health: {bad.length ? `${bad.length} stock(s) need attention` : 'no problems found'}</summary>
+      <details className="sl-health" open={bad.length > 0}><summary>Price data health: {warnings ? `${warnings} stock(s) need attention` : 'no problems found'}</summary>
       <section className="sl-card"><header className="sl-card-head"><h3>Market-data health (1-minute)</h3></header>
         <p className="sl-muted">Recent health is measured over the <strong>last {windowDays} days</strong> only. Stored history is everything saved for the instrument, whatever its age. Provider-unserved minutes are excluded from the missing share (the {REFUSE_PCT}% refusal limit is unchanged) and listed below.</p>
         {health.data_health.length ? <Scroll label="Market data health"><table className="sl-table sl-compact"><thead><tr><th>Instrument</th><th>Market</th><th>Status (last {windowDays}d)</th><th>Bars (last {windowDays}d)</th><th>Last bar age</th><th>Missing (last {windowDays}d)</th><th>Stored history (all time)</th><th>Issues</th></tr></thead><tbody>

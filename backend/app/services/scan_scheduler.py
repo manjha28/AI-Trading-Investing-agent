@@ -6,6 +6,7 @@ fail closed). A scan whose boundary was missed (process down) is skipped, not ru
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -24,6 +25,7 @@ CANDLE_CLOSE_DELAY_SECONDS = 15
 MISSED_GRACE_MINUTES = 5
 MIN_CADENCE_MINUTES = 1
 IST = ZoneInfo("Asia/Kolkata")
+logger = logging.getLogger(__name__)
 SCAN_MAX_ATTEMPTS = 2
 
 
@@ -103,12 +105,16 @@ def tick(db: Session, now: datetime | None = None) -> dict[str, int]:
         if now - due > timedelta(minutes=max(MISSED_GRACE_MINUTES, 1)):
             sched.last_skip_reason = f"missed_boundary_{boundary_for(due).isoformat()}"
             stats["skipped_missed"] += 1
+            logger.warning("scan_slot_skipped strategy=%s reason=missed_boundary boundary=%s late_by_s=%d",
+                           sched.strategy_id, boundary_for(due).isoformat(), int((now - due).total_seconds()))
             continue
         key = f"scan:{sched.strategy_id}"
         active = db.scalar(select(Job.id).where(Job.user_id == sched.user_id, Job.concurrency_key == key, Job.status.in_(("queued", "running"))).limit(1))
         if active is not None:
             sched.last_skip_reason = "previous_scan_still_in_flight"
             stats["skipped_overlap"] += 1
+            logger.warning("scan_slot_skipped strategy=%s reason=previous_scan_still_in_flight boundary=%s",
+                           sched.strategy_id, boundary_for(due).isoformat())
             continue
         close = boundary_for(due)
         job, created = job_queue.enqueue(db, user_id=sched.user_id, job_type="scan", idempotency_key=f"scan:{sched.strategy_id}:{close.isoformat()}", concurrency_key=key,
