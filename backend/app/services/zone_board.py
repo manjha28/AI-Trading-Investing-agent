@@ -612,14 +612,19 @@ STRENGTH_DISCLAIMER = ("Strength = move from today's open, divided by the stock'
                        "not a return forecast and not validated against forward returns.")
 
 
-def _daily_atr_pct(db: Session, ids: list[UUID]) -> dict[UUID, float | None]:
+def _daily_atr_pct(db: Session, ids: list[UUID], *, now: datetime | None = None) -> dict[UUID, float | None]:
     """ATR(14) from the last 15 stored daily bars per instrument, expressed as a percent of the latest close
     (so it is comparable across stocks of very different prices). None when fewer than 15 bars are stored -
-    unknown is never treated as zero volatility."""
+    unknown is never treated as zero volatility. Bounded to the last 45 calendar days (comfortably >= 15
+    trading days even across weekends/holidays) so this scans a bounded recent slice per instrument instead
+    of every stored daily bar ever recorded - the unbounded version measured at ~4s for 200 stocks against
+    production data, most of it scanning years of rows this function only ever uses the newest 15 of."""
     if not ids:
         return {}
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=45)
     rows = db.execute(select(MarketBar.instrument_id, MarketBar.timestamp, cast(MarketBar.high, Float), cast(MarketBar.low, Float), cast(MarketBar.close, Float))
-                       .where(MarketBar.instrument_id.in_(ids), MarketBar.interval == "1d")
+                       .where(MarketBar.instrument_id.in_(ids), MarketBar.interval == "1d", MarketBar.timestamp >= cutoff)
                        .order_by(MarketBar.instrument_id, MarketBar.timestamp.desc())).all()
     by_inst: dict[UUID, list[tuple[float, float, float]]] = {}
     for iid, _ts, high, low, close in rows:
@@ -639,7 +644,30 @@ def _daily_atr_pct(db: Session, ids: list[UUID]) -> dict[UUID, float | None]:
     return out
 
 
-def strength_board(db: Session, board: dict[str, Any], universe: str, held: set[str]) -> dict[str, Any]:
+def _recent_adtv_crore(db: Session, ids: list[UUID], *, now: datetime | None = None) -> dict[UUID, float | None]:
+    """20-session average daily turnover in INR crore, same definition as _daily_stats's adtv but scoped to
+    a bounded recent window (last 45 calendar days) instead of a full unbounded history scan - this is a
+    display-only figure for the strength board, not the liquidity gate `zone_tradeable` uses elsewhere, so
+    it does not need to share `_daily_stats`'s exact unbounded query (which build_board already pays for
+    once per cycle; a second unbounded scan here just to re-derive the same display number was redundant
+    and was the other half of what made this feature slow)."""
+    if not ids:
+        return {}
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=45)
+    rows = db.execute(select(MarketBar.instrument_id, cast(MarketBar.close, Float), cast(MarketBar.volume, Float))
+                       .where(MarketBar.instrument_id.in_(ids), MarketBar.interval == "1d", MarketBar.timestamp >= cutoff,
+                              MarketBar.close.is_not(None), MarketBar.volume.is_not(None))
+                       .order_by(MarketBar.instrument_id, MarketBar.timestamp.desc())).all()
+    by_inst: dict[UUID, list[tuple[float, float]]] = {}
+    for iid, close, vol in rows:
+        bucket = by_inst.setdefault(iid, [])
+        if len(bucket) < 20 and close and vol:
+            bucket.append((close, vol))
+    return {iid: (sum(c * v for c, v in vals) / len(vals) / 1e7 if len(vals) >= 10 else None) for iid, vals in by_inst.items()}
+
+
+def strength_board(db: Session, board: dict[str, Any], universe: str, held: set[str], *, now: datetime | None = None) -> dict[str, Any]:
     """Order-block.com-style leaderboard: ranks the universe by (move from today's open) / (normal daily
     range), split bullish/bearish - always populated, unlike the sparse live-zone count above. Reuses
     change_pct (already computed per stock in analyse_stock) and the same sector-aggregation shape as
@@ -655,8 +683,8 @@ def strength_board(db: Session, board: dict[str, Any], universe: str, held: set[
         except (ValueError, AttributeError, TypeError):
             continue  # not a real instrument id (e.g. a test double) - skip rather than crash the board
     ids = [iid for _s, iid in candidates]
-    atr_pct = _daily_atr_pct(db, ids)
-    adtv, _prev_close = _daily_stats(db, ids, date.today())
+    atr_pct = _daily_atr_pct(db, ids, now=now)
+    adtv = _recent_adtv_crore(db, ids, now=now)
     rows = []
     for s, iid in candidates:
         a = atr_pct.get(iid)

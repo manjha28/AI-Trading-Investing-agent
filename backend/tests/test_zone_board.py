@@ -565,7 +565,7 @@ def test_daily_atr_pct_is_none_below_15_bars_and_a_known_ratio_above_it(engine):
             add_daily_ohlc(db, thin, date(2026, 10, 1) + timedelta(days=i), 101.0, 99.0, 100.0)
         for i in range(16):  # true range is a constant 2.0 every day -> ATR(14) = 2.0 exactly
             add_daily_ohlc(db, full, date(2026, 10, 1) + timedelta(days=i), 101.0, 99.0, 100.0)
-        out = zb._daily_atr_pct(db, [thin.id, full.id])
+        out = zb._daily_atr_pct(db, [thin.id, full.id], now=datetime(2026, 10, 20, tzinfo=timezone.utc))
     assert out[thin.id] is None
     assert out[full.id] == pytest.approx(2.0, abs=0.01)   # 2.0 / 100.0 close * 100
 
@@ -585,7 +585,7 @@ def test_strength_board_splits_bullish_bearish_flags_live_zones_and_leaves_thin_
         for row in thin_bars[5:]:   # cut THINCO down to under 15 daily bars -> ATR unknown -> unscored, not zero
             db.delete(row)
         db.commit()
-        out = zb.strength_board(db, board, "all", set())
+        out = zb.strength_board(db, board, "all", set(), now=datetime(2026, 10, 20, tzinfo=timezone.utc))
     assert out["unscored"] == 1
     assert [r["symbol"] for r in out["bullish"]] == ["UPCO"]
     assert out["bullish"][0]["strength"] == pytest.approx(2.0, abs=0.01)   # 8% move / 4% ATR
