@@ -233,6 +233,15 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
                 win_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {k: wc.get(k) for k in ("line", "band", "band_label", "tooltip", "expected_r", "calibrated", "n_matches", "base_rate_pct")}
     held_info = held_details(db, user_id)
     held = {sym: d["quantity"] for sym, d in held_info.items()}
+    from app.models.ml_screener import MlScreenerRank
+    ml_by_instrument: dict[Any, MlScreenerRank] = {}
+    ml_day = db.scalar(select(func.max(MlScreenerRank.scan_date)).where(
+        MlScreenerRank.user_id == user_id, MlScreenerRank.weighting_version == "equal-v1", MlScreenerRank.data_variant == "full"))
+    if ml_day is not None:
+        for m in db.scalars(select(MlScreenerRank).where(
+                MlScreenerRank.user_id == user_id, MlScreenerRank.scan_date == ml_day,
+                MlScreenerRank.weighting_version == "equal-v1", MlScreenerRank.data_variant == "full")):
+            ml_by_instrument[m.instrument_id] = m
     rows: list[dict[str, Any]] = []
     universe = user_universe(db, user_id)
     last_closes = last_close_dates(db, [i.id for i in universe])
@@ -242,6 +251,9 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name,
                                "held": instrument.symbol.upper() in held, "quantity": str(held[instrument.symbol.upper()]) if instrument.symbol.upper() in held else None,
                                "held_text": (held_info.get(instrument.symbol.upper()) or {}).get("text"), "held_sources": (held_info.get(instrument.symbol.upper()) or {}).get("sources")}
+        ml = ml_by_instrument.get(instrument.id)
+        row["ml_composite_score"] = float(ml.composite_score) if ml is not None and ml.composite_score is not None else None
+        row["ml_rank"] = ml.rank if ml is not None else None
         if latest is None:
             row.update(bucket="not_enough_data", action="Research for this stock is starting now; it will appear here automatically.", researched_at=None, stale=True, horizons={}, levels={}, researching=True)
             rows.append(row)

@@ -34,14 +34,12 @@ describe('ML screener', () => {
     expect(rows[1].textContent).toContain('BETA');
   });
 
-  it('switching the weighting tab triggers a refetch with the new weighting param', async () => {
-    mockApi.mockImplementation((path: string) => Promise.resolve(response(path.includes('pc1') ? 'pc1' : 'equal')));
+  it('always requests the equal-weight, full-variant screener (no weighting selector)', async () => {
+    mockApi.mockResolvedValue(response());
     render(<MlScreener />);
     await screen.findByRole('table', { name: 'ML screener' });
     expect(mockApi).toHaveBeenCalledWith(expect.stringContaining('weighting=equal'));
-    fireEvent.click(screen.getByRole('tab', { name: 'PCA-derived' }));
-    await screen.findByRole('table', { name: 'ML screener' });
-    expect(mockApi).toHaveBeenCalledWith(expect.stringContaining('weighting=pc1'));
+    expect(screen.queryByRole('tab', { name: /PCA|variance/i })).toBeNull();
   });
 
   it('opens a side sheet showing the per-lens breakdown for the selected stock', async () => {

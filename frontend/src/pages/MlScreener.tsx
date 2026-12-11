@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../api';
-import { Banner, Chip, DataTable, EmptyState, ScoreBar, Sheet, Tabs, type Column } from '../components/ui/kit';
+import { Banner, Chip, DataTable, EmptyState, ScoreBar, Sheet, type Column } from '../components/ui/kit';
 import { formatIST } from '../lib/format';
 
 type LensBreakdown = { raw_score: number | null; zscore: number | null; weight_used: number };
@@ -14,35 +14,27 @@ type Resp = {
   methodology_note: string; disclaimer: string;
 };
 
-const WEIGHTINGS = [
-  { id: 'equal', label: 'Equal weight' },
-  { id: 'pc1', label: 'PCA-derived' },
-  { id: 'inverse_variance', label: 'Inverse variance' },
-];
 const LENS_LABEL: Record<string, string> = {
   fundamental: 'Fundamental', technical: 'Technical', financial_trends: 'Financial trends',
   news_sentiment: 'News & sentiment', valuation: 'Valuation',
 };
 
-// Cached per (weighting, variant) for the session: switching tabs back and forth never refetches.
-const cache: Record<string, Resp> = {};
-export function clearMlScreenerCache() { for (const k of Object.keys(cache)) delete cache[k]; }
+// Cached for the session: switching tabs away and back never refetches.
+let cache: Resp | null = null;
+export function clearMlScreenerCache() { cache = null; }
 
 export function MlScreener() {
-  const [weighting, setWeighting] = useState('equal');
-  const dataVariant = 'full';
-  const key = `${weighting}:${dataVariant}`;
-  const [data, setData] = useState<Resp | null>(cache[key] ?? null);
+  const [data, setData] = useState<Resp | null>(cache);
   const [error, setError] = useState<unknown>(null);
   const [selected, setSelected] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setError(null);
-    apiRequest<Resp>(`/research/screener?weighting=${weighting}&data_variant=${dataVariant}`)
-      .then((r) => { cache[key] = r; setData(r); })
+    apiRequest<Resp>('/research/screener?weighting=equal&data_variant=full')
+      .then((r) => { cache = r; setData(r); })
       .catch((e: unknown) => setError(e));
-  }, [weighting, key]);
-  useEffect(() => { setData(cache[key] ?? null); if (!cache[key]) load(); }, [key, load]);
+  }, []);
+  useEffect(() => { if (!cache) load(); }, [load]);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const activeLenses = useMemo(() => (items[0] ? Object.keys(items[0].lens_breakdown) : []), [items]);
@@ -78,7 +70,6 @@ export function MlScreener() {
           {data.researched_count} of {data.universe_count} stocks in the universe have a current research brief and could be ranked.
         </p>
       )}
-      <Tabs label="Weighting" items={WEIGHTINGS.map((w) => ({ id: w.id, label: w.label }))} active={weighting} onChange={setWeighting} />
       <DataTable caption="ML screener" columns={columns} rows={items} rowKey={(i) => i.instrument_id} virtualiseAbove={40}
         loading={!data && !error} error={error} onRetry={load}
         selectedKey={items.find((i) => i.symbol === selected)?.instrument_id ?? null} onRowClick={(i) => setSelected(i.symbol)}

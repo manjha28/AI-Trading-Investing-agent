@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { fireEvent } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DailyReport } from './DailyReport';
@@ -195,6 +195,22 @@ describe('DailyReport · the other lists share one table', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Radar' }));
     const only = await screen.findByRole('table', { name: 'Radar' });
     expect(only.textContent).toContain('RAD'); expect(only.textContent).not.toContain('BBB');
+    mockApi.mockImplementation(() => Promise.resolve(report));
+  });
+
+  it('sorts by ML rank, lowest (strongest) first, with un-rankable stocks always last', async () => {
+    const ranked = { ...hold, instrument_id: 'i8', symbol: 'MLHI', name: 'ML High Ltd', ml_rank: 3, ml_composite_score: 1.2 };
+    const unranked = { ...hold, instrument_id: 'i9', symbol: 'MLNO', name: 'ML None Ltd', ml_rank: null, ml_composite_score: null };
+    const lower = { ...hold, instrument_id: 'i10', symbol: 'MLLO', name: 'ML Low Ltd', ml_rank: 50, ml_composite_score: -0.4 };
+    mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, hold: [unranked, lower, ranked] }, counts: { ...report.counts, hold: 3 } }));
+    render(<DailyReport onOpen={vi.fn()} />);
+    const table = await screen.findByRole('table', { name: 'Everything else' });
+    const header = within(table).getByRole('columnheader', { name: 'ML rank' });
+    fireEvent.click(within(header).getByRole('button'));
+    const rows = () => table.querySelectorAll('tr[data-row]');
+    expect(rows()[0].textContent).toContain('MLHI');  // rank 3, strongest, sorts first on first click (firstSort: asc)
+    expect(rows()[1].textContent).toContain('MLLO');  // rank 50
+    expect(rows()[2].textContent).toContain('MLNO');  // null always last, never treated as best
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 });
