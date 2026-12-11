@@ -426,9 +426,14 @@ def _load(db: Session, start: datetime) -> pd.DataFrame:
 def _daily_stats(db: Session, ids: list[Any], session: Any) -> tuple[dict[Any, float | None], dict[Any, float | None]]:
     """From stored daily bars (any stored source; Dhan is what's actually stored here today), for each instrument:
     (20-session average daily turnover in INR crore, previous close strictly before the board's session). Both None
-    when there isn't enough stored history - "unknown" is never silently treated as liquid or as a zero change."""
+    when there isn't enough stored history - "unknown" is never silently treated as liquid or as a zero change.
+    Bounded to the 45 calendar days before ``session`` (comfortably >= the 20 trading bars this ever uses) instead
+    of scanning every daily bar ever stored - measured at ~3.4s for the full ~400-stock universe unbounded against
+    production data, most of it rows this function discards. This query runs on every cold cache build, so its
+    cost sits directly in the user-facing path the first time the board loads after a deploy/restart."""
+    cutoff = datetime.combine(session - timedelta(days=45), dtime.min, tzinfo=timezone.utc)
     rows = db.execute(select(MarketBar.instrument_id, MarketBar.timestamp, cast(MarketBar.close, Float), cast(MarketBar.volume, Float))
-                       .where(MarketBar.instrument_id.in_(ids), MarketBar.interval == "1d")
+                       .where(MarketBar.instrument_id.in_(ids), MarketBar.interval == "1d", MarketBar.timestamp >= cutoff)
                        .order_by(MarketBar.instrument_id, MarketBar.timestamp.desc())).all()
     by_inst: dict[Any, list[tuple[Any, float, float]]] = {}
     for iid, ts, close, vol in rows:
