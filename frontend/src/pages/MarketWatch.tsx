@@ -408,6 +408,9 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
     } catch (e) { setError(messageOf(e)); }
   }
   // opening a stock fetches its dividends and splits (at most once a day on the server); the table reloads only if something new arrived
+  const panelRef = useRef<HTMLElement | null>(null);
+  // Full details takes the whole width, so bring its top into view when it opens (the row may have been far down the list).
+  useEffect(() => { if (selectedId && panelTab === 'details') panelRef.current?.scrollIntoView?.({ block: 'start' }); }, [selectedId, panelTab]);
   const openRow = useCallback((id: string) => {
     setSelectedId(id);
     setPanelTab('details');           // a click on a stock opens everything the app knows about it
@@ -510,14 +513,14 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
           )}
         </section>
 
-        {selected && <aside className="data-section watch-chart-panel" aria-label="Chart">
+        {selected && <aside ref={panelRef} className="data-section watch-chart-panel" aria-label="Chart">
             <>
               <div className="section-heading">
                 <div><p className="eyebrow">{selected.venue} · {selected.sector ?? 'Equity'}</p><h3>{selected.symbol}</h3>{selected.name !== selected.symbol && <p className="watch-company">{selected.name}</p>}</div>
-                <button type="button" className="secondary-button watch-close" aria-label="Close chart" onClick={() => setSelectedId(null)}>Close ✕</button>
-                <div className="crypto-resolutions" role="group" aria-label="Candle size">
+                <button type="button" className="secondary-button watch-close" aria-label={panelTab === 'details' ? 'Back to the list' : 'Close chart'} onClick={() => setSelectedId(null)}>{panelTab === 'details' ? '‹ Back to the list' : 'Close ✕'}</button>
+                {panelTab === 'chart' && <div className="crypto-resolutions" role="group" aria-label="Candle size">
                   {INTERVALS.map((i) => <button key={i} type="button" className={i === interval ? 'active' : ''} aria-pressed={i === interval} onClick={() => setIntervalValue(i)}>{i}</button>)}
-                </div>
+                </div>}
               </div>
               <p className="watch-quote"><span className="watch-big">{price(selected.ltp)}</span> <span className={tone(selected.chgPct)}>{signed(selected.chg)} ({signed(selected.chgPct, '%')})</span></p>
               <nav className="panel-tabs" role="tablist" aria-label="Stock details">

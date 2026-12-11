@@ -396,7 +396,7 @@ describe('MarketWatch · header counts and row selection', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'BBB' })).toBeTruthy());
     expect(tr.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText('BBB Ltd')).toBeTruthy();                                          // the name appears with the details
-    fireEvent.click(screen.getByRole('button', { name: 'Close chart' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }));                       // Full details fills the width, so the way out is back to the list
     expect(screen.queryByRole('complementary', { name: 'Chart' })).toBeNull();
     fireEvent.click(tr);
     expect(screen.getByRole('tab', { name: 'Chart' })).toBeTruthy();

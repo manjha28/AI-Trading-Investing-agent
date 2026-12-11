@@ -54,7 +54,7 @@ const POLL_SLOW_MS = 300_000;
 
 export const inr = (v?: string | number | null) => (v == null ? '—' : `₹${tickPrice(v)}`);
 export const when = (iso: string | null) => formatIST(iso, 'not yet');
-const bandClass = (band?: string) => (band === 'High' ? 'good' : band === 'Medium' ? 'mid' : 'bad');
+export const bandClass = (band?: string) => (band === 'High' ? 'good' : band === 'Medium' ? 'mid' : 'bad');
 
 /** The calibration band is shown only when the stored validation says the buckets separate; otherwise the number stands alone, marked Unproven. */
 export function shownBand(conf: Confidence): string | null {

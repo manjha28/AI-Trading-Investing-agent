@@ -27,7 +27,7 @@ export function StockFullDetails({ instrumentId, symbol, name, onOpenResearch }:
     return () => { active = false; };
   }, [instrumentId]);
   const instrument: Instrument = { id: instrumentId, symbol, display_name: name, venue: 'NSE', is_synthetic: false };
-  return <div className="watch-details" aria-label={`${symbol} full details`}>
+  return <div className="rt-root watch-details" aria-label={`${symbol} full details`}>
     {onOpenResearch && <p className="rt-note"><button type="button" className="rt-link" onClick={() => onOpenResearch(instrumentId)}>Open {symbol} on the Research page ›</button></p>}
     {state === 'loading' && <div className="table-empty" aria-busy="true">Loading the research for {symbol}…</div>}
     {state === 'none' && <div className="table-empty">No research for {symbol} yet. It is researched automatically once it is in your universe.</div>}
