@@ -17,10 +17,11 @@ type Props = {
   instrument: Instrument; brief: Brief | null; horizon: HorizonKey; onHorizon: (h: HorizonKey) => void; busy: boolean; watched: boolean;
   onRun: () => void; onRefresh: () => void; onToggleWatch: () => void; onJump: (tab: string) => void;
   loading?: boolean; loadError?: string | null; onRetry?: () => void;
+  onEngineShown?: (shown: boolean) => void;   // the page hides the older verdicts while the engine's call is on screen, so a stock never shows two answers
 };
 
 /** Top of the stock page: who it is, the verdict on each horizon, and (for a buy) confidence and levels. Numbers come from the stored report only. */
-export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched, onRun, onRefresh, onToggleWatch, onJump, loading = false, loadError = null, onRetry }: Props) {
+export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched, onRun, onRefresh, onToggleWatch, onJump, loading = false, loadError = null, onRetry, onEngineShown }: Props) {
   const sections = brief?.sections as (Brief['sections'] & { levels?: { horizons?: Record<string, Levels> }; buy_confidence?: Record<string, Confidence>; market_data_recovery?: { history?: { reason?: string | null; bars_before?: number | null; bars_after?: number | null }; latest_candle?: { reason?: string | null; persisted?: boolean | null } } }) | undefined;
   const assessment = sections?.assessment && !sections.assessment.error ? sections.assessment : undefined;
   const current = sections?.technicals?.status === 'available';
@@ -36,6 +37,7 @@ export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched
     return () => { live = false; };
   }, [instrument.id, brief?.run_id]);
   const engineOn = !!row?.engine?.horizons?.[horizon];
+  useEffect(() => { onEngineShown?.(engineOn); }, [engineOn]); // eslint-disable-line react-hooks/exhaustive-deps
   return <section className="rt-stock" aria-label="Stock summary">
     <header className="rt-stock-head">
       <div className="rt-stock-id">

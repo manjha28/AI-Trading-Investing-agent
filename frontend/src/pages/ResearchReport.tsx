@@ -86,8 +86,8 @@ function evidenceLines(assessment: Assessment, h: HorizonAssessment) {
   };
 }
 
-function AssessmentPanel({ brief, instrument, horizon, onHorizon, onJump }: {
-  brief: Brief; instrument?: Instrument | null; horizon: HorizonKey; onHorizon: (h: HorizonKey) => void; onJump?: (tab: Tab) => void;
+function AssessmentPanel({ brief, instrument, horizon, onHorizon, onJump, engineShown = false }: {
+  brief: Brief; instrument?: Instrument | null; horizon: HorizonKey; onHorizon: (h: HorizonKey) => void; onJump?: (tab: Tab) => void; engineShown?: boolean;
 }) {
   const assessment: Assessment | undefined = brief.sections.assessment;
   const fresh = freshness(brief);
@@ -126,19 +126,20 @@ function AssessmentPanel({ brief, instrument, horizon, onHorizon, onJump }: {
           className={horizon === key ? 'active' : ''} onClick={() => onHorizon(key)} onKeyDown={(e) => onKey(e, index)}>
           <small>{HORIZON_LABEL[key]}</small>
           <b className={`rt-${tone(item.score)}`}>{item.score === null ? '—' : num(item.score, 0)}</b>
-          <span>{REC_TEXT[item.recommendation]}</span>
+          <span>{engineShown ? 'Evidence score' : REC_TEXT[item.recommendation]}</span>
         </button>;
       })}
     </div>
     <div className="rt-verdict-body" role="tabpanel">
       <div className="rt-hero-score">
-        <small>Algorithmic score · {HORIZON_LABEL[horizon]}</small>
+        <small>{engineShown ? 'Evidence score' : 'Algorithmic score'} · {HORIZON_LABEL[horizon]}</small>
         <div className="rt-score-row"><strong className={`rt-score rt-big rt-${tone(h.score)}`}>{h.score === null ? '—' : num(h.score, 1)}</strong><span>{h.score === null ? 'not calculated' : '/100'}</span></div>
         <ScoreBar score={h.score} />
-        <div className="rt-rec"><span className={`rt-rec-chip rec-${h.recommendation}`}>{REC_TEXT[h.recommendation]}</span>
-          {h.raw_recommendation && h.raw_recommendation !== h.recommendation && <small>Score alone indicated {REC_TEXT[h.raw_recommendation] ?? h.raw_recommendation}; a risk gate withheld it.</small>}</div>
+        {engineShown ? <p className="rt-note">One of the inputs behind the confidence score above. The Buy, Watch or Avoid call is the one above.</p>
+          : <div className="rt-rec"><span className={`rt-rec-chip rec-${h.recommendation}`}>{REC_TEXT[h.recommendation]}</span>
+          {h.raw_recommendation && h.raw_recommendation !== h.recommendation && <small>Score alone indicated {REC_TEXT[h.raw_recommendation] ?? h.raw_recommendation}; a risk gate withheld it.</small>}</div>}
         <dl className="rt-meta">
-          <div><dt>Confidence</dt><dd>{h.confidence === null ? '—' : `${num(h.confidence, 0)}%`}</dd></div>
+          {!engineShown && <div><dt>Confidence</dt><dd>{h.confidence === null ? '—' : `${num(h.confidence, 0)}%`}</dd></div>}
           <div><dt>Evidence quality</dt><dd>{num(h.scored_weight * 100, 0)}% of weight scored</dd></div>
         </dl>
       </div>
@@ -580,8 +581,9 @@ function ShareholdingPanel({ shareholding, history }: { shareholding: Shareholdi
   </>;
 }
 
-export function ResearchBriefView({ brief, instrument, horizon = 'positional', onHorizon, sentimentHistory = [], showAi = false }: {
+export function ResearchBriefView({ brief, instrument, horizon = 'positional', onHorizon, sentimentHistory = [], showAi = false, engineShown = false }: {
   brief: Brief; instrument?: Instrument | null; horizon?: HorizonKey; onHorizon?: (h: HorizonKey) => void; sentimentHistory?: SentimentHistoryPoint[]; showAi?: boolean;
+  engineShown?: boolean;   // the engine's call is on screen above: show this report's score as evidence only, with no second Buy/Watch
 }) {
   const [localHorizon, setLocalHorizon] = useState<HorizonKey>(horizon);
   const active = onHorizon ? horizon : localHorizon;
@@ -611,7 +613,7 @@ export function ResearchBriefView({ brief, instrument, horizon = 'positional', o
   const allRisks = assessment ? presentKeys(assessment).flatMap((k) => assessment.components[k].risk_flags.map((f) => `${assessment.components[k].label}: ${f}`)) : [];
 
   return <div className="rt-report" id="research-report">
-    <details className="rt-fold rt-breakdown" open><summary>Scoring breakdown · all horizons</summary><AssessmentPanel brief={brief} instrument={instrument} horizon={active} onHorizon={setActive} onJump={setTab} /></details>
+    <details className="rt-fold rt-breakdown" open><summary>Scoring breakdown · all horizons</summary><AssessmentPanel brief={brief} instrument={instrument} horizon={active} onHorizon={setActive} onJump={setTab} engineShown={engineShown} /></details>
     <div className="rt-tabs" role="tablist" aria-label="Research sections">
       {TABS.map((name, index) => <button key={name} id={`rt-tab-${name}`} role="tab" type="button" aria-selected={tab === name} aria-controls="rt-panel"
         tabIndex={tab === name ? 0 : -1} className={tab === name ? 'active' : ''} onClick={() => setTab(name)} onKeyDown={(e) => onTabKey(e, index)}>{name}</button>)}

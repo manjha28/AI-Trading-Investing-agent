@@ -71,6 +71,15 @@ describe('ResearchBriefView', () => {
     expect(within(hero).getByText(/Provisional model/)).toBeInTheDocument();
   });
 
+  it('shows no second Buy, Wait or Watch call when the engine\'s call is already on screen', () => {
+    render(<ResearchBriefView brief={brief(assessment())} instrument={null} engineShown />);
+    const hero = screen.getByRole('region', { name: 'Primary assessment' });
+    expect(within(hero).getByText('71.4')).toBeInTheDocument();                                   // the score stays, as evidence
+    for (const word of ['Wait', 'Buy', 'Watch', 'Avoid']) expect(within(hero).queryByText(word)).toBeNull();
+    expect(within(hero).queryByText(/a risk gate withheld it/)).toBeNull();
+    expect(within(hero).getByText(/The Buy, Watch or Avoid call is the one above/)).toBeInTheDocument();
+  });
+
   it('shows the precise blocker for a blocked horizon and for blocked components, never a placeholder score', () => {
     render(<ResearchBriefView brief={brief(assessment())} instrument={null} />);
     fireEvent.click(screen.getByRole('tab', { name: /Swing/ }));

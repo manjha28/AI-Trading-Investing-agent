@@ -33,6 +33,6 @@ export function StockFullDetails({ instrumentId, symbol, name, onOpenResearch }:
     {state === 'none' && <div className="table-empty">No research for {symbol} yet. It is researched automatically once it is in your universe.</div>}
     {row && <EngineSummary row={row} horizon={horizon} onHorizon={setHorizon} />}
     {row && !row.engine && <p className="rt-note">{row.action}{row.last_close ? ` · last close ${inr(row.last_close)}` : ''}</p>}
-    {brief?.sections && <ResearchBriefView brief={brief} instrument={instrument} horizon={horizon} onHorizon={setHorizon} />}
+    {brief?.sections && <ResearchBriefView brief={brief} instrument={instrument} horizon={horizon} onHorizon={setHorizon} engineShown={!!row?.engine} />}
   </div>;
 }
