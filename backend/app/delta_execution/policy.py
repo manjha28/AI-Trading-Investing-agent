@@ -6,7 +6,9 @@ from decimal import Decimal
 
 from app.config import settings
 
-ALLOWED_STRATEGY_KEYS: frozenset[str] = frozenset({"five_ema_alert"})
+# sweep_*: owner decision 30 Nov 2026 03:41 IST ("Build live, switch off"), see AGENTS.md; scanners only, each scanner's Live switch starts OFF
+ALLOWED_STRATEGY_KEYS: frozenset[str] = frozenset({"five_ema_alert", "sweep_vp_30m", "sweep_ema_30m", "sweep_vp_15m"})
+SWEEP_RESOLUTIONS = {"sweep_vp_30m": "30m", "sweep_ema_30m": "30m", "sweep_vp_15m": "15m"}
 MAX_CONTRACTS = 1                       # one lot, whatever the lot size is
 LEVERAGE_CAP = 25                       # the lower of this and the contract's own maximum is used
 MARKETABLE_LIMIT_BUFFER = Decimal("0.003")   # entry is a limit 0.3% through the last price: fills like a market order, never runs away
