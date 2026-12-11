@@ -22,10 +22,19 @@ export type SectorRow = { sector: string; avg_pct: number | null; share_up: numb
 export type Pulse = { up: number; down: number; total: number; sectors: SectorRow[]; leading: SectorRow | null; lagging: SectorRow | null; points: { symbol: string; pct: number }[] };
 export type Params = { impulse_atr: number; atr_len: number; break_bars: number; back_bars: number; volume_x: number; profile_bins: number; max_distance_pct: number; thin_zero_share: number; stale_minutes: number; candle: string; ranking_rule?: string };
 export type Hidden = { symbol: string; reason: string; detail: string };
+export type StrengthRow = {
+  symbol: string; instrument_id: string; sector: string | null; fno: boolean;
+  change_pct: number; daily_atr_pct: number | null; strength: number | null; adtv_crore: number | null; has_live_zone: boolean;
+};
+export type StrengthSector = { sector: string; avg_strength: number | null; n: number };
+export type StrengthBoard = {
+  bullish: StrengthRow[]; bearish: StrengthRow[]; unscored: number;
+  sectors_bullish: StrengthSector[]; sectors_bearish: StrengthSector[]; methodology: string;
+};
 export type Board = {
   label: string; state: State; built_at: string; params: Params;
   universe: { selected: Universe; counts: Record<Universe, number>; held_total: number; note: string };
-  pulse: Pulse; bullish: Card[]; bullish_total: number; bullish_untradeable_hidden: number; bullish_offset: number;
+  pulse: Pulse; strength_board: StrengthBoard; bullish: Card[]; bullish_total: number; bullish_untradeable_hidden: number; bullish_offset: number;
   bearish: Card[]; bearish_total: number; bearish_untradeable_hidden: number; bearish_offset: number; show_untradeable: boolean;
   grid: string[]; paths: { symbol: string; p: (number | null)[] }[];
   hidden: { total: number; by_reason: Record<string, number>; examples: Hidden[] };

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../api';
 import { ZoneChart } from './zoneBoard/ZoneChart';
 import { ZonePulse } from './zoneBoard/ZonePulse';
+import { MarketStrength } from './zoneBoard/MarketStrength';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
 import type { Board, Card, Detail, Universe, Zone } from './zoneBoard/types';
 import { deliveryText, deliveryVsAvg, groupIN, num, oiText, oiUsable, signed } from './zoneBoard/types';
@@ -295,6 +296,7 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
           {board.state.feed === 'none' ? <p className="table-empty">No stored 1-minute bars were found, so there is nothing to show. Nothing is estimated.</p> : (
             <>
               <ZonePulse pulse={board.pulse} paths={board.paths} grid={board.grid} universe={universe} heldTotal={board.universe.held_total} onSelectSymbol={pickSymbol} noZoneSymbol={noZoneSymbol} />
+              <MarketStrength board={board.strength_board} onSelectSymbol={pickSymbol} />
               <div className={`zb-grid${board.state.feed === 'behind' ? ' zb-dim' : ''}`}>
                 <div>
                   <Column dir="bullish" cards={[...board.bullish, ...bullMore]} total={board.bullish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: 'bullish' }); }} onShowNext={() => void showNext('bullish')} />

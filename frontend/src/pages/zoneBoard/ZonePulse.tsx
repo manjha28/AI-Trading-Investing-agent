@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import type { Board, Pulse, SectorRow } from './types';
 import { signed, useSvgFont } from './types';
 
@@ -45,6 +45,7 @@ function Swarm({ points, onSelect, noZoneSymbol }: { points: Pulse['points']; on
 function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
   const T = grid.length;
   const font = useSvgFont(900);
+  const clipId = useId();
   const lastIdx = useMemo(() => paths.reduce((m, p) => { for (let i = p.p.length - 1; i >= 0; i -= 1) if (p.p[i] !== null) return Math.max(m, i); return m; }, 0), [paths]);
   const [t, setT] = useState(lastIdx);
   const [playing, setPlaying] = useState(false);
@@ -59,12 +60,23 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
   const H = 560, x0 = 56, x1 = 640, cx = 694, cw = 196, y0 = H / 2;
   const X = (i: number) => x0 + (i / Math.max(1, T - 1)) * (x1 - x0);
   const Y = (v: number) => y0 - (clamp(v, 4.2) / 4.2) * (H / 2 - 18);
+
+  // Each stock's FULL path string, built once per `paths` change - independent of the scrub time `t`. The
+  // visible portion up to `t` is revealed with a single clip rect (x <= X(t)) rather than re-slicing and
+  // rebuilding every stock's path string on every animation tick: that per-frame rebuild across the whole
+  // universe was the actual cost that made this animation hang (paired with the backend's paths-payload
+  // trim in zone_board.py). X is strictly increasing in index, so clipping by x is exactly equivalent to
+  // truncating the point list at index t.
+  const fullPaths = useMemo(() => new Map(paths.map((p) => {
+    const pts = p.p.map((v, i) => (v === null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`)).filter((s): s is string => s !== null);
+    return [p.symbol, pts.map((s, i) => `${i ? 'L' : 'M'}${s}`).join('')] as const;
+  })), [paths]);
   const view = useMemo(() => {
     const at = paths.filter((p) => p.p[t] !== null && p.p[t] !== undefined);
     const rk = [...at].sort((a, b) => (b.p[t] as number) - (a.p[t] as number));
-    const d = (p: Board['paths'][number]) => p.p.slice(0, t + 1).map((v, i) => (v === null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`)).filter(Boolean).map((s, i) => `${i ? 'L' : 'M'}${s}`).join('');
+    const d = (p: Board['paths'][number]) => fullPaths.get(p.symbol) ?? '';
     return { rk, at, d, win: rk.slice(0, 10), los: rk.slice(-10).reverse() };
-  }, [paths, t]);
+  }, [paths, t, fullPaths]);
   const link = (a: number, b: number, cy: number) => `M${a.toFixed(1)},${b.toFixed(1)} C${(a + 46).toFixed(1)},${b.toFixed(1)} ${cx - 46},${cy} ${cx},${cy}`;
   const card = (p: Board['paths'][number], cy: number, up: boolean) => {
     const v = p.p[t] as number;
@@ -85,8 +97,11 @@ function Flow({ paths, grid }: { paths: Board['paths']; grid: string[] }) {
       <div className="zb-scroll"><svg ref={font.ref} style={font.style} viewBox={`0 0 900 ${H}`} role="img" aria-label="Each stock's move from the previous session's close as a string; the strongest and weakest strings flow into ranked cards on the right">
         {[-4, -2, 0, 2, 4].map((g) => <g key={g}><line x1={x0} x2={x1} y1={Y(g)} y2={Y(g)} stroke="var(--border)" strokeWidth={g === 0 ? 1.4 : 1} strokeDasharray={g === 0 ? undefined : '2 4'} /><text x={x0 - 6} y={Y(g) + 3} textAnchor="end">{g > 0 ? '+' : ''}{g}%</text></g>)}
         {grid.map((label, i) => (label.endsWith(':15') && i % 60 === 0 ? <text key={label} x={X(i)} y={H - 4} textAnchor="middle">{label}</text> : null))}
-        {view.at.map((p) => <path key={p.symbol} d={view.d(p)} fill="none" stroke={(p.p[t] as number) >= 0 ? 'var(--positive)' : 'var(--negative)'} strokeOpacity={0.24} strokeWidth={0.8} />)}
-        {[...view.rk.slice(0, 20), ...view.rk.slice(-20)].map((p) => <path key={`f${p.symbol}`} className={`fl ${(p.p[t] as number) >= 0 ? 'up' : 'dn'}`} d={view.d(p)} />)}
+        <defs><clipPath id={clipId}><rect x={0} y={0} width={X(t)} height={H} /></clipPath></defs>
+        <g clipPath={`url(#${clipId})`}>
+          {view.at.map((p) => <path key={p.symbol} d={view.d(p)} fill="none" stroke={(p.p[t] as number) >= 0 ? 'var(--positive)' : 'var(--negative)'} strokeOpacity={0.24} strokeWidth={0.8} />)}
+          {[...view.rk.slice(0, 20), ...view.rk.slice(-20)].map((p) => <path key={`f${p.symbol}`} className={`fl ${(p.p[t] as number) >= 0 ? 'up' : 'dn'}`} d={view.d(p)} />)}
+        </g>
         {view.win.map((p, i) => card(p, 20 + i * 27, true))}
         {view.los.map((p, i) => card(p, H - 20 - i * 27, false))}
         <line x1={X(t)} x2={X(t)} y1={8} y2={H - 14} stroke="var(--text-faint)" strokeDasharray="3 3" />

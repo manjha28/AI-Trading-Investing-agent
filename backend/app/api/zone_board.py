@@ -66,15 +66,25 @@ def board(universe: Universe = Query(default="all"), show_untradeable: bool = Qu
     known = sum(1 for s in stocks.values() if s["sector"])
     shown = {s["symbol"] for d in ("bullish", "bearish") for s in page[d]}
     ctx = zc.attach(db, sorted(shown), _session(b), {x["symbol"] for x in stocks.values() if x["fno"]})
+    # Flow replay only needs a bounded set of paths, not the whole 300+-stock universe: every stock with a
+    # live zone right now, plus the top/bottom 30 movers by change from open (covers the faint "market
+    # texture" background lines without sending/rendering paths for stocks nobody is looking at). Sending
+    # the full universe here is what made the equity flow animation far slower than crypto's (a ~20-coin
+    # universe can afford to send everything; ~300-400 stocks cannot).
+    path_candidates = [s for s in stocks.values() if zb._in_universe(s, universe, held) and s.get("change_pct") is not None]
+    top_up = sorted((s for s in path_candidates if s["change_pct"] >= 0), key=lambda s: s["change_pct"], reverse=True)[:30]
+    top_down = sorted((s for s in path_candidates if s["change_pct"] < 0), key=lambda s: s["change_pct"])[:30]
+    path_syms = {s["symbol"] for s in top_up + top_down} | {s["symbol"] for s in path_candidates if s.get("zones")}
     return {
         "label": zb.DISCLAIMER, "state": b["state"], "built_at": b["built_at"], "params": b["params"],
         "universe": {"selected": universe, "counts": counts, "held_total": len(held), "note": "Tracked NSE equities with stored 1-minute bars; this is not an index constituent list."},
         "pulse": zb.pulse(b, universe, held),
+        "strength_board": zb.strength_board(db, b, universe, held),
         "bullish": [_card(s, "bullish", held, ctx) for s in page["bullish"]], "bullish_total": len(ranked["bullish"]), "bullish_untradeable_hidden": untradeable_hidden["bullish"], "bullish_offset": bullish_offset,
         "bearish": [_card(s, "bearish", held, ctx) for s in page["bearish"]], "bearish_total": len(ranked["bearish"]), "bearish_untradeable_hidden": untradeable_hidden["bearish"], "bearish_offset": bearish_offset,
         "show_untradeable": show_untradeable,
         "grid": GRID,
-        "paths": [{"symbol": s["symbol"], "p": s["path"]} for s in stocks.values() if zb._in_universe(s, universe, held)],
+        "paths": [{"symbol": s["symbol"], "p": s["path"]} for s in stocks.values() if s["symbol"] in path_syms],
         "hidden": {"total": len(b["hidden"]), "by_reason": reasons, "examples": b["hidden"][:HIDDEN_EXAMPLES]},
         "coverage": {"stocks_shown": len(stocks), "stocks_hidden": len(b["hidden"]), "sector_known_share": round(known / len(stocks), 3) if stocks else None,
                      "volume_note": "Volume at price is built from 1-minute bars (an approximation).",

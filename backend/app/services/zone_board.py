@@ -18,9 +18,10 @@ import logging
 import threading
 import time as _time
 from dataclasses import dataclass
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -604,3 +605,76 @@ def pulse(board: dict[str, Any], universe: str, held: set[str]) -> dict[str, Any
     known = [x for x in sectors if x["sector"] != "Unclassified" and x["n"] >= 3]
     return {"up": sum(1 for s in rows if s["change_pct"] >= 0), "down": sum(1 for s in rows if s["change_pct"] < 0), "total": len(rows), "sectors": sectors,
             "leading": known[0] if known else None, "lagging": known[-1] if known else None, "points": [{"symbol": s["symbol"], "pct": s["change_pct"]} for s in rows]}
+
+
+STRENGTH_DISCLAIMER = ("Strength = move from today's open, divided by the stock's own ATR(14) as a percent of "
+                       "price - a relative, same-day ranking (same idea as order-block.com's own stated formula), "
+                       "not a return forecast and not validated against forward returns.")
+
+
+def _daily_atr_pct(db: Session, ids: list[UUID]) -> dict[UUID, float | None]:
+    """ATR(14) from the last 15 stored daily bars per instrument, expressed as a percent of the latest close
+    (so it is comparable across stocks of very different prices). None when fewer than 15 bars are stored -
+    unknown is never treated as zero volatility."""
+    if not ids:
+        return {}
+    rows = db.execute(select(MarketBar.instrument_id, MarketBar.timestamp, cast(MarketBar.high, Float), cast(MarketBar.low, Float), cast(MarketBar.close, Float))
+                       .where(MarketBar.instrument_id.in_(ids), MarketBar.interval == "1d")
+                       .order_by(MarketBar.instrument_id, MarketBar.timestamp.desc())).all()
+    by_inst: dict[UUID, list[tuple[float, float, float]]] = {}
+    for iid, _ts, high, low, close in rows:
+        bucket = by_inst.setdefault(iid, [])
+        if len(bucket) < 15 and high and low and close:
+            bucket.append((high, low, close))
+    out: dict[UUID, float | None] = {}
+    for iid, vals in by_inst.items():
+        if len(vals) < 15:
+            out[iid] = None
+            continue
+        vals = list(reversed(vals))  # oldest first, so true_range's "previous close" lines up chronologically
+        h, l, c = (np.array([v[i] for v in vals], dtype=float) for i in range(3))
+        tr = true_range(h, l, c)
+        atr = float(tr[-14:].mean())
+        out[iid] = pct(atr / c[-1] * 100) if c[-1] else None
+    return out
+
+
+def strength_board(db: Session, board: dict[str, Any], universe: str, held: set[str]) -> dict[str, Any]:
+    """Order-block.com-style leaderboard: ranks the universe by (move from today's open) / (normal daily
+    range), split bullish/bearish - always populated, unlike the sparse live-zone count above. Reuses
+    change_pct (already computed per stock in analyse_stock) and the same sector-aggregation shape as
+    pulse(). The differentiator: each row also says whether the stock is ALSO sitting at a live order-block
+    zone right now, tying the pure momentum reading back into the zone analysis this app already does -
+    order-block.com has no equivalent for that."""
+    candidates = []
+    for s in board["stocks"].values():
+        if not _in_universe(s, universe, held) or s["change_pct"] is None:
+            continue
+        try:
+            candidates.append((s, UUID(s["instrument_id"])))
+        except (ValueError, AttributeError, TypeError):
+            continue  # not a real instrument id (e.g. a test double) - skip rather than crash the board
+    ids = [iid for _s, iid in candidates]
+    atr_pct = _daily_atr_pct(db, ids)
+    adtv, _prev_close = _daily_stats(db, ids, date.today())
+    rows = []
+    for s, iid in candidates:
+        a = atr_pct.get(iid)
+        strength = pct(s["change_pct"] / a) if a else None
+        rows.append({"symbol": s["symbol"], "instrument_id": s["instrument_id"], "sector": s["sector"], "fno": s["fno"],
+                     "change_pct": s["change_pct"], "daily_atr_pct": a, "strength": strength,
+                     "adtv_crore": pct(adtv.get(iid), 1), "has_live_zone": bool(s.get("zones"))})
+    scored = [r for r in rows if r["strength"] is not None]
+    bullish = sorted((r for r in scored if r["strength"] > 0), key=lambda r: -r["strength"])
+    bearish = sorted((r for r in scored if r["strength"] < 0), key=lambda r: r["strength"])
+
+    def sectors_for(rs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        by: dict[str, list[float]] = {}
+        for r in rs:
+            by.setdefault(r["sector"] or "Unclassified", []).append(r["strength"])
+        return sorted(({"sector": k, "avg_strength": pct(sum(v) / len(v)), "n": len(v)} for k, v in by.items() if k != "Unclassified" and len(v) >= 3),
+                      key=lambda x: -abs(x["avg_strength"]))
+
+    return {"bullish": bullish, "bearish": bearish, "unscored": len(rows) - len(scored),
+            "sectors_bullish": sectors_for(bullish), "sectors_bearish": sectors_for(bearish),
+            "methodology": STRENGTH_DISCLAIMER}

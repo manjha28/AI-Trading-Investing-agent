@@ -547,3 +547,49 @@ def test_live_refresh_runs_only_in_session_and_asks_for_a_short_overlap():
     assert s == at(3, 9, 15)                                                                  # the first pass of a day starts at the open
     parts = zl._chunk(list(range(10)), 4)
     assert sorted(x for p in parts for x in p) == list(range(10)) and len(parts) == 4
+
+
+# ---- market strength board (order-block.com-style leaderboard, test data only) ----
+
+def add_daily_ohlc(db, inst, day, high, low, close):
+    ts = datetime.combine(day, time(0, 0), IST).astimezone(timezone.utc)
+    db.add(MarketBar(id=uuid4(), instrument_id=inst.id, interval="1d", timestamp=ts, open=Decimal(str(close)), high=Decimal(str(high)), low=Decimal(str(low)), close=Decimal(str(close)),
+                     volume=Decimal("200000"), source="dhan", retrieved_at=datetime(2026, 11, 18, 11, tzinfo=timezone.utc), is_synthetic=False))
+    db.commit()
+
+
+def test_daily_atr_pct_is_none_below_15_bars_and_a_known_ratio_above_it(engine):
+    with Session(engine) as db:
+        thin, full = add_instrument(db, "THINHIST"), add_instrument(db, "FULLHIST")
+        for i in range(10):  # fewer than 15 - unknown, never treated as zero volatility
+            add_daily_ohlc(db, thin, date(2026, 10, 1) + timedelta(days=i), 101.0, 99.0, 100.0)
+        for i in range(16):  # true range is a constant 2.0 every day -> ATR(14) = 2.0 exactly
+            add_daily_ohlc(db, full, date(2026, 10, 1) + timedelta(days=i), 101.0, 99.0, 100.0)
+        out = zb._daily_atr_pct(db, [thin.id, full.id])
+    assert out[thin.id] is None
+    assert out[full.id] == pytest.approx(2.0, abs=0.01)   # 2.0 / 100.0 close * 100
+
+
+def test_strength_board_splits_bullish_bearish_flags_live_zones_and_leaves_thin_history_unscored(engine):
+    with Session(engine) as db:
+        up, down, thin = add_instrument(db, "UPCO"), add_instrument(db, "DOWNCO"), add_instrument(db, "THINCO")
+        for inst in (up, down, thin):
+            for i in range(16):
+                add_daily_ohlc(db, inst, date(2026, 10, 1) + timedelta(days=i), 102.0, 98.0, 100.0)  # ATR(14) = 4.0 -> 4% of close
+        board = {"stocks": {
+            "UPCO": {"symbol": "UPCO", "instrument_id": str(up.id), "sector": "Banks", "fno": False, "change_pct": 8.0, "zones": {"bullish": {}}},
+            "DOWNCO": {"symbol": "DOWNCO", "instrument_id": str(down.id), "sector": "Banks", "fno": False, "change_pct": -4.0, "zones": {}},
+            "THINCO": {"symbol": "THINCO", "instrument_id": str(thin.id), "sector": "IT", "fno": False, "change_pct": 1.0, "zones": {}},
+        }}
+        thin_bars = db.query(MarketBar).filter(MarketBar.instrument_id == thin.id).all()
+        for row in thin_bars[5:]:   # cut THINCO down to under 15 daily bars -> ATR unknown -> unscored, not zero
+            db.delete(row)
+        db.commit()
+        out = zb.strength_board(db, board, "all", set())
+    assert out["unscored"] == 1
+    assert [r["symbol"] for r in out["bullish"]] == ["UPCO"]
+    assert out["bullish"][0]["strength"] == pytest.approx(2.0, abs=0.01)   # 8% move / 4% ATR
+    assert out["bullish"][0]["has_live_zone"] is True
+    assert [r["symbol"] for r in out["bearish"]] == ["DOWNCO"]
+    assert out["bearish"][0]["has_live_zone"] is False
+    assert "not a return forecast" in out["methodology"]

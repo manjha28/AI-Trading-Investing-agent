@@ -25,6 +25,17 @@ never persisted - the only volume mounted into the api container is read-only - 
 container restart re-alerted on every zone still open. A database row survives recreation.
 Also never alerts on a zone whose impulse candle is from before today, independent of the
 dedup table, so a cold-started table can't resurface a multi-day-old zone either.
+
+Timeliness: the poll loop sleeps until just after the next 5-minute candle close (IST wall
+clock), not a blind fixed-interval timer - zones can only be newly confirmed when a candle
+closes, so an arbitrary-phase timer could sit on an already-closed candle for up to ~5 minutes.
+Same one-fetch-per-candle call volume, just aligned to the candles themselves.
+
+Meaningfulness: a candidate zone is also run through the board's own liquidity/tradeability
+gate (zone_board.zone_tradeable) before alerting - a zone the board itself would mark
+untradeable (too illiquid, too cheap, costs would eat it) is not alerted on. Every alert also
+carries the one real, disclosed number from the pre-registered backtest, so "meaningful" is
+never oversold as "proven to move favorably" - it isn't.
 """
 from __future__ import annotations
 
@@ -50,12 +61,26 @@ from app.services import intraday_backfill, telegram  # noqa: E402
 from app.services.bar_quality import clean_and_validate  # noqa: E402
 from app.services.timeframes import EQUITY_IN, aggregate  # noqa: E402
 from app.services.trading_calendar import TRADING, classify_day  # noqa: E402
-from app.services.zone_board import ZoneConfig, find_zones  # noqa: E402
+from app.services.zone_board import ZoneConfig, _daily_stats, find_zones, zone_tradeable  # noqa: E402
 
 IST = ZoneInfo("Asia/Kolkata")
 CFG = ZoneConfig()
 POLL_SECONDS = 300  # matches MARKET_DATA_REFRESH_SECONDS; no fresher data exists than this cadence anyway
+CANDLE_SECONDS = 300          # zones are detected on 5-minute candles; a cycle can't see a new zone any sooner
+ALERT_BUFFER_SECONDS = 15     # lets the just-closed candle's data actually land before this cycle fetches it
 DISCLAIMER = "Decision support, not investment advice. Zones are context, not signals or orders."
+
+
+def seconds_until_next_candle_close(now: datetime, buffer_seconds: int = ALERT_BUFFER_SECONDS) -> float:
+    """Sleep duration so the NEXT wake-up lands just after the next 5-minute candle closes (IST wall clock),
+    instead of an arbitrary phase relative to whenever this process happened to start. A zone can only be
+    newly confirmed when a new 5-minute candle closes, so waking up blindly on a fixed 300s timer (the old
+    behaviour) could sit on an already-closed candle for up to ~5 minutes depending on phase. This keeps the
+    same one-fetch-per-candle cadence (no increase in Dhan API call volume) but aligns its timing to the
+    candles themselves. Always in (buffer_seconds, CANDLE_SECONDS + buffer_seconds]."""
+    ist = now.astimezone(IST)
+    seconds_into_candle = (ist.minute % 5) * 60 + ist.second + ist.microsecond / 1e6
+    return (CANDLE_SECONDS - seconds_into_candle) + buffer_seconds
 
 
 def fno_equity_universe(db: Session) -> list[Instrument]:
@@ -109,17 +134,27 @@ def load_1m(db: Session, instrument_id, since_days: int = 3):
                           "low": [float(x) for x in l], "close": [float(x) for x in c], "volume": [float(x) for x in v]})
 
 
+EDGE_NOTE = ("This zone type beats a random-entry control but has not cleared trading costs net, "
+             "per the pre-registered backtest (reports/2026-12-10-order-block-day-trading.md). "
+             "Directionally real, not a proven profitable setup.")
+
+
 def format_alert(symbol: str, fno: bool, z: dict, impulse_time) -> str:
     bull = z["direction"] > 0
     return (f"Order block — {symbol} ({'F&O' if fno else 'equity'})\n"
             f"{'Bullish' if bull else 'Bearish'} zone: {z['lo']:.2f} - {z['hi']:.2f}\n"
             f"Impulse: {impulse_time.astimezone(IST):%d %b %H:%M} IST, range {z['range']/z['atr']:.1f}x ATR, break level {z['break_level']:.2f}\n"
+            f"{EDGE_NOTE}\n"
             f"{DISCLAIMER}")
 
 
 def one_pass(db: Session, insts: list[Instrument], fno_set: set[str], send: bool = True) -> int:
     found = 0
     today = datetime.now(IST).date()
+    # Same liquidity/tradeability bar the board itself enforces (zone_board.zone_tradeable) - an alert for a
+    # zone the board would mark untradeable (too illiquid, too cheap, costs would eat it) isn't meaningful,
+    # it's noise. One daily-bars query for the whole watch list, reused across every stock this cycle.
+    adtv, _prev_close = _daily_stats(db, [i.id for i in insts], today)
     for inst in insts:
         try:
             frame1 = load_1m(db, inst.id)
@@ -146,6 +181,9 @@ def one_pass(db: Session, insts: list[Instrument], fno_set: set[str], send: bool
                 z = min(cand, key=lambda q: (max(0.0, (last - q["hi"]) if direction > 0 else (q["lo"] - last)), -q["bar"]))
                 dist_pct = (max(0.0, (last - z["hi"]) if direction > 0 else (z["lo"] - last)) / last * 100) if last else None
                 if dist_pct is None or dist_pct > CFG.max_distance_pct:
+                    continue
+                tradeable, _reasons = zone_tradeable(z, last, adtv.get(inst.id), CFG)
+                if not tradeable:
                     continue
                 impulse_time = times.iloc[z["impulse"]]
                 # belt-and-suspenders, independent of the dedup table: never alert on a zone formed before
@@ -203,7 +241,7 @@ def main(dry_run: bool = False) -> None:
             print(f"{datetime.now(IST):%H:%M:%S} cycle done, {n} zones this cycle", flush=True)
             if dry_run:
                 break
-            time.sleep(POLL_SECONDS)
+            time.sleep(seconds_until_next_candle_close(datetime.now(timezone.utc)))
 
 
 if __name__ == "__main__":
