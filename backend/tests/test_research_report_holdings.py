@@ -116,7 +116,10 @@ def test_with_the_stock_verdict_flag_on_the_buckets_follow_the_verdicts(db, monk
     db.commit()
     monkeypatch.setattr(settings, "stock_verdict_enabled", False)
     off = rr.build_report(db, uid, NOW)
-    assert {r["symbol"] for r in off["buckets"]["buy"]} == {"NOWCO", "TRIGCO", "NOCO"}                  # v1: all three carry a BUY horizon
+    assert {r["symbol"] for r in off["buckets"]["buy"]} == {"NOWCO", "TRIGCO"}                          # v1: all three carry a BUY horizon, but engine v4 also reads the verdict:
+    assert {r["symbol"] for r in off["buckets"]["radar"]} == {"NOCO"}                                    # no horizon of NOCO is a buy there, so it waits on the radar
+    noco = off["buckets"]["radar"][0]["engine"]
+    assert noco["headline"]["decision"] in ("watch", "avoid") and all(h["decision"] not in ("buy_now", "buy_on_trigger") for h in noco["horizons"].values())
     monkeypatch.setattr(settings, "stock_verdict_enabled", True)
     on = rr.build_report(db, uid, NOW)
     where = {r["symbol"]: b_ for b_, rows in on["buckets"].items() for r in rows}

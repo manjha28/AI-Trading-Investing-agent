@@ -847,12 +847,26 @@ def _compact_row(row: dict) -> dict:
     out["horizons"] = {h: ({k: v for k, v in hv.items() if k != "why_not"} | ({"buy_confidence": slim_conf(hv.get("buy_confidence"))} if keep_detail else {"buy_confidence": None}) if isinstance(hv, dict) else hv)
                        for h, hv in (row.get("horizons") or {}).items()}
     out["confidence"] = slim_conf(row.get("confidence"))
+    eng = row.get("engine")
+    if isinstance(eng, dict):       # engine v4: the list needs each horizon's decision and confidence; the "why" and the parts come with the full card
+        out["engine"] = {**eng, "horizons": {h: {k: hv.get(k) for k in ("decision", "label", "confidence", "band")} for h, hv in (eng.get("horizons") or {}).items() if isinstance(hv, dict)}}
     out["compact"] = True
     return out
 
 
 def _compact_report(report: dict) -> dict:
     return {**report, "buckets": {b: [_compact_row(r) for r in rows] for b, rows in (report.get("buckets") or {}).items()}, "compact": True}
+
+
+@router.get("/engine-model")
+def get_engine_model(_session: UserSession = Depends(require_verified_session)) -> dict:
+    """Engine v4: how the one confidence score is built and how its trained model did on its walk-forward test. The model counts only once it passes."""
+    from app.services import engine_v4
+    model = engine_v4.load_model()
+    return {"version": engine_v4.VERSION, "weights": engine_v4.WEIGHTS, "labels": engine_v4.PART_LABELS, "min_auc": engine_v4.ML_MIN_AUC,
+            "buy_min_confidence": engine_v4.BUY_MIN_CONFIDENCE, "built_at": model.get("built_at"), "sample": model.get("sample"),
+            "horizons": {h: {"n": hz.get("n"), "base_rate": hz.get("p0"), "validation": hz.get("validation")} for h, hz in (model.get("horizons") or {}).items()},
+            "disclaimer": DISCLAIMER}
 
 
 @router.get("/daily-report/{instrument_id}")

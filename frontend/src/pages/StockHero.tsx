@@ -1,5 +1,8 @@
+import { useEffect, useState } from 'react';
+import { apiRequest } from '../api';
 import { cardState } from '../lib/cardState';
-import { Ladder, Ring, WinLine, shownBand, inr, when, type Confidence, type Levels } from './DailyReport';
+import { Ladder, Ring, WinLine, shownBand, inr, when, type Confidence, type Levels, type Row } from './DailyReport';
+import { EngineSummary } from './EngineSummary';
 import type { Brief, HorizonKey, Instrument } from './researchTypes';
 import { formatIST } from '../lib/formatIST';
 
@@ -25,6 +28,14 @@ export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched
   const levels = sections?.levels?.horizons?.[horizon];
   const conf = sections?.buy_confidence?.[horizon];
   const active = assessment?.horizons[horizon];
+  const [row, setRow] = useState<Row | null>(null);           // engine v4's call and confidence come from the stored daily report row
+  useEffect(() => {
+    let live = true;
+    setRow(null);
+    void apiRequest<Row>(`/research/daily-report/${instrument.id}`).then((r) => { if (live) setRow(r); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [instrument.id, brief?.run_id]);
+  const engineOn = !!row?.engine?.horizons?.[horizon];
   return <section className="rt-stock" aria-label="Stock summary">
     <header className="rt-stock-head">
       <div className="rt-stock-id">
@@ -50,7 +61,8 @@ export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched
       <p>{instrument.card_researched_at ? `Researched ${formatIST(instrument.card_researched_at)}, but the report could not be loaded. ` : ''}{loadError ?? 'The server returned no report for this research run.'}</p>{onRetry && <button className="rt-btn" type="button" onClick={onRetry}>Retry</button>}</div>}
     {!brief && !loading && !loadError && !instrument.card_researched_at && <div className="rt-card rt-empty-state"><h3>No research report yet</h3><p>Run research to score {instrument.symbol} on swing, positional and long-term horizons and see entry levels if it is a buy.</p></div>}
     {brief && !assessment && <div className="rt-card rt-empty-state"><h3>No scoring in this report</h3><p>{sections?.assessment?.error ?? 'This report predates the scoring engine. Re-run research.'}</p></div>}
-    {assessment && <>
+    {row && engineOn && <EngineSummary row={row} horizon={horizon} onHorizon={onHorizon} />}
+    {assessment && !engineOn && <>
       <div className="rt-hz" role="tablist" aria-label="Investment horizon">
         {ORDER.map((key) => {
           const h = assessment.horizons[key]; const rec = REC[h.recommendation] ?? REC.INSUFFICIENT_EVIDENCE;

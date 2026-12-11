@@ -1,5 +1,5 @@
 import { formatISTDate } from '../lib/formatIST';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiRequestError, apiRequest } from '../api';
 import { DayRange } from '../components/DayRange';
 import { TerminalChart, type TerminalCandle } from '../components/TerminalChart';
@@ -11,6 +11,7 @@ import { CommodityWatch } from './CommodityWatch';
 import { useWatchlistStream, istDay } from '../hooks/useWatchlistStream';
 import { tickPrice } from '../lib/formatPrice';
 import { depthStatusView, type DepthStatus } from '../lib/depthStatus';
+const StockFullDetails = lazy(() => import('./StockFullDetails').then((m) => ({ default: m.StockFullDetails })));
 
 type UniverseRow = {
   instrument_id: string; symbol: string; name: string; venue: string; sector: string | null;
@@ -27,6 +28,12 @@ type UniverseRow = {
   /** Low/high of the last stored daily bar (that bar's date), shown until a live quote supplies today's range. */
   day_low?: string | null; day_high?: string | null;
 };
+/** Extra columns from /market-data/universe/stats (stored data only; null = unknown, with a reason). */
+type WatchStats = {
+  week52_high: string | null; week52_low: string | null; week52_reason: string | null;
+  rel_volume: string | null; rel_volume_day: string | null; rel_volume_reason: string | null;
+  delivery_pct: string | null; delivery_day: string | null; delivery_avg: string | null; delivery_reason: string | null;
+};
 type Universe = { count: number; instruments: UniverseRow[]; expected_session: string | null; scope?: { instruments: number; stocks: number; funds_and_etfs: number; rule: string }; disclaimer: string };
 type FoundInstrument = { id: string; symbol: string; display_name: string; venue: string; currency: string };
 type DataSource = { name: string; label: string; available: boolean; enabled: boolean };
@@ -36,17 +43,25 @@ type DataSourceSettings = { selected_provider: string | null; sources: DataSourc
 export type WatchWorkspace = Pick<WorkspaceState, 'watchlist' | 'addInstrumentToWatchlist' | 'removeInstrumentFromWatchlist' | 'setActiveView' | 'setOpenMarketInstrumentId'>;
 type History = { bars: TerminalCandle[] };
 
-type SortKey = 'symbol' | 'ltp' | 'chgPct' | 'volume';
-export type PanelTab = 'chart' | 'alerts' | 'events';
+type SortKey = 'symbol' | 'ltp' | 'chgPct' | 'volume' | 'pos52' | 'relVol' | 'deliv';
+export type PanelTab = 'details' | 'chart' | 'alerts' | 'events';
 export type WatchFocus = { instrumentId: string; tab?: PanelTab; nonce: number };
 type Mode = 'all' | 'watchlist' | 'gainers' | 'losers' | 'live';
-type ViewRow = UniverseRow & { starred: boolean; hasAlert: boolean; ltp: string | null; chg: string | null; chgPct: string | null; vol: string | null; lo: string | null; hi: string | null; live: boolean; tickAt: number | null; isLive: boolean; quotedAt?: string | null };
+type ViewRow = UniverseRow & { starred: boolean; hasAlert: boolean; ltp: string | null; chg: string | null; chgPct: string | null; vol: string | null; lo: string | null; hi: string | null; live: boolean; tickAt: number | null; isLive: boolean; quotedAt?: string | null; stats?: WatchStats; pos52: number | null };
 
 const INTERVALS = ['1m', '5m', '15m', '1h', '1d'] as const;
 /** Days of history shown per interval (display window only). */
 const WINDOW_DAYS: Record<string, number> = { '1m': 2, '5m': 10, '15m': 30, '1h': 90, '1d': 400 };
 const RENDER_LIMIT = 600;                                   // the whole Market watch list (462 today) fits; the "first N" note still covers a bigger list
 
+/** Where the price sits in its 52-week range, 0 (at the low) to 100 (at the high); beyond either end it is a new high or low. */
+export function position52(ltp: string | null, stats?: WatchStats): number | null {
+  const p = ltp === null ? null : Number(ltp);
+  const hi = stats?.week52_high ? Number(stats.week52_high) : null;
+  const lo = stats?.week52_low ? Number(stats.week52_low) : null;
+  if (p === null || hi === null || lo === null || !Number.isFinite(p) || !(hi > lo)) return null;
+  return Math.max(0, Math.min(100, ((p - lo) / (hi - lo)) * 100));
+}
 const price = (value: string | null) => tickPrice(value);                      // one tick-rounded formatter, shared with Research
 const compact = (value: string | null) => (value === null || !Number.isFinite(Number(value)) ? '—'
   : new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 2 }).format(Number(value)));
@@ -162,6 +177,11 @@ const WatchRow = memo(function WatchRow({ row, selected, onSelect, onToggleStar 
       <td className={`watch-num ${tone(row.chgPct)}`}>{signed(row.chgPct, '%')}</td>
       <td className="watch-range" aria-label="Day range"><DayRange low={row.lo} high={row.hi} last={row.ltp} /></td>
       <td className="watch-num">{compact(row.vol)}</td>
+      <td className="watch-num" title={row.stats?.week52_high ? `52-week low ${price(row.stats.week52_low)} · high ${price(row.stats.week52_high)}` : row.stats?.week52_reason ?? undefined}>
+        {row.pos52 === null ? '—' : row.pos52 >= 100 && Number(row.ltp) > Number(row.stats?.week52_high) ? 'New high' : row.pos52 <= 0 && Number(row.ltp) < Number(row.stats?.week52_low) ? 'New low' : `${Math.round(row.pos52)}%`}
+      </td>
+      <td className="watch-num" title={row.stats?.rel_volume ? `Volume on ${row.stats.rel_volume_day} against the 20 sessions before it` : row.stats?.rel_volume_reason ?? undefined}>{row.stats?.rel_volume ? `${Number(row.stats.rel_volume).toFixed(1)}×` : '—'}</td>
+      <td className="watch-num" title={row.stats?.delivery_pct ? `Delivery on ${row.stats.delivery_day}${row.stats.delivery_avg ? `; ${row.stats.delivery_avg}% on average before that` : ''}` : row.stats?.delivery_reason ?? undefined}>{row.stats?.delivery_pct ? `${row.stats.delivery_pct}%` : '—'}</td>
       <td className={`watch-num watch-age ${!row.live && row.stale ? 'watch-stale' : ''}`}>
         {row.live && row.tickAt ? new Date(row.tickAt).toLocaleTimeString('en-IN', { hour12: false })
           : row.quotedAt ? <span title={`Last price saved by the server: ${new Date(row.quotedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })} IST`}>{istDay(row.quotedAt) === istDay(Date.now()) ? new Date(row.quotedAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : istDay(row.quotedAt)}</span>
@@ -173,7 +193,7 @@ const WatchRow = memo(function WatchRow({ row, selected, onSelect, onToggleStar 
   );
 });
 
-function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChanged }: { workspace: WatchWorkspace; initialQuery: string; searchNonce: number; focus?: WatchFocus; onAlertsChanged?: () => void }) {
+function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChanged, onOpenResearch }: { workspace: WatchWorkspace; initialQuery: string; searchNonce: number; focus?: WatchFocus; onAlertsChanged?: () => void; onOpenResearch?: (id: string) => void }) {
   const [universe, setUniverse] = useState<UniverseRow[]>([]);
   const [universeSession, setUniverseSession] = useState<string | null>(null);
   const [scope, setScope] = useState<{ instruments: number; stocks: number; funds_and_etfs: number; rule: string } | null>(null);
@@ -218,6 +238,16 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
     } catch (e) { setError(messageOf(e)); } finally { setLoading(false); }
   }, []);
   useEffect(() => { void loadUniverse(); }, [loadUniverse]);
+  // the 52-week, relative-volume and delivery columns load after the table (they change once a day); a failure leaves them unknown
+  const [watchStats, setWatchStats] = useState<Record<string, WatchStats>>({});
+  const loadStats = useCallback(() => apiRequest<{ stats: Record<string, WatchStats> }>('/market-data/universe/stats')
+    .then((result) => setWatchStats(result.stats ?? {})).catch(() => undefined), []);
+  useEffect(() => {
+    if (loading) return undefined;
+    void loadStats();
+    const timer = window.setInterval(() => { if (!document.hidden) void loadStats(); }, 15 * 60_000);
+    return () => window.clearInterval(timer);
+  }, [loading, loadStats]);
   // the server refreshes today's prices every minute in market hours; pick them up while the page is open (live ticks still apply on top)
   useEffect(() => {
     const timer = window.setInterval(() => { if (!document.hidden) void loadUniverse(); }, 60_000);
@@ -246,6 +276,7 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
         ...u, starred: starredIds.has(u.instrument_id), hasAlert: alertIds.has(u.instrument_id),
         ltp: saved.price, chg: saved.change, chgPct: saved.change_pct, vol: saved.volume, lo: saved.day_low, hi: saved.day_high,
         stale: saved.session === istDay(Date.now()) ? false : u.stale, live: false, isLive: false, tickAt: null, quotedAt: saved.time,
+        stats: watchStats[u.instrument_id], pos52: position52(saved.price, watchStats[u.instrument_id]),
       };
     }
     return {
@@ -257,8 +288,9 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
       lo: q ? (detail?.bar?.low ?? u.day_low ?? null) : (u.day_low ?? null),
       hi: q ? (detail?.bar?.high ?? u.day_high ?? null) : (u.day_high ?? null),
       live, isLive: q?.freshness_status === 'live', tickAt: q ? q.receivedAt : null,
+      stats: watchStats[u.instrument_id], pos52: position52(q ? q.close : u.last_close, watchStats[u.instrument_id]),
     };
-  }), [universe, quotes, starredIds, alertIds]);
+  }), [universe, quotes, starredIds, alertIds, watchStats]);
 
   const sectors = useMemo(() => [...new Set(universe.map((u) => u.sector).filter((s): s is string => Boolean(s)))].sort(), [universe]);
 
@@ -285,7 +317,8 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
         .map(({ r }) => r);
       isFuzzy = filtered.length > 0;
     }
-    const num = (r: ViewRow) => (sort.key === 'ltp' ? r.ltp : sort.key === 'chgPct' ? r.chgPct : r.vol);
+    const num = (r: ViewRow): string | null => (sort.key === 'ltp' ? r.ltp : sort.key === 'chgPct' ? r.chgPct : sort.key === 'pos52' ? (r.pos52 === null ? null : String(r.pos52))
+      : sort.key === 'relVol' ? (r.stats?.rel_volume ?? null) : sort.key === 'deliv' ? (r.stats?.delivery_pct ?? null) : r.vol);
     if (isFuzzy) return { view: filtered, fuzzy: true }; // keep closest-first order
     return { fuzzy: false, view: filtered.sort((a, b) => {
       if (sort.key === 'symbol') return a.symbol.localeCompare(b.symbol) * sort.dir;
@@ -377,6 +410,7 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
   // opening a stock fetches its dividends and splits (at most once a day on the server); the table reloads only if something new arrived
   const openRow = useCallback((id: string) => {
     setSelectedId(id);
+    setPanelTab('details');           // a click on a stock opens everything the app knows about it
     void Promise.resolve(apiRequest<{ actions_inserted: number }>(`/corporate-actions/ingest/instruments/${id}`, { method: 'POST', body: '{}' }))
       .then((r) => { if (r?.actions_inserted) void loadUniverse(); })
       .catch(() => { /* the chart and prices do not depend on it */ });
@@ -422,7 +456,7 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
       </div>
       {(error || streamError || (message && status !== 'active')) && <p className="alerts-notice" role="alert">{error ?? streamError ?? message}</p>}
 
-      <div className={selected ? 'watch-split' : 'watch-split watch-split-full'}>
+      <div className={selected ? `watch-split${panelTab === 'details' ? ' watch-split-details' : ''}` : 'watch-split watch-split-full'}>
         <section className="data-section watch-table-panel" aria-label="Market watch">
           <div className="watch-toolbar">
             <input type="search" placeholder="Search symbol or name (also finds instruments to add)" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search symbols" />
@@ -463,6 +497,9 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
                   <th className="watch-num"><button type="button" onClick={() => sortBy('chgPct')}>Chg %{arrow('chgPct')}</button></th>
                   <th>Day range</th>
                   <th className="watch-num"><button type="button" onClick={() => sortBy('volume')}>Volume{arrow('volume')}</button></th>
+                  <th className="watch-num" title="Where the price sits between its 52-week low (0%) and high (100%)"><button type="button" onClick={() => sortBy('pos52')}>52-wk{arrow('pos52')}</button></th>
+                  <th className="watch-num" title="Last session's volume against the 20 sessions before it"><button type="button" onClick={() => sortBy('relVol')}>Rel vol{arrow('relVol')}</button></th>
+                  <th className="watch-num" title="Delivery % from the NSE bhavcopy"><button type="button" onClick={() => sortBy('deliv')}>Deliv %{arrow('deliv')}</button></th>
                   <th className="watch-num">Last tick / close</th>
                 </tr></thead>
                 <tbody>{shown.map((r) => <WatchRow key={r.instrument_id} row={r} selected={r.instrument_id === selectedId} onSelect={openRow} onToggleStar={toggleStar} />)}</tbody>
@@ -484,10 +521,12 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
               </div>
               <p className="watch-quote"><span className="watch-big">{price(selected.ltp)}</span> <span className={tone(selected.chgPct)}>{signed(selected.chg)} ({signed(selected.chgPct, '%')})</span></p>
               <nav className="panel-tabs" role="tablist" aria-label="Stock details">
+                <button type="button" role="tab" aria-selected={panelTab === 'details'} className={panelTab === 'details' ? 'active' : ''} onClick={() => setPanelTab('details')}>Full details</button>
                 <button type="button" role="tab" aria-selected={panelTab === 'chart'} className={panelTab === 'chart' ? 'active' : ''} onClick={() => setPanelTab('chart')}>Chart</button>
                 <button type="button" role="tab" aria-selected={panelTab === 'alerts'} className={panelTab === 'alerts' ? 'active' : ''} onClick={() => setPanelTab('alerts')}><Bell size={12} aria-hidden="true" /> Alerts{selected.hasAlert ? ' ●' : ''}</button>
                 <button type="button" role="tab" aria-selected={panelTab === 'events'} className={panelTab === 'events' ? 'active' : ''} onClick={() => setPanelTab('events')}>Corporate actions &amp; news</button>
               </nav>
+              {panelTab === 'details' && <Suspense fallback={<div className="table-empty">Loading…</div>}><StockFullDetails key={selected.instrument_id} instrumentId={selected.instrument_id} symbol={selected.symbol} name={selected.name} onOpenResearch={onOpenResearch} /></Suspense>}
               {panelTab === 'alerts' && <StockAlerts instrumentId={selected.instrument_id} symbol={selected.symbol} lastPrice={selected.ltp} onChanged={() => { void loadAlertIds(); onAlertsChanged?.(); }} />}
               {panelTab === 'events' && <StockEvents instrumentId={selected.instrument_id} symbol={selected.symbol} />}
               {panelTab === 'chart' && <>
@@ -496,7 +535,7 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
                 {selected.master_extra && <button className="secondary-button" type="button" onClick={() => void removeFromMarketWatch(selected)}>Remove from market watch</button>}
                 <button className="secondary-button" type="button" onClick={() => toggleStar(selected)}>{selected.starred ? '★ Remove from watchlist' : '☆ Add to watchlist'}</button>
                 <button className="secondary-button" type="button" onClick={() => void loadHistory()}>Load history</button>
-                <button className="secondary-button" type="button" onClick={() => { workspace.setOpenMarketInstrumentId(selected.instrument_id); workspace.setActiveView('market-data'); }}>Full details ›</button>
+                <button className="secondary-button" type="button" onClick={() => { workspace.setOpenMarketInstrumentId(selected.instrument_id); workspace.setActiveView('market-data'); }}>Price data ›</button>
                 <button className="secondary-button" type="button" onClick={() => setPanelTab('alerts')}><Bell size={13} aria-hidden="true" /> Alert</button>
                 <button className="secondary-button" type="button" onClick={() => setPanelTab('events')}>Actions &amp; news</button>
                 {chartNote && bars.length > 0 && <span className="crypto-sub">{chartNote}</span>}
@@ -512,7 +551,7 @@ function EquityWatch({ workspace, initialQuery, searchNonce, focus, onAlertsChan
 }
 
 /** One place for NSE equities and MCX commodities: live prices, charts, the Overview watchlist, and the data source. */
-export function MarketWatch({ workspace, initialQuery = '', searchNonce = 0, focus, onAlertsChanged }: { workspace: WatchWorkspace; initialQuery?: string; searchNonce?: number; focus?: WatchFocus; onAlertsChanged?: () => void }) {
+export function MarketWatch({ workspace, initialQuery = '', searchNonce = 0, focus, onAlertsChanged, onOpenResearch }: { workspace: WatchWorkspace; initialQuery?: string; searchNonce?: number; focus?: WatchFocus; onAlertsChanged?: () => void; onOpenResearch?: (id: string) => void }) {
   const [section, setSection] = useState<'equities' | 'commodities'>('equities');
   const [sources, setSources] = useState<DataSourceSettings | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
@@ -544,7 +583,7 @@ export function MarketWatch({ workspace, initialQuery = '', searchNonce = 0, foc
         )}
       </div>
       {sourceError && <p className="alerts-notice" role="alert">{sourceError}</p>}
-      {section === 'equities' ? <EquityWatch workspace={workspace} initialQuery={initialQuery} searchNonce={searchNonce} focus={focus} onAlertsChanged={onAlertsChanged} /> : <CommodityWatch />}
+      {section === 'equities' ? <EquityWatch workspace={workspace} initialQuery={initialQuery} searchNonce={searchNonce} focus={focus} onAlertsChanged={onAlertsChanged} onOpenResearch={onOpenResearch} /> : <CommodityWatch />}
     </main>
   );
 }

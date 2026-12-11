@@ -1,4 +1,4 @@
-/** One date formatter for the whole app (except the Trade journal): 21 Nov 2026, 13:26 IST. Always India time, whatever the browser's zone. Missing or invalid values render as the fallback, never as "Invalid Date". */
+/** One date formatter for the whole app (the Trade journal included): 21 Nov 2026, 13:26 IST. Always India time, whatever the browser's zone. Missing or invalid values render as the fallback, never as "Invalid Date". */
 const FORMAT = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const DATE_ONLY = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' });
 

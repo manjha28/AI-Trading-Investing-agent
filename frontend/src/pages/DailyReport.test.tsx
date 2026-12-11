@@ -198,19 +198,34 @@ describe('DailyReport · the other lists share one table', () => {
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 
-  it('sorts by ML rank, lowest (strongest) first, with un-rankable stocks always last', async () => {
-    const ranked = { ...hold, instrument_id: 'i8', symbol: 'MLHI', name: 'ML High Ltd', ml_rank: 3, ml_composite_score: 1.2 };
-    const unranked = { ...hold, instrument_id: 'i9', symbol: 'MLNO', name: 'ML None Ltd', ml_rank: null, ml_composite_score: null };
-    const lower = { ...hold, instrument_id: 'i10', symbol: 'MLLO', name: 'ML Low Ltd', ml_rank: 50, ml_composite_score: -0.4 };
-    mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, hold: [unranked, lower, ranked] }, counts: { ...report.counts, hold: 3 } }));
+  it('sorts by the one confidence score, highest first, with stocks that have no score always last', async () => {
+    const eng = (decision: string, label: string, confidence: number | null, band: string | null) => ({ version: 'engine-v4-0.1.0', headline: { horizon: 'positional', decision, label, confidence, band },
+      horizons: { swing: { decision: 'watch', label: 'Watch', confidence: 40, band: 'Low' }, positional: { decision, label, confidence, band }, long_term: { decision: 'watch', label: 'Watch', confidence: 45, band: 'Low' } } });
+    const high = { ...hold, instrument_id: 'i8', symbol: 'CFHI', name: 'Conf High Ltd', engine: eng('watch', 'Watch', 66, 'Medium') };
+    const none = { ...hold, instrument_id: 'i9', symbol: 'CFNO', name: 'Conf None Ltd', engine: eng('not_assessable', 'Not enough data', null, null) };
+    const low = { ...hold, instrument_id: 'i10', symbol: 'CFLO', name: 'Conf Low Ltd', engine: eng('avoid', 'Avoid', 31, 'Low') };
+    mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, hold: [none, low, high] }, counts: { ...report.counts, hold: 3 } }));
     render(<DailyReport onOpen={vi.fn()} />);
     const table = await screen.findByRole('table', { name: 'Everything else' });
-    const header = within(table).getByRole('columnheader', { name: 'ML rank' });
+    expect(within(table).queryByRole('columnheader', { name: 'ML rank' })).toBeNull();
+    const header = within(table).getByRole('columnheader', { name: 'Confidence' });
     fireEvent.click(within(header).getByRole('button'));
     const rows = () => table.querySelectorAll('tr[data-row]');
-    expect(rows()[0].textContent).toContain('MLHI');  // rank 3, strongest, sorts first on first click (firstSort: asc)
-    expect(rows()[1].textContent).toContain('MLLO');  // rank 50
-    expect(rows()[2].textContent).toContain('MLNO');  // null always last, never treated as best
+    expect(rows()[0].textContent).toContain('CFHI');
+    expect(rows()[1].textContent).toContain('CFLO');
+    expect(rows()[2].textContent).toContain('CFNO');  // no score is always last, never treated as best
+    expect(rows()[0].textContent).toContain('Watch');  // the engine's call per horizon
+    mockApi.mockImplementation(() => Promise.resolve(report));
+  });
+
+  it('shows one confidence score on a card, with no win rate or expected R', async () => {
+    const card = { ...report.buckets.buy[0], engine: { version: 'engine-v4-0.1.0', headline: { horizon: 'positional', decision: 'buy_now', label: 'Buy now', confidence: 74, band: 'High' },
+      horizons: { swing: { decision: 'watch', label: 'Watch', confidence: 48, band: 'Low' }, positional: { decision: 'buy_now', label: 'Buy now', confidence: 74, band: 'High' }, long_term: { decision: 'watch', label: 'Watch', confidence: 52, band: 'Medium' } } } };
+    mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, buy: [card] } }));
+    render(<DailyReport onOpen={vi.fn()} />);
+    expect(await screen.findByRole('img', { name: 'Confidence 74 out of 100, High' })).toBeTruthy();
+    expect(screen.queryByText(/expected [+-]?\d/)).toBeNull();
+    expect(screen.queryByText(/Win rate/)).toBeNull();
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 });

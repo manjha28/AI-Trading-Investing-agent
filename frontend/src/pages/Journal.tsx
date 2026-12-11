@@ -4,12 +4,22 @@ import {
   CalendarDays, ChevronLeft, ChevronRight, Pencil, Plus, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import { apiRequest } from '../api';
+import { formatIST } from '../lib/formatIST';
 import {
   formatMoney, formatQuantity, localDateTime, type WorkspaceState,
 } from '../components/useWorkspace';
 import { DhanTradeAndCashHistory } from './Activity';
 
 type JournalTrade = WorkspaceState['journalTrades'][number];
+
+/** Total charges and the result before charges over closed trades; null when any closed trade lacks its charges or net result (never counted as zero). */
+export function journalCharges(trades: { exit_time: string | null; net_pnl: string | null; fees: string | null; fees_estimated?: boolean }[]): { charges: number; gross: number; trades: number; estimated: boolean } | null {
+  const closed = trades.filter((t) => t.exit_time !== null);
+  if (!closed.length || closed.some((t) => t.net_pnl === null || t.fees === null || !Number.isFinite(Number(t.fees)) || !Number.isFinite(Number(t.net_pnl)))) return null;
+  const charges = closed.reduce((sum, t) => sum + Number(t.fees), 0);
+  const net = closed.reduce((sum, t) => sum + Number(t.net_pnl), 0);
+  return { charges, gross: net + charges, trades: closed.length, estimated: closed.some((t) => t.fees_estimated) };
+}
 type SortKey = 'instrument' | 'strategy' | 'setup' | 'side' | 'asset_class' | 'quantity' | 'entry_time' | 'exit_time' | 'net_pnl';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -239,6 +249,9 @@ export function JournalPage({ workspace }: { workspace: Pick<WorkspaceState, 'ca
       profit_factor: null, expectancy: null, max_drawdown: null, trades_logged: closed.length } as typeof serverKpi;
   }, [search, serverKpi, filteredTrades]);
 
+  // Charges and the result before charges, from the closed trades the table shows: known only when every one of them has its charges.
+  const chargeSplit = useMemo(() => journalCharges(journalView === 'trades' ? filteredTrades : []), [journalView, filteredTrades]);
+
   function uniqueOptions(values: string[]) {
     const options = new Map<string, string>();
     values.forEach((value) => {
@@ -272,7 +285,7 @@ export function JournalPage({ workspace }: { workspace: Pick<WorkspaceState, 'ca
     ...Array.from({ length: monthDayCount }, (_, index) => index + 1),
   ];
   while (calendarDays.length % 7 !== 0) calendarDays.push(null);
-  const monthLabel = calendarMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const monthLabel = calendarMonth.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 
   function toggleSort(key: SortKey) {
     setSort((current) => ({
@@ -395,6 +408,10 @@ export function JournalPage({ workspace }: { workspace: Pick<WorkspaceState, 'ca
         <section className="journal-summary" aria-label="Journal performance">
           {[
             { label: 'Net realized P&L', value: kpiAnalytics.net_pnl === null ? '—' : formatMoney(kpiAnalytics.net_pnl, journalCurrency), tone: kpiAnalytics.net_pnl === null ? '' : Number(kpiAnalytics.net_pnl) >= 0 ? 'positive' : 'negative', note: hasKpiFilter ? 'closed trades, filtered' : 'all closed trades' },
+            ...(chargeSplit ? [
+              { label: 'Charges', value: formatMoney(chargeSplit.charges.toFixed(2), journalCurrency), tone: 'negative', note: `${chargeSplit.trades} closed trades${chargeSplit.estimated ? ' · some estimated' : ''}` },
+              { label: 'Before charges', value: formatMoney(chargeSplit.gross.toFixed(2), journalCurrency), tone: chargeSplit.gross >= 0 ? 'positive' : 'negative', note: 'net P&L + charges' },
+            ] : []),
             { label: 'Win rate', value: kpiAnalytics.win_rate === null ? '—' : `${kpiAnalytics.win_rate}%`, tone: '', note: `${kpiAnalytics.wins} wins · ${kpiAnalytics.losses} losses` },
             { label: 'Profit factor', value: kpiAnalytics.profit_factor ?? '—', tone: '', note: 'money won ÷ money lost' },
             { label: 'Max drawdown', value: kpiAnalytics.max_drawdown === null ? '—' : formatMoney(kpiAnalytics.max_drawdown, journalCurrency), tone: kpiAnalytics.max_drawdown !== null && Number(kpiAnalytics.max_drawdown) > 0 ? 'negative' : '', note: 'largest fall from a high' },
@@ -505,9 +522,9 @@ export function JournalPage({ workspace }: { workspace: Pick<WorkspaceState, 'ca
                   <td>{trade.source_side ? trade.source_side : <span className={`journal-side-badge ${trade.side === 'long' ? 'long' : 'short'}`}>{trade.side}</span>}</td>
                   <td>{formatQuantity(trade.quantity)} × {formatQuantity(trade.multiplier)}</td>
                   {journalView === 'trades' ? <>
-                    <td>{new Date(trade.entry_time).toLocaleString()}<small className="trade-subtext">{formatMoney(trade.entry_price, trade.currency)} · {trade.entry_fill_id ? `fill ${trade.entry_fill_id.slice(0, 8)}` : 'manual'}</small></td>
-                    <td>{trade.exit_time ? <>{new Date(trade.exit_time).toLocaleString()}<small className="trade-subtext">{trade.exit_price ? formatMoney(trade.exit_price, trade.currency) : ''}{trade.exit_fill_id ? ` · fill ${trade.exit_fill_id.slice(0, 8)}` : ''}</small></> : '—'}</td>
-                  </> : <td>{new Date(trade.entry_time).toLocaleString()}<small className="trade-subtext">{formatMoney(trade.entry_price, trade.currency)}</small></td>}
+                    <td>{formatIST(trade.entry_time)}<small className="trade-subtext">{formatMoney(trade.entry_price, trade.currency)} · {trade.entry_fill_id ? `fill ${trade.entry_fill_id.slice(0, 8)}` : 'manual'}</small></td>
+                    <td>{trade.exit_time ? <>{formatIST(trade.exit_time)}<small className="trade-subtext">{trade.exit_price ? formatMoney(trade.exit_price, trade.currency) : ''}{trade.exit_fill_id ? ` · fill ${trade.exit_fill_id.slice(0, 8)}` : ''}</small></> : '—'}</td>
+                  </> : <td>{formatIST(trade.entry_time)}<small className="trade-subtext">{formatMoney(trade.entry_price, trade.currency)}</small></td>}
                   <td className={trade.net_pnl === null ? '' : Number(trade.net_pnl) >= 0 ? 'positive' : 'negative'}>{trade.net_pnl === null ? '—' : formatMoney(trade.net_pnl, trade.currency)}{trade.net_pnl !== null && trade.fees_estimated && <small className="trade-subtext" title="Dhan has not supplied the charges yet; this uses the app's own fee schedule">est.</small>}</td>
                   <td>{trade.fees === null ? '—' : formatMoney(trade.fees, trade.currency)}{trade.fees !== null && trade.fees_estimated && <small className="trade-subtext" title="Dhan has not supplied the charges yet; this uses the app's own fee schedule (unverified rates)">est.</small>}</td>
                   <td className="journal-annotation-cell"><InlineAnnotation field="strategy" value={trade.strategy ?? ''} placeholder="Add strategy" options={strategies} onSave={(value) => saveAnnotation(trade, 'strategy', value)} /></td>

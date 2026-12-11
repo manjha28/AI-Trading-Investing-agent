@@ -79,6 +79,7 @@ export default function App() {
   // "Back to Zone board" link that restores it - only set while that's genuinely where the user came from.
   const [zoneBoardState, setZoneBoardState] = useState<ZoneBoardState | null>(null);
   const [cameFromZoneBoard, setCameFromZoneBoard] = useState(false);
+  const [cameFromWatch, setCameFromWatch] = useState(false);
 
   // What the sidebar and footer say about live orders is the backend's effective state per venue (OFF, ARMED BUT BLOCKED, LIVE), read once the session is verified.
   const sessionVerified = !!twoFactorStatus?.session_verified && !!user?.email_verified;
@@ -310,7 +311,8 @@ export default function App() {
           <ForwardRecordPage />
         ) : activeView === 'research' ? (
           <Research focus={researchFocus} watchlist={workspace.watchlist} addInstrumentToWatchlist={workspace.addInstrumentToWatchlist} removeInstrumentFromWatchlist={workspace.removeInstrumentFromWatchlist}
-            backTo={cameFromZoneBoard ? { label: 'Zone board', onBack: () => { setCameFromZoneBoard(false); setActiveView('zone-board'); } } : null} />
+            backTo={cameFromZoneBoard ? { label: 'Zone board', onBack: () => { setCameFromZoneBoard(false); setActiveView('zone-board'); } }
+              : cameFromWatch ? { label: 'Market watch', onBack: () => { setCameFromWatch(false); setActiveView('market-watch'); } } : null} />
         ) : activeView === 'signals' ? (
           <SignalsWorkspace />
         ) : activeView === 'zone-board' ? (
@@ -329,6 +331,7 @@ export default function App() {
             searchNonce={watchSearch.n}
             focus={watchFocus}
             onAlertsChanged={() => setBellKey((k) => k + 1)}
+            onOpenResearch={(id) => { setCameFromZoneBoard(false); setCameFromWatch(true); setResearchFocus((cur) => ({ instrumentId: id, nonce: (cur?.nonce ?? 0) + 1 })); setActiveView('research'); }}
             workspace={{
               watchlist: workspace.watchlist,
               addInstrumentToWatchlist: workspace.addInstrumentToWatchlist,

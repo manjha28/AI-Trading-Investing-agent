@@ -42,7 +42,7 @@ function makeWorkspace(starred: string[] = []) {
 }
 const asWorkspace = (w: ReturnType<typeof makeWorkspace>) => w as unknown as WatchWorkspace;
 
-function mockApi(options: { lateExtra?: boolean } = {}) {
+function mockApi(options: { lateExtra?: boolean; stats?: Record<string, unknown> } = {}) {
   const calls: { url: string; method: string; body?: string }[] = [];
   let universeCalls = 0;
   let newcoAdded = false;
@@ -56,7 +56,8 @@ function mockApi(options: { lateExtra?: boolean } = {}) {
     const newco = row('NEWCO', { instrument_id: 'id-NEW', last_close: '12.00', last_close_date: '2026-11-20', stale: false, sessions_behind: 0, reason: null, live_feed: false, master_extra: true });
     const base = options.lateExtra && universeCalls >= 2 ? [...universe, extra] : universe;
     const withExtra = newcoAdded ? [...base, newco] : base;
-    const body = path.includes('/market-data/universe') ? { count: withExtra.length, instruments: withExtra, expected_session: '2026-11-20', disclaimer: 'x' }
+    const body = path.endsWith('/market-data/universe/stats') ? { stats: options.stats ?? {}, disclaimer: 'x' }
+      : path.includes('/market-data/universe') ? { count: withExtra.length, instruments: withExtra, expected_session: '2026-11-20', disclaimer: 'x' }
       : path.includes('/market-data/settings/provider') ? { ...settings, selected_provider: JSON.parse(String(init?.body)).provider }
         : path.includes('/market-data/settings') ? settings
           : path.includes('/market-data/instruments?') ? [{ id: 'id-NEW', symbol: 'NEWCO', display_name: 'New Co Ltd', venue: 'NSE', currency: 'INR' }, { id: 'id-AAA', symbol: 'AAA', display_name: 'AAA Ltd', venue: 'NSE', currency: 'INR' }]
@@ -202,6 +203,7 @@ describe('MarketWatch · equities', () => {
     fireEvent.click(await screen.findByRole('button', { name: '＋ Add to market watch' }));
     const row = await tableRow('NEWCO');
     fireEvent.click(row);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Chart' }));              // a click opens Full details first; the chart tab holds the list actions
     fireEvent.click(await screen.findByRole('button', { name: 'Remove from market watch' }));
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/market-data/universe/extras/id-NEW'))).toBe(true));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove from market watch' })).toBeNull());
@@ -247,12 +249,13 @@ describe('MarketWatch · equities', () => {
     const workspace = makeWorkspace();
     render(<MarketWatch workspace={asWorkspace(workspace)} />);
     fireEvent.click((await screen.findByText('AAA')).closest('tr')!);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Chart' }));
     expect((await screen.findByTestId('chart')).textContent).toBe('3 candles');
     const history = calls.find((c) => c.url.includes('/instruments/id-AAA/history?') && c.method === 'GET')!;
     expect(new URL(history.url, 'http://x').searchParams.get('limit')).toBe('500');
     fireEvent.click(screen.getByRole('button', { name: 'Load history' }));
     await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url.includes('/instruments/id-AAA/history/sync'))).toBe(true));
-    fireEvent.click(screen.getByRole('button', { name: 'Full details ›' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Price data ›' }));
     expect(workspace.setOpenMarketInstrumentId).toHaveBeenCalledWith('id-AAA');
     expect(workspace.setActiveView).toHaveBeenCalledWith('market-data');
   });
@@ -332,12 +335,14 @@ describe('MarketWatch · alerts, corporate actions and news per stock', () => {
     expect(within(screen.getByText('CCC').closest('tr')!).queryByLabelText('has alert')).toBeNull();
   });
 
-  it('gives a selected stock Chart, Alerts and Corporate actions & news tabs, with quick buttons beside Full details', async () => {
+  it('opens a selected stock on Full details, with Chart, Alerts and Corporate actions & news tabs and quick buttons', async () => {
     mockApi();
     render(<MarketWatch workspace={asWorkspace(makeWorkspace())} />);
     fireEvent.click((await screen.findByText('AAA')).closest('tr')!);
     const tabs = within(await screen.findByRole('tablist', { name: 'Stock details' }));
-    expect(tabs.getAllByRole('tab').map((t) => t.textContent?.replace(' ●', '').trim())).toEqual(['Chart', 'Alerts', 'Corporate actions & news']);
+    expect(tabs.getAllByRole('tab').map((t) => t.textContent?.replace(' ●', '').trim())).toEqual(['Full details', 'Chart', 'Alerts', 'Corporate actions & news']);
+    expect(tabs.getByRole('tab', { name: 'Full details' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(tabs.getByRole('tab', { name: 'Chart' }));
     expect(screen.queryByTestId('alerts-panel')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Alert' }));
     expect((await screen.findByTestId('alerts-panel')).textContent).toBe('alerts for AAA (id-AAA)');
@@ -424,5 +429,29 @@ describe('MarketWatch · after a reload', () => {
     expect(tr.textContent).toContain('110.00');
     expect(within(tr).getByTitle(/Last price saved by the server/)).toBeTruthy();
     expect(tr.querySelector('.watch-dot.live')).toBeNull();
+  });
+});
+
+describe('MarketWatch · 52-week, relative volume and delivery columns', () => {
+  const blank = { week52_high: null, week52_low: null, week52_reason: null, rel_volume: null, rel_volume_day: null, rel_volume_reason: null, delivery_pct: null, delivery_day: null, delivery_avg: null, delivery_reason: null };
+  it('shows where the price sits in its 52-week range, relative volume and delivery %, and unknown as a dash with the reason', async () => {
+    mockApi({ stats: {
+      'id-AAA': { ...blank, week52_high: '120', week52_low: '80', rel_volume: '2.50', rel_volume_day: '2026-11-20', delivery_pct: '61.3', delivery_day: '2026-11-20', delivery_avg: '45.0' },
+      'id-BBB': { ...blank, week52_reason: 'a split or bonus in the last year may distort the range', rel_volume_reason: 'only 4 earlier sessions stored', delivery_reason: 'no delivery figure stored for this symbol' },
+    } });
+    render(<MarketWatch workspace={asWorkspace(makeWorkspace())} />);
+    const aaa = await tableRow('AAA');
+    await waitFor(() => expect(within(aaa).getByText('50%')).toBeTruthy());
+    expect(within(aaa).getByText('2.5×')).toBeTruthy();
+    expect(within(aaa).getByText('61.3%').getAttribute('title')).toContain('45.0% on average');
+    const bbb = await tableRow('BBB');
+    expect(bbb.querySelector('[title="a split or bonus in the last year may distort the range"]')?.textContent).toBe('—');
+  });
+
+  it('calls a price above the 52-week high a new high', async () => {
+    mockApi({ stats: { 'id-AAA': { ...blank, week52_high: '95', week52_low: '60' } } });
+    render(<MarketWatch workspace={asWorkspace(makeWorkspace())} />);
+    const aaa = await tableRow('AAA');
+    await waitFor(() => expect(within(aaa).getByText('New high')).toBeTruthy());
   });
 });

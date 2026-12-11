@@ -53,9 +53,9 @@ export function MlScreener() {
   ], [activeLenses]);
 
   return (
-    <section aria-label="ML screener" className="mb-page">
+    <section aria-label="Strength ranking" className="mb-page">
       <header className="mb-head">
-        <h3>ML screener</h3>
+        <h3>Strength ranking (screener)</h3>
         <span className="ui-muted">
           {data?.model_version ?? '…'}{data?.as_of ? ` · as of ${formatIST(data.as_of).replace(/, \d\d:\d\d IST$/, '')}` : ''}
         </span>

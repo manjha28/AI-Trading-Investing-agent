@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.models import Instrument, Portfolio
 from app.research_daily import user_universe
-from app.services import research_alerts, research_confidence, research_pipeline
+from app.services import engine_v4, research_alerts, research_confidence, research_pipeline
 from app.services.research_levels import PARAMS
 
 HORIZONS = tuple(PARAMS)            # swing, positional, long_term
@@ -216,11 +216,28 @@ def _radar_reason(h: str, sections: dict[str, Any], level_sets: dict[str, Any], 
     return f"{title}: Not ready ({', '.join(vetoes)})"
 
 
+def _engine(sections: dict[str, Any] | None, v3_for_inst: dict[str, dict[str, Any]], screener_pct: float | None, held: bool, stale: bool) -> dict[str, Any]:
+    """Engine v4 for one stock: one decision and one confidence per horizon, from v1 (assessment), v2 (factor rank), v3 (stock verdict) and the ML screener.
+    Every earlier version keeps running and keeps its own fields on the row; this only adds ``engine``."""
+    sections = sections or {}
+    v1_h = (sections.get("assessment") or {}).get("horizons") or {}
+    factor = (sections.get("factor_rank") or {}).get("horizons") or {}
+    out: dict[str, dict[str, Any]] = {}
+    for h in HORIZONS:
+        v3 = v3_for_inst.get(h)
+        fh = factor.get(h) or {}
+        ml = engine_v4.ml_probability(h, ((v3 or {}).get("confidence") or {}).get("bins"))
+        out[h] = engine_v4.assess(h, v1=v1_h.get(h), v3=v3, factor_pct=fh.get("percentile") if fh.get("status") == "available" else None,
+                                  screener_pct=screener_pct, ml=ml, held=held, stale=stale)
+    return {"version": engine_v4.VERSION, "horizons": out, "headline": engine_v4.headline(out)}
+
+
 def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     verdict_by_instrument: dict[Any, dict[str, str]] = {}
     win_by_instrument: dict[Any, dict[str, dict[str, Any]]] = {}
     v3_by_instrument: dict[Any, dict[str, dict[str, Any]]] = {}
+    eng_v3: dict[Any, dict[str, dict[str, Any]]] = {}        # engine v4 reads the nightly stock verdict whatever the display flag says
     from app.models.stock_verdict import StockVerdict
     latest_day = db.scalar(select(func.max(StockVerdict.as_of)).where(StockVerdict.user_id == user_id))
     if latest_day is not None:
@@ -228,7 +245,10 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             if settings.stock_verdict_enabled:
                 verdict_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = v.verdict
                 v3_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {"verdict": v.verdict, "evidence_score": v.evidence_score, "grade": (v.reasons or {}).get("grade"), "levels": (v.reasons or {}).get("levels")}
-            wc = (v.reasons or {}).get("confidence") or {}
+            rs = v.reasons or {}
+            eng_v3.setdefault(v.instrument_id, {})[v.horizon] = {"verdict": v.verdict, "veto": rs.get("veto"), "evidence": rs.get("evidence") or {"score": v.evidence_score},
+                                                                  "confidence": rs.get("confidence") or {}, "grade": rs.get("grade")}
+            wc = rs.get("confidence") or {}
             if wc.get("line"):                                   # the measured win probability (Phase 7b), whatever the verdict flag says: a number with its sample, never an order
                 win_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {k: wc.get(k) for k in ("line", "band", "band_label", "tooltip", "expected_r", "calibrated", "n_matches", "base_rate_pct")}
     held_info = held_details(db, user_id)
@@ -242,6 +262,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
                 MlScreenerRank.user_id == user_id, MlScreenerRank.scan_date == ml_day,
                 MlScreenerRank.weighting_version == "equal-v1", MlScreenerRank.data_variant == "full")):
             ml_by_instrument[m.instrument_id] = m
+    screener_pct = engine_v4.screener_percentiles((iid, m.rank) for iid, m in ml_by_instrument.items() if m.coverage is not None and float(m.coverage) >= engine_v4.MIN_SCREENER_COVERAGE)
     rows: list[dict[str, Any]] = []
     universe = user_universe(db, user_id)
     last_closes = last_close_dates(db, [i.id for i in universe])
@@ -256,6 +277,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         row["ml_rank"] = ml.rank if ml is not None else None
         if latest is None:
             row.update(bucket="not_enough_data", action="Research for this stock is starting now; it will appear here automatically.", researched_at=None, stale=True, horizons={}, levels={}, researching=True)
+            row["engine"] = _engine(None, eng_v3.get(instrument.id) or {}, screener_pct.get(instrument.id), row["held"], True)
             rows.append(row)
             continue
         run, brief = latest
@@ -314,6 +336,12 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             confidence=research_alerts.headline_confidence(sections) if bucket == "buy" else None,
             data_note=(((sections.get("market_data_recovery") or {}).get("latest_candle") or {}).get("reason") if stale else None),
         )
+        row["engine"] = _engine(sections, eng_v3.get(instrument.id) or {}, screener_pct.get(instrument.id), row["held"], bool(stale or stale_close))
+        eng_buy = [h for h in HORIZONS if row["engine"]["horizons"][h]["decision"] in BUY_VERDICTS]
+        if row["bucket"] in ("buy", "setup_waiting") and not eng_buy:       # engine v4 has the last word on a buy card: a buy signal without enough overall confidence waits on the radar
+            first = next((row["engine"]["horizons"][h] for h in HORIZONS if row["engine"]["horizons"][h]["decision"] == "watch"), None)
+            row["bucket"], row["action"] = "radar", "On radar: a buy signal exists, but the overall confidence is not strong enough yet."
+            row["radar_reasons"] = [f"{h.replace('_', '-').title()}: confidence {row['engine']['horizons'][h]['confidence']}" for h in HORIZONS if row["engine"]["horizons"][h]["confidence"] is not None and row["engine"]["horizons"][h] is first]
         win = row.pop("_win", {})
         for h, hv in row["horizons"].items():
             if isinstance(hv.get("buy_confidence"), dict) and win.get(h):

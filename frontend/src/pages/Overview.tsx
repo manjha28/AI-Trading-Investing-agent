@@ -85,6 +85,27 @@ type RowValuation = {
   day_change_reason: string | null;
 };
 
+/** A single holding above this share of the valued holdings is called out: one bad result in it moves the whole portfolio. */
+export const CONCENTRATION_LIMIT = 25;
+
+/** Holdings above the limit, by share of the holdings whose value is known; holdings with no value are left out and counted, never valued at zero. */
+export function concentration(holdings: { symbol: string; live_valuation: { market_value: string | null } }[]): { over: { symbol: string; pct: number }[]; unvalued: number } {
+  const known = holdings.filter((h) => h.live_valuation.market_value !== null && Number.isFinite(Number(h.live_valuation.market_value)) && Number(h.live_valuation.market_value) > 0);
+  const total = known.reduce((sum, h) => sum + Number(h.live_valuation.market_value), 0);
+  if (!total) return { over: [], unvalued: holdings.length - known.length };
+  const over = known.map((h) => ({ symbol: h.symbol, pct: (Number(h.live_valuation.market_value) / total) * 100 })).filter((h) => h.pct > CONCENTRATION_LIMIT).sort((a, b) => b.pct - a.pct);
+  return { over, unvalued: holdings.length - known.length };
+}
+
+function ConcentrationNote({ holdings }: { holdings: { symbol: string; live_valuation: { market_value: string | null } }[] }) {
+  const { over, unvalued } = concentration(holdings);
+  if (!over.length) return null;
+  return <p className="alerts-notice" role="status">
+    <strong>Concentration:</strong> {over.map((h) => `${h.symbol} is ${Math.round(h.pct)}%`).join(', ')} of your holdings value, above the {CONCENTRATION_LIMIT}% guide. A single result or event in {over.length === 1 ? 'it' : 'them'} would move the whole portfolio.
+    {unvalued > 0 ? ` ${unvalued} holding${unvalued === 1 ? ' has' : 's have'} no current value and ${unvalued === 1 ? 'is' : 'are'} left out of the share.` : ''} Decision support, not investment advice.
+  </p>;
+}
+
 type MappingCandidate = {
   symbol: string;
   security_id: string | null;
@@ -1248,6 +1269,7 @@ export function OverviewPage({ workspace, brokerAccessAllowed = true }: { worksp
 
           <section className="data-section" aria-label="Holdings">
             <div className="section-heading"><div><h2>Holdings</h2><small className="trade-subtext">Quantity and average cost are broker-sourced. Price, value, P&amp;L and day change come from the valuation service.</small></div><span className="section-count">{dhanPortfolio ? `${dhanPortfolio.holdings.length} records` : ''}</span></div>
+            {!dhanLoading && dhanPortfolio?.holdings.length ? <ConcentrationNote holdings={dhanPortfolio.holdings} /> : null}
             {dhanLoading ? <Skeleton width="100%" /> : !dhanPortfolio?.holdings.length ? <div className="table-empty">No Dhan holdings have been synced.</div> : holdingsTable(dhanPortfolio.holdings)}
           </section>
 

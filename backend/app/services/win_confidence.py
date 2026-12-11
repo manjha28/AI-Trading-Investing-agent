@@ -203,7 +203,7 @@ def score(horizon: str, bins: dict[str, str | None], model: dict[str, Any], *, r
             "band_label": band if separating else f"Unproven · {n_raw} similar setups", "expected_r": None if ev is None else round(ev, 3), "data_penalty_applied": bool(required_unknown), "win_definition": win_text,
             "line": f"Measured win rate {pct}% (avg setup {base}%) · based on {n_raw} similar past setups", "tooltip": f"{round(cfg.interval * 100)}% interval {round(lo * 100)}-{round(hi * 100)}%. Win = {win_text}."
             + (f" Matched on: {', '.join(used) or 'nothing (all setups)'}." ) + (" A required input is unknown, so the evidence was halved." if required_unknown else "")
-            + ("" if ev is None else f" Matched setups' average net R {ev:+.2f}."), "model_version": model.get("version"), "validated": separating}
+            + ("" if ev is None else f" Matched setups' average net R {ev:+.2f}."), "model_version": model.get("version"), "validated": separating, "bins": dict(bins)}
 
 
 _MODEL: dict[str, Any] | None = None

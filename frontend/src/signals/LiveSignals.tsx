@@ -7,6 +7,14 @@ import { RejectionsPanel } from './RejectionsPanel';
 import { SignalTimeline } from './SignalTimeline';
 import { Empty, Notice, Pill, Scroll } from './shared';
 import type { InstrumentRow, ScheduleView, SignalRow, StrategyRow } from './types';
+import { tickPrice } from '../lib/formatPrice';
+
+/** NSE prices in 0.05 steps like every other page; any other currency drops the stored trailing zeros (532.75000000 → 532.75). Display only. */
+export function referencePrice(value: string | number | null | undefined, currency: string | null | undefined): string {
+  if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return '—';
+  if ((currency ?? '').toUpperCase() === 'INR') return tickPrice(value);
+  return Number(value).toLocaleString('en-US', { maximumFractionDigits: 8 });
+}
 
 const POLL_MS = 1_500;
 const SCAN_WAIT_MS = 120_000;
@@ -141,7 +149,7 @@ export function LiveSignals({ strategies, instruments = [], onChanged }: { strat
                   <tr className="sl-click" aria-expanded={open === s.id} onClick={() => setOpen(open === s.id ? null : s.id)}>
                     <td>{fmtTime(s.signal_time)}</td><td>{s.symbol}</td><td>{s.strategy_name} v{s.strategy_version}</td>
                     <td className={s.direction === 'long' ? 'sl-pos' : 'sl-neg'}>{s.direction}</td><td>{s.timeframe}</td>
-                    <td className="sl-r">{s.reference_price} {s.currency}</td>
+                    <td className="sl-r">{referencePrice(s.reference_price, s.currency)} {s.currency}</td>
                     <td><LifecycleChip status={s.status} />{s.suppression_reason && <div className="sl-muted">{s.suppression_reason}</div>}</td>
                     <td><FreshnessCell f={s.data_freshness} /></td>
                     <td>{fmtTime(s.expires_at)}</td>
