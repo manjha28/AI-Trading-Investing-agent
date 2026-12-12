@@ -216,7 +216,8 @@ def _radar_reason(h: str, sections: dict[str, Any], level_sets: dict[str, Any], 
     return f"{title}: Not ready ({', '.join(vetoes)})"
 
 
-def _engine(sections: dict[str, Any] | None, v3_for_inst: dict[str, dict[str, Any]], screener_pct: float | None, held: bool, stale: bool) -> dict[str, Any]:
+def _engine(sections: dict[str, Any] | None, v3_for_inst: dict[str, dict[str, Any]], screener_pct: float | None, held: bool, stale: bool,
+            wide: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Engine v4 for one stock: one decision and one confidence per horizon, from v1 (assessment), v2 (factor rank), v3 (stock verdict) and the ML screener.
     Every earlier version keeps running and keeps its own fields on the row; this only adds ``engine``."""
     sections = sections or {}
@@ -227,6 +228,9 @@ def _engine(sections: dict[str, Any] | None, v3_for_inst: dict[str, dict[str, An
         v3 = v3_for_inst.get(h)
         fh = factor.get(h) or {}
         ml = engine_v4.ml_probability(h, ((v3 or {}).get("confidence") or {}).get("bins"))
+        w = (wide or {}).get(h)                       # the wider model (every stock, every sampled week) wins unless only the setup model passed its test
+        if w and (w.get("validated") or not (ml or {}).get("validated")):
+            ml = w
         out[h] = engine_v4.assess(h, v1=v1_h.get(h), v3=v3, factor_pct=fh.get("percentile") if fh.get("status") == "available" else None,
                                   screener_pct=screener_pct, ml=ml, held=held, stale=stale)
     return {"version": engine_v4.VERSION, "horizons": out, "headline": engine_v4.headline(out)}
@@ -266,6 +270,8 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     rows: list[dict[str, Any]] = []
     universe = user_universe(db, user_id)
     last_closes = last_close_dates(db, [i.id for i in universe])
+    from app.services import engine_v4_wide
+    wide_ml = engine_v4_wide.score_universe(db, [i.id for i in universe])   # {} until the wider model has been trained on the server
     completed = last_completed_session(now)
     for instrument in universe:
         latest = research_pipeline.latest_brief(db, user_id, instrument.id)
@@ -277,7 +283,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         row["ml_rank"] = ml.rank if ml is not None else None
         if latest is None:
             row.update(bucket="not_enough_data", action="Research for this stock is starting now; it will appear here automatically.", researched_at=None, stale=True, horizons={}, levels={}, researching=True)
-            row["engine"] = _engine(None, eng_v3.get(instrument.id) or {}, screener_pct.get(instrument.id), row["held"], True)
+            row["engine"] = _engine(None, eng_v3.get(instrument.id) or {}, screener_pct.get(instrument.id), row["held"], True, wide_ml.get(instrument.id))
             rows.append(row)
             continue
         run, brief = latest
@@ -336,7 +342,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             confidence=research_alerts.headline_confidence(sections) if bucket == "buy" else None,
             data_note=(((sections.get("market_data_recovery") or {}).get("latest_candle") or {}).get("reason") if stale else None),
         )
-        row["engine"] = _engine(sections, eng_v3.get(instrument.id) or {}, screener_pct.get(instrument.id), row["held"], bool(stale or stale_close))
+        row["engine"] = _engine(sections, eng_v3.get(instrument.id) or {}, screener_pct.get(instrument.id), row["held"], bool(stale or stale_close), wide_ml.get(instrument.id))
         eng_buy = [h for h in HORIZONS if row["engine"]["horizons"][h]["decision"] in BUY_VERDICTS]
         if row["bucket"] in ("buy", "setup_waiting") and not eng_buy:       # engine v4 has the last word on a buy card: a buy signal without enough overall confidence waits on the radar
             first = next((row["engine"]["horizons"][h] for h in HORIZONS if row["engine"]["horizons"][h]["decision"] == "watch"), None)

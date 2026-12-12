@@ -861,12 +861,12 @@ def _compact_report(report: dict) -> dict:
 @router.get("/engine-model")
 def get_engine_model(_session: UserSession = Depends(require_verified_session)) -> dict:
     """Engine v4: how the one confidence score is built and how its trained model did on its walk-forward test. The model counts only once it passes."""
-    from app.services import engine_v4
+    from app.services import engine_v4, engine_v4_wide
     model = engine_v4.load_model()
     return {"version": engine_v4.VERSION, "weights": engine_v4.WEIGHTS, "labels": engine_v4.PART_LABELS, "min_auc": engine_v4.ML_MIN_AUC,
             "buy_min_confidence": engine_v4.BUY_MIN_CONFIDENCE, "built_at": model.get("built_at"), "sample": model.get("sample"),
             "horizons": {h: {"n": hz.get("n"), "base_rate": hz.get("p0"), "validation": hz.get("validation")} for h, hz in (model.get("horizons") or {}).items()},
-            "disclaimer": DISCLAIMER}
+            "wide": engine_v4_wide.summary(), "disclaimer": DISCLAIMER}
 
 
 @router.get("/daily-report/{instrument_id}")

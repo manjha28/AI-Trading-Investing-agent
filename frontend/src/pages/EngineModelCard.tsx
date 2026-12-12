@@ -3,7 +3,8 @@ import { apiRequest } from '../api';
 
 type Validation = { passed: boolean; auc: number | null; brier: number | null; brier_base_rate: number | null; n_test: number; window: [string, string] | null; note?: string };
 type EngineModel = { version: string; weights: Record<string, number>; labels: Record<string, string>; min_auc: number; buy_min_confidence: number; built_at: string | null;
-  horizons: Record<string, { n: number | null; base_rate: number | null; validation: Validation | null }>; disclaimer: string };
+  horizons: Record<string, { n: number | null; base_rate: number | null; validation: Validation | null }>; disclaimer: string;
+  wide?: { version: string; built_at: string | null; horizons: Record<string, { n: number | null; stocks: number | null; validation: (Validation & { top_decile_win_rate?: number | null; base_rate_tested?: number | null }) | null }> } | null };
 
 const HZ: Record<string, string> = { swing: 'Swing', positional: 'Positional', long_term: 'Long-term' };
 
@@ -25,6 +26,14 @@ export function EngineModelCard() {
         <td>{v?.passed ? 'Used in the score' : 'Learning, not used yet'}</td></tr>; })}</tbody></table></div>
     {Object.values(m.horizons).some((z) => z.validation?.note) && <p className="rt-note">{Object.entries(m.horizons).filter(([, z]) => z.validation?.note).map(([h, z]) => `${HZ[h] ?? h}: ${z.validation?.note}`).join(' ')}</p>}
     <p className="rt-note">Tested walk-forward: each period is predicted by a model trained only on setups that finished before it. {m.built_at ? `Trained ${new Date(m.built_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}.` : ''}</p>
+    <h3>Wider model: every tracked stock, every week</h3>
+    {!m.wide ? <p className="rt-note">Not trained yet. It trains on the server from the stored daily prices of every tracked stock, and counts only for a horizon that passes the same test.</p> : <>
+      <div className="table-scroll"><table><thead><tr><th>Horizon</th><th>Rows</th><th>Stocks</th><th>AUC (needs {m.min_auc})</th><th>Top 10% won</th><th>Status</th></tr></thead>
+        <tbody>{Object.entries(m.wide.horizons).map(([h, z]) => { const v = z.validation; return <tr key={h}><td>{HZ[h] ?? h}</td><td>{z.n?.toLocaleString('en-IN') ?? '—'}</td><td>{z.stocks ?? '—'}</td><td>{v?.auc ?? '—'}</td>
+          <td>{v?.top_decile_win_rate == null ? '—' : `${Math.round(v.top_decile_win_rate * 100)}% vs ${v.base_rate_tested == null ? '—' : Math.round(v.base_rate_tested * 100)}%`}</td>
+          <td>{v?.passed ? 'Used in the score' : 'Learning, not used yet'}</td></tr>; })}</tbody></table></div>
+      <p className="rt-note">A win is beating the median stock that day after costs. Where a horizon passes here, it stands in for the trained model above. Stocks that have since delisted are not in the stored prices, so results may read slightly better than they were.</p>
+    </>}
     <p className="rt-disclaimer">{m.disclaimer}</p>
   </section>;
 }
