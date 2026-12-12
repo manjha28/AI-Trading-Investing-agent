@@ -15,6 +15,7 @@ from app.api.delta_depth import router as delta_depth_router
 from app.api.delta_scanner import router as delta_scanner_router
 from app.api.zone_board import router as zone_board_router
 from app.api.market_watch_stats import router as market_watch_stats_router
+from app.api.multibagger_ml import router as multibagger_ml_router
 from app.api.crypto_zone_board import router as crypto_zone_board_router
 from app.api.delta_research import router as delta_research_router
 from app.api.execution import router as execution_router
@@ -404,6 +405,7 @@ app.include_router(delta_depth_router, prefix="/api/v1")
 app.include_router(delta_scanner_router, prefix="/api/v1")
 app.include_router(zone_board_router, prefix="/api/v1")
 app.include_router(market_watch_stats_router, prefix="/api/v1")
+app.include_router(multibagger_ml_router, prefix="/api/v1")
 app.include_router(crypto_zone_board_router, prefix="/api/v1")
 app.include_router(execution_router, prefix="/api/v1")
 app.include_router(forward_tests_router, prefix="/api/v1")

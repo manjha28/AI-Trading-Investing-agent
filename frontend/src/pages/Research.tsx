@@ -7,6 +7,7 @@ import { DailyReport } from './DailyReport';
 import { Multibagger } from './Multibagger';
 import { MlScreener } from './MlScreener';
 import { EngineModelCard } from './EngineModelCard';
+import { MultibaggerMLCard } from './MultibaggerMLCard';
 import { StockHero } from './StockHero';
 import { StockVerdictPanel } from './StockVerdictPanel';
 import { formatIST } from '../lib/formatIST';
@@ -519,7 +520,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
         <button type="button" className={view === 'screener' ? 'active' : ''} aria-pressed={view === 'screener'} onClick={() => setView('screener')}>Model ranking</button>
       </nav>
       {view === 'today' && <DailyReport onOpen={openStock} />}
-      {view === 'multibagger' && <Multibagger />}
+      {view === 'multibagger' && <><Multibagger /><MultibaggerMLCard /></>}
       {view === 'screener' && <><EngineModelCard /><MlScreener /></>}
       {view === 'stock' && <>
       {backTo && <button type="button" className="rt-back-link" onClick={backTo.onBack}>← Back to {backTo.label}</button>}
