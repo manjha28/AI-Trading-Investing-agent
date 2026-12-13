@@ -13,7 +13,6 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.research_daily import FRESH_HOURS
 from app.services import lab
 from app.services.research_pipeline import latest_brief
 from app.services.research_scoring import COMPONENTS
@@ -39,6 +38,8 @@ def collect_lens_scores(db: Session, user_id: UUID, *, now: datetime | None = No
     than hiding how much of the universe is actually rankable on a given day.
     """
     now = now or datetime.now(timezone.utc)
+    from app.services.research_report import STALE_GRACE, session_cutoff
+    cutoff = session_cutoff(now, STALE_GRACE)
     universe = lab.master_instruments(db, user_id)
     rows: list[LensRow] = []
     for inst in universe:
@@ -53,10 +54,10 @@ def collect_lens_scores(db: Session, user_id: UUID, *, now: datetime | None = No
             comp = components.get(lens) or {}
             scores[lens] = float(comp["score"]) if comp.get("status") == "scored" and comp.get("score") is not None else None
         scored_count = sum(1 for v in scores.values() if v is not None)
-        age_hours = (now - brief.created_at).total_seconds() / 3600.0
+        created = brief.created_at if brief.created_at.tzinfo else brief.created_at.replace(tzinfo=timezone.utc)
         rows.append(LensRow(
             instrument_id=inst.id, symbol=inst.symbol, scores=scores,
             coverage=scored_count / len(LENS_COLUMNS), brief_created_at=brief.created_at,
-            stale=age_hours > FRESH_HOURS,
+            stale=created < cutoff,                     # counted in trading sessions, so a weekend does not make Friday's research stale
         ))
     return rows, len(universe)

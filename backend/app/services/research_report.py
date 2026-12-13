@@ -21,7 +21,7 @@ from app.services import engine_v4, research_alerts, research_confidence, resear
 from app.services.research_levels import PARAMS
 
 HORIZONS = tuple(PARAMS)            # swing, positional, long_term
-STALE_AFTER = timedelta(hours=40)   # a nightly run missed by more than a day is flagged, not trusted silently
+STALE_GRACE = timedelta(hours=8)    # after a session's candle is published the nightly run (16:30 IST) works through the list; until then the previous session's run is still current
 BUCKETS = ("buy", "radar", "hold", "no_new_entry", "stale_data", "not_enough_data")
 BUCKETS_V2 = ("buy", "setup_waiting", "radar", "hold", "no_new_entry", "stale_data", "not_enough_data")      # Nexus v2: "Ready to buy" holds only in-band / enter-now cards
 
@@ -131,6 +131,15 @@ def classify(recs: dict[str, str | None], held: bool, fresh: bool, has_range: bo
             return "hold", "In your portfolio: keep holding, but make no new purchase."
         return "hold", "In your portfolio: keep holding."
     return "no_new_entry", "Do not make a new entry now."
+
+
+def session_cutoff(now: datetime, grace: timedelta = timedelta(0)) -> datetime:
+    """A research run is current when it finished after the newest completed session's candle was published (15:45 IST). Counted in sessions, not hours: weekends and
+    holidays add no session, so Friday evening's run stays current through the weekend and until Monday's nightly run. ``grace`` keeps the previous session's run current
+    for a few hours after the close while the nightly run catches up."""
+    from datetime import time as _t
+    from zoneinfo import ZoneInfo
+    return datetime.combine(last_completed_session(now - grace), _t(15, 45), tzinfo=ZoneInfo("Asia/Kolkata"))
 
 
 def last_completed_session(now: datetime) -> date:
@@ -273,6 +282,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     from app.services import engine_v4_wide
     wide_ml = engine_v4_wide.score_universe(db, [i.id for i in universe])   # {} until the wider model has been trained on the server
     completed = last_completed_session(now)
+    current_cutoff = session_cutoff(now, STALE_GRACE)
     for instrument in universe:
         latest = research_pipeline.latest_brief(db, user_id, instrument.id)
         row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name,
@@ -290,7 +300,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         sections = brief.sections or {}
         finished = run.finished_at or run.started_at
         finished = finished if finished.tzinfo else finished.replace(tzinfo=timezone.utc)
-        stale = now - finished > STALE_AFTER or (sections.get("technicals") or {}).get("status") != "available"
+        stale = finished < current_cutoff or (sections.get("technicals") or {}).get("status") != "available"
         horizons = ((sections.get("assessment") or {}).get("horizons") or {})
         recs = {h: (horizons.get(h) or {}).get("recommendation") for h in HORIZONS}
         close_date = last_closes.get(instrument.id)
@@ -309,7 +319,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             if stale_close and not stale:
                 why = f"the last stored close is {close_date.isoformat() if close_date else 'missing'}, older than the last completed session ({completed.isoformat()}); levels are not built from it"
             else:
-                why = (sections.get("technicals") or {}).get("message") or ((sections.get("market_data_recovery") or {}).get("latest_candle") or {}).get("reason") or "the last research run is too old"
+                why = (sections.get("technicals") or {}).get("message") or ((sections.get("market_data_recovery") or {}).get("latest_candle") or {}).get("reason") or f"the last research run finished before the {current_cutoff.date().isoformat()} session closed"
             row["not_enough_kind"], action = "not_current", f"Not current: {why}" + (" Keep holding; nothing newer to say." if row["held"] else "")
         elif bucket == "not_enough_data":
             blockers = _insufficient_reasons(sections, horizons)

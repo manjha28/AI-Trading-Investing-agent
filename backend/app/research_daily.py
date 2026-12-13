@@ -59,11 +59,16 @@ def user_universe(db: Session, user_id: UUID, *, include_master: bool = True) ->
     return out
 
 
-FRESH_HOURS = 20   # a run newer than this is current; older ones are redone, so a long gap (app closed for days) is caught up automatically
 
 
-def researched_on(db: Session, user_id: UUID, instrument_id: UUID, now: datetime, hours: float = FRESH_HOURS) -> bool:
-    start = now - timedelta(hours=hours)
+def researched_on(db: Session, user_id: UUID, instrument_id: UUID, now: datetime, hours: float | None = None) -> bool:
+    """With ``hours``, a run started within that many hours counts. Without, a run started after the newest completed session's close counts (so a weekend or holiday
+    restart does not redo Friday's research, and each trading evening redoes every stock once)."""
+    if hours is None:
+        from app.services.research_report import session_cutoff
+        start = session_cutoff(now)
+    else:
+        start = now - timedelta(hours=hours)
     return db.scalar(select(InstrumentResearchRun.id).where(
         InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.instrument_id == instrument_id,
         InstrumentResearchRun.status.in_(("complete", "partial", "running")), InstrumentResearchRun.started_at >= start).limit(1)) is not None
@@ -261,7 +266,7 @@ def _radar_pass(now: datetime | None = None) -> dict[str, int]:
 
 async def research_daily_loop() -> None:
     await asyncio.sleep(120)
-    first = True    # on startup always catch up anything older than FRESH_HOURS, even outside the nightly window
+    first = True    # on startup always catch up anything not researched since the last completed session, even outside the nightly window
     while True:
         try:
             if first or due_today(datetime.now(timezone.utc)):
