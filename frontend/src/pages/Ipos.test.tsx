@@ -151,6 +151,20 @@ describe('IPOs page', () => {
     expect(screen.getByText(/not yet checked against NSE's prices for its listing day/)).toBeTruthy();
   });
 
+  it('says when the last listings stored are years old, and keeps them out of the tile average', async () => {
+    const ago = (days: number) => new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+    const fresh = { ...base.groups.listed[0], listing_date: ago(3), outcome: { gain_open_pct: null, gain_close_pct: null, withdrawn: false, day30_close: null, listing_close: null } };
+    const old = { ...base.groups.listed[0], id: 'b1d8a6f0-0000-4000-8000-000000000009', symbol: 'STALEFIX', listing_date: '2023-01-12',
+      outcome: { gain_open_pct: -5, gain_close_pct: -9, withdrawn: false, day30_close: null, listing_close: '91' } };
+    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, listed: [fresh, old] } });
+    render(<IposPage />);
+    const tile = await screen.findByRole('button', { name: 'Last 10 listings: see each one' });
+    expect(tile.textContent).toContain('none from the past year is checked');
+    expect(tile.textContent).not.toContain('-9.0%');
+    fireEvent.click(tile);
+    expect(screen.getByText(/Only 1 of these listed in the past year\. No listing between 12 Jan 2023 and/)).toBeTruthy();
+  });
+
   it('lists issues opening in the next ten days, labels SME ones and says how many open later', async () => {
     const sme = { ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000005', symbol: 'SMEFIX', status: 'upcoming', board: 'sme', subscription: null, verdict: null };
     mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, upcoming: [sme] }, totals: { upcoming_days: 10, upcoming_later: 3 } });

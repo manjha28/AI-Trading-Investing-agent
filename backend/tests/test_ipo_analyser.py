@@ -729,6 +729,17 @@ def test_market_mood_uses_only_listings_checked_on_nses_prices(test_engine):  # 
         assert SV.market_mood(db, today=now.date()) == {"listings": 2, "avg_gain_pct": 20.0}
 
 
+def test_market_mood_leaves_out_listings_older_than_a_year(test_engine):  # noqa: F811
+    """TEST FIXTURE: made-up listings. A listing from 2022 says nothing about today's market, so the mood counts only the past year."""
+    now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        for n, (gain, listed) in enumerate([(12.0, date(2026, 6, 1)), (-40.0, date(2022, 12, 30)), (-30.0, date(2023, 1, 4))]):
+            i = store.upsert_issue(db, {"symbol": f"OLDMOOD{n}", "company_name": f"Oldmood {n} Ltd", "status": "listed", "listing_date": listed}, source="t", now=now)
+            db.add(IpoOutcome(issue_id=i.id, listing_date=listed, gain_close_pct=gain, withdrawn=False, source="dhan_nse", recorded_at=now))
+        db.commit()
+        assert SV.market_mood(db, today=now.date()) == {"listings": 1, "avg_gain_pct": 12.0}
+
+
 class _ZipTransport:
     """TEST FIXTURE: serves one made-up zip whose FIRST file is not the offer document."""
     def __init__(self, data: bytes) -> None:

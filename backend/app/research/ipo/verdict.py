@@ -120,7 +120,7 @@ def market(avg_gain_pct: float | None, listings: int, nifty_30d_pct: float | Non
     known = False
     if avg_gain_pct is not None and listings >= L.market_min_listings:
         known = True
-        parts.append(f"the last {listings} listings closed {avg_gain_pct:+.1f}% on average on their first day")
+        parts.append(f"the last {listings} listings of the past year closed {avg_gain_pct:+.1f}% on average on their first day")
         pts += 1 if avg_gain_pct >= L.market_good_pct else -1 if avg_gain_pct < L.market_bad_pct else 0
     if nifty_30d_pct is not None:
         known = True
@@ -128,7 +128,7 @@ def market(avg_gain_pct: float | None, listings: int, nifty_30d_pct: float | Non
         if nifty_30d_pct <= L.nifty_bad_pct:
             pts -= 1
     if not known:
-        return _layer("market", None, f"Fewer than {L.market_min_listings} recent listings are checked against NSE's prices, and NIFTY's last 30 days are not stored.")
+        return _layer("market", None, f"Fewer than {L.market_min_listings} listings from the past year are checked against NSE's prices, and NIFTY's last 30 days are not stored.")
     pts = max(-1, min(1, pts))
     text = "; ".join(parts)
     return _layer("market", pts, text[0].upper() + text[1:] + ".")

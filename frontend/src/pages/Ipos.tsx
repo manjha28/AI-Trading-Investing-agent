@@ -97,6 +97,8 @@ const toneOfVerdict = (v: Verdict | null): Tone => {
 };
 const todayIST = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 /** Still taking bids: open, and its last bidding day is today or later. The open list also keeps issues closed in the last week until they list. */
+/** The date a year before today (IST): listings older than this say nothing about today's market. */
+export const yearAgoIST = () => new Date(Date.now() + 5.5 * 3600 * 1000 - 365 * 86400 * 1000).toISOString().slice(0, 10);
 const biddingNow = (i: IpoCard) => i.status === 'open' && (!i.close_date || i.close_date >= todayIST());
 const num = (v: string | null | undefined) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
 const gainTone = (v: number | null | undefined) => (v == null ? '' : v > 0 ? 'ipo-up' : v < 0 ? 'ipo-down' : '');
@@ -195,8 +197,10 @@ function Tile({ value, label, sub, tone = '' }: { value: string; label: string; 
 function OpenTiles({ open, listed, onLast10 }: { open: IpoCard[]; listed: IpoCard[]; onLast10: () => void }) {
   const count = (t: Tone) => open.filter((i) => toneOfVerdict(i.verdict) === t).length;
   const last = [...listed].filter((r) => r.listing_date).sort((a, b) => (b.listing_date! > a.listing_date! ? 1 : -1)).slice(0, 10);
-  const recent = last.filter((r) => r.outcome?.gain_close_pct != null);
+  const since = yearAgoIST();
+  const recent = last.filter((r) => r.outcome?.gain_close_pct != null && r.listing_date! >= since);
   const avg = recent.length ? recent.reduce((a, r) => a + (r.outcome!.gain_close_pct as number), 0) / recent.length : null;
+  const stale = last.some((r) => r.listing_date! < since);
   const next = open.map((i) => i.close_date).filter((d): d is string => !!d && d >= todayIST()).sort()[0] ?? null;
   return (
     <div className="ipo-tiles">
@@ -205,7 +209,7 @@ function OpenTiles({ open, listed, onLast10 }: { open: IpoCard[]; listed: IpoCar
       <Tile value={String(count('skip'))} label="Skip" sub="weak demand or red flags" tone="ipo-down" />
       <Tile value={String(count('none'))} label="No verdict yet" sub="waits for bids" />
       <button type="button" className="ipo-tile ipo-tile-link" onClick={onLast10} aria-label="Last 10 listings: see each one">
-        <b className={gainTone(avg)}>{pct(avg, true)}</b><span>Last 10 listings</span><small>{recent.length ? `average close of the ${recent.length} checked · see each one` : 'see each one'}</small>
+        <b className={gainTone(avg)}>{pct(avg, true)}</b><span>Last 10 listings</span><small>{recent.length ? `average close of the ${recent.length} checked${stale ? ' from the past year' : ''} · see each one` : stale ? 'none from the past year is checked · see each one' : 'see each one'}</small>
       </button>
       <Tile value={next ? day(next) : dash} label="Next bidding close" sub={next === todayIST() ? 'today' : 'last day of bidding'} />
     </div>
@@ -555,8 +559,14 @@ function LastListings({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) 
   const up = checked.filter((r) => (r.outcome!.gain_close_pct as number) > 0).length;
   const avg = checked.length ? checked.reduce((a, r) => a + (r.outcome!.gain_close_pct as number), 0) / checked.length : null;
   const waiting = last.length - checked.length - last.filter((r) => r.outcome?.withdrawn).length;
+  const since = yearAgoIST();
+  const old = last.filter((r) => r.listing_date! < since);
+  const fresh = last.length - old.length;
   return (
     <Panel title={`Last ${last.length} listings`} note="newest first · prices as traded on NSE">
+      {old.length > 0 && <p className="ipo-note" role="status">
+        {fresh ? `Only ${fresh} of these listed in the past year.` : 'None of these listed in the past year.'} No listing between {day(old[0].listing_date)} and{' '}
+        {fresh ? day(last[fresh - 1].listing_date) : 'today'} is stored yet, so the rest are old issues and say little about today's market. The IPO history build on the server fills the gap.</p>}
       <div className="ipo-tiles">
         <Tile value={checked.length ? `${up} of ${checked.length}` : dash} label="Closed above issue price" sub="on listing day" tone="ipo-up" />
         <Tile value={pct(avg, true)} label="Average listing-day close" tone={gainTone(avg)} />

@@ -56,6 +56,7 @@ class Layers:
     weak_times: float = 1.0             # final bids: QIB or total below 1x is weak demand (-2) and the verdict is Skip, whatever else says
     doc_good_points: int = 2            # document +1: no red flag and at least this many good points
     market_listings: int = 10           # market mood: average listing-day close of the last this many listings checked on NSE's prices
+    market_window_days: int = 365       # only listings from this many days back count as the market's mood; older ones say nothing about now
     market_min_listings: int = 5
     market_good_pct: float = 15.0       # +1 at or above
     market_bad_pct: float = 0.0         # -1 below

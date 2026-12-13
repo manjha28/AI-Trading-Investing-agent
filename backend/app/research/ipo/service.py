@@ -699,10 +699,11 @@ def _cats_view(snap: IpoSubscriptionSnapshot | None) -> dict[str, Any] | None:
 
 
 def market_mood(db: Session, *, today: date, cfg: IpoConfig = DEFAULT) -> dict[str, Any]:
-    """Average listing-day close of the latest mainboard listings checked against NSE's prices (withdrawals left out), up to cfg.layers.market_listings."""
+    """Average listing-day close of the latest mainboard listings checked against NSE's prices (withdrawals left out), up to cfg.layers.market_listings,
+    and only those listed within cfg.layers.market_window_days: listings from years ago say nothing about today's market."""
     q = (select(IpoOutcome.gain_close_pct).join(IpoIssue, IpoIssue.id == IpoOutcome.issue_id)
          .where(IpoIssue.board == "mainboard", IpoOutcome.source == "dhan_nse", IpoOutcome.withdrawn.is_(False), IpoOutcome.gain_close_pct.is_not(None),
-                IpoOutcome.listing_date <= today)
+                IpoOutcome.listing_date <= today, IpoOutcome.listing_date >= today - timedelta(days=cfg.layers.market_window_days))
          .order_by(IpoOutcome.listing_date.desc()).limit(cfg.layers.market_listings))
     gains = [float(g) for g in db.scalars(q)]
     return {"listings": len(gains), "avg_gain_pct": round(sum(gains) / len(gains), 1) if gains else None}
