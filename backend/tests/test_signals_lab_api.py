@@ -340,7 +340,7 @@ def test_live_signals_are_explainable_deduplicated_and_have_a_lifecycle(client, 
                    long_entry={"type": "group", "op": "and", "children": [
                        {"type": "compare", "left": {"kind": "price", "field": "close"}, "op": "crosses_above", "right": {"kind": "const", "value": 100.5}},
                        {"type": "compare", "left": {"kind": "price", "field": "close"}, "op": ">", "right": {"kind": "indicator", "ref": "e"}}]},
-                   short_entry=None)
+                   short_entry=None, stop={"mode": "percent", "value": 1}, target={"mode": "rr", "value": 2})
     sid = post(client, "/strategies", {"definition": d}, 201).json()["id"]
     assert scan_now(client, engine)["scanned"] == 0                    # suspended strategies are not scanned
     client.post(f"/api/v1/strategies/{sid}/activate", json={}, headers=h(client))
@@ -351,6 +351,9 @@ def test_live_signals_are_explainable_deduplicated_and_have_a_lifecycle(client, 
     s = sigs[0]
     assert s["direction"] == "long" and s["status"] == "ready" and s["symbol"] == "BTC-PERP" and s["strategy_version"] == 1 and s["timeframe"] == "1m"
     assert Decimal(s["reference_price"]) == Decimal("101.0") and s["data_freshness"]["age_minutes"] < 3
+    lv = s["trade_levels"]                                                # deterministic plan, on the 0.01 crypto tick
+    assert (lv["entry"], lv["stop"], lv["target"], lv["reward_risk"]) == ("101", "99.99", "103.02", "2")
+    assert lv["size"]["quantity"] == "10" and lv["size"]["method"] == "fixed_quantity"
     assert any("crosses above" in c["label"] for c in s["conditions_met"]) and s["indicators"]["e"]["value"] is not None
     assert s["rationale"] and s["expires_at"] > s["signal_time"] and "not investment advice" in s["disclaimer"]
     scan_now(client, engine)                                              # same candle again: no duplicate, new -> active

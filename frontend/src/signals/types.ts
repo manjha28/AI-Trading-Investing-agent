@@ -107,7 +107,13 @@ export type SignalRow = {
   id: string; strategy_id: string; strategy_name: string | null; strategy_version: number; instrument_id: string; symbol: string | null; market: Market;
   direction: 'long' | 'short'; status: string; suppression_reason: string | null; timeframe: string;
   signal_time: string; reference_price: string; currency: string | null; indicators: Record<string, Record<string, number | null>>;
-  conditions_met: ConditionDetail[]; conditions_unmet: ConditionDetail[]; option?: OptionDetail | null; rationale: string; data_freshness: Record<string, unknown>; expires_at: string; created_at: string;
+  conditions_met: ConditionDetail[]; conditions_unmet: ConditionDetail[]; option?: OptionDetail | null; trade_levels?: TradeLevels | null; rationale: string; data_freshness: Record<string, unknown>; expires_at: string; created_at: string;
+};
+/** Deterministic plan at signal time (backend services/signal_levels.py). null fields = could not be computed, never zero. */
+export type TradeLevels = {
+  entry: string | null; stop: string | null; target: string | null; risk_per_unit: string | null; reward_risk: string | null;
+  stop_basis: string; target_basis: string; tick?: string | null; note: string | null;
+  size: { method: string; value: string; quantity: string | null; rule: string } | null;
 };
 export type ConditionDetail = { label: string; satisfied: boolean; depth: number; kind: string; left?: number | null; right?: number | null };
 

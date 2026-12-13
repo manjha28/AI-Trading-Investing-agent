@@ -181,6 +181,7 @@ class IntradaySignal(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     option: Mapped[dict | None] = mapped_column(JSON_DOCUMENT)   # selected contract / NO TRADE reasons for options strategies
+    trade_levels: Mapped[dict | None] = mapped_column(JSON_DOCUMENT)  # entry/stop/target/size plan at signal time (services.signal_levels); None = recorded before 0089
 
 
 class OptionContract(Base):

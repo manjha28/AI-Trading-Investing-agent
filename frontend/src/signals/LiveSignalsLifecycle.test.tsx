@@ -156,3 +156,27 @@ describe('timeline and cancel', () => {
     expect(screen.queryByRole('button', { name: 'Cancel signal' })).toBeNull();
   });
 });
+
+describe('trade plan', () => {
+  const plan = { entry: '800.1', stop: '792.1', target: '816.1', risk_per_unit: '8', reward_risk: '2', stop_basis: '1% of entry', target_basis: '2 x the stop distance', tick: '0.05', note: null,
+    size: { method: 'fixed_quantity', value: '10', quantity: '10', rule: 'fixed 10 units' } };
+
+  it('shows stop, target and size in the row and the plan with its basis when opened', async () => {
+    route({ 'GET /signals-lab/signals': [signal({ trade_levels: plan })], 'GET /signals-lab/signals/sig1/events': [] });
+    renderLive();
+    expect(await screen.findByText('792.10')).toBeInTheDocument();
+    expect(screen.getByText('816.10')).toBeInTheDocument();
+    expect(screen.getByText('10 units')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('800.10 INR'));
+    const card = await screen.findByRole('region', { name: 'Trade plan' });
+    expect(within(card).getByText('792.10 · 1% of entry')).toBeInTheDocument();
+    expect(within(card).getByText('8.00 · reward to risk 2')).toBeInTheDocument();
+  });
+
+  it('an older signal without a plan says unknown, never zero', async () => {
+    route({ 'GET /signals-lab/signals': [signal({ trade_levels: null })], 'GET /signals-lab/signals/sig1/events': [] });
+    renderLive();
+    fireEvent.click(await screen.findByText('800.10 INR'));
+    expect(await screen.findByText(/stop, target and size unknown/)).toBeInTheDocument();
+  });
+});

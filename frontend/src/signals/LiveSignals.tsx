@@ -16,6 +16,31 @@ export function referencePrice(value: string | number | null | undefined, curren
   return Number(value).toLocaleString('en-US', { maximumFractionDigits: 8 });
 }
 
+/** Quantity when the rule fixes one, otherwise the short rule (it depends on capital). */
+export function sizeText(s: SignalRow): string {
+  const z = s.trade_levels?.size;
+  if (!z) return '—';
+  return z.quantity ? `${z.quantity} units` : z.rule.split(',')[0];
+}
+
+function TradePlan({ s }: { s: SignalRow }) {
+  const t = s.trade_levels;
+  if (!t) return <p className="sl-muted">Recorded before signals carried a trade plan: stop, target and size unknown.</p>;
+  return (
+    <section className="sl-card" aria-label="Trade plan">
+      <h4>Trade plan (research levels, not orders)</h4>
+      <dl className="sl-dl">
+        <dt>Entry reference</dt><dd>{referencePrice(t.entry, s.currency)}</dd>
+        <dt>Initial stop</dt><dd>{t.stop ? `${referencePrice(t.stop, s.currency)} · ${t.stop_basis}` : `unknown · ${t.stop_basis}`}</dd>
+        <dt>Target</dt><dd>{t.target ? `${referencePrice(t.target, s.currency)} · ${t.target_basis}` : `unknown · ${t.target_basis}`}</dd>
+        <dt>Risk per unit</dt><dd>{t.risk_per_unit ? `${referencePrice(t.risk_per_unit, s.currency)}${t.reward_risk ? ` · reward to risk ${t.reward_risk}` : ''}` : 'unknown'}</dd>
+        <dt>Size</dt><dd>{t.size ? (t.size.quantity ? `${t.size.quantity} units (${t.size.rule})` : t.size.rule) : 'unknown'}</dd>
+      </dl>
+      {t.note && <p className="sl-muted">{t.note}</p>}
+    </section>
+  );
+}
+
 const POLL_MS = 1_500;
 const SCAN_WAIT_MS = 120_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
@@ -115,7 +140,7 @@ export function LiveSignals({ strategies, instruments = [], onChanged }: { strat
         <button type="button" onClick={() => { void load(); loadServerState(); }}>Refresh</button>
         <span className="sl-muted">{active.length} active strateg{active.length === 1 ? 'y' : 'ies'}</span>
       </div>
-      <Notice tone="info">{DISCLAIMER} Signals are evaluated on completed candles from stored 1-minute data; none carry stop or target levels.</Notice>
+      <Notice tone="info">{DISCLAIMER} Signals are evaluated on completed candles from stored 1-minute data; each carries the stop, target and size rule its strategy defines, worked out at the signal candle's close (research levels, not orders).</Notice>
       {error && <Notice tone="bad">{error}</Notice>}
       <p className="sl-muted" aria-label="Server-side scanning status">
         {schedule === null ? 'Server-side scanning status unavailable.' : schedule.scans_enabled
@@ -142,7 +167,7 @@ export function LiveSignals({ strategies, instruments = [], onChanged }: { strat
       ) : (
         <Scroll label="Signals">
           <table className="sl-table">
-            <thead><tr><th>Signal time</th><th>Instrument</th><th>Strategy</th><th>Dir.</th><th>TF</th><th className="sl-r">Reference</th><th>Status</th><th>Data</th><th>Expires</th></tr></thead>
+            <thead><tr><th>Signal time</th><th>Instrument</th><th>Strategy</th><th>Dir.</th><th>TF</th><th className="sl-r">Reference</th><th className="sl-r">Stop</th><th className="sl-r">Target</th><th>Size</th><th>Status</th><th>Data</th><th>Expires</th></tr></thead>
             <tbody>
               {shown.map((s) => (
                 <Fragment key={s.id}>
@@ -150,13 +175,17 @@ export function LiveSignals({ strategies, instruments = [], onChanged }: { strat
                     <td>{fmtTime(s.signal_time)}</td><td>{s.symbol}</td><td>{s.strategy_name} v{s.strategy_version}</td>
                     <td className={s.direction === 'long' ? 'sl-pos' : 'sl-neg'}>{s.direction}</td><td>{s.timeframe}</td>
                     <td className="sl-r">{referencePrice(s.reference_price, s.currency)} {s.currency}</td>
+                    <td className="sl-r">{referencePrice(s.trade_levels?.stop, s.currency)}</td>
+                    <td className="sl-r">{referencePrice(s.trade_levels?.target, s.currency)}</td>
+                    <td>{sizeText(s)}</td>
                     <td><LifecycleChip status={s.status} />{s.suppression_reason && <div className="sl-muted">{s.suppression_reason}</div>}</td>
                     <td><FreshnessCell f={s.data_freshness} /></td>
                     <td>{fmtTime(s.expires_at)}</td>
                   </tr>
                   {open === s.id && (
-                    <tr className="sl-detail"><td colSpan={9}>
+                    <tr className="sl-detail"><td colSpan={12}>
                       <p>{s.rationale}</p>
+                      <TradePlan s={s} />
                       <SignalTimeline signal={s} onUpdated={(u) => { setRows((cur) => cur.map((x) => (x.id === u.id ? { ...x, status: u.status } : x))); onChanged(); }} />
                       {s.option && (
                         <section className="sl-card" aria-label="Option contract">

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.models import Instrument, MarketBar
 from app.models.strategies import IntradaySignal, Strategy, StrategyVersion
 from app.services import signal_lifecycle as lifecycle
+from app.services import signal_levels
 from app.services import intraday_indicators as ti
 from app.services import intraday_validation as iv
 from app.services.bar_quality import DEFAULT_REFUSE_MISSING_PCT, clean_and_validate
@@ -312,7 +313,7 @@ def scan_instrument(db: Session, strategy: Strategy, version: StrategyVersion, d
                                    direction=direction, reason_code=code, recorded_at=now, observed_data_time=observed, reason_detail=detail, payload=payload)
 
     def record(direction: str, signal_time: datetime, price: float, status: str, reason: str | None, code: str | None, met: list, unmet: list, indicators: dict, fresh: dict,
-               text: str, option: dict | None = None):
+               text: str, option: dict | None = None, levels: dict | None = None):
         key = f"{defn.decision_timeframe}:{direction}:{signal_time.isoformat()}:{inst.id}"
         existing = db.scalar(select(IntradaySignal).where(IntradaySignal.strategy_id == strategy.id, IntradaySignal.dedupe_key == key))
         if existing is not None:
@@ -325,7 +326,7 @@ def scan_instrument(db: Session, strategy: Strategy, version: StrategyVersion, d
             user_id=strategy.user_id, strategy_id=strategy.id, strategy_version=version.version, instrument_id=inst.id, market=defn.market, direction=direction,
             status="ready", suppression_reason=None, timeframe=defn.decision_timeframe, signal_time=signal_time, reference_price=Decimal(repr(price)),
             indicators=indicators, conditions_met=met, conditions_unmet=unmet, rationale=text[:500], data_freshness=fresh, dedupe_key=key,
-            expires_at=_expiry(defn, signal_time), created_at=now, updated_at=now, option=option)
+            expires_at=_expiry(defn, signal_time), created_at=now, updated_at=now, option=option, trade_levels=levels)
         lifecycle.create_signal(db, row, state="ready", observed_data_time=signal_time, event_time=now, source=source, strategy_version_id=version.id,
                                 payload={"data_freshness": fresh})
         return row
@@ -358,6 +359,7 @@ def scan_instrument(db: Session, strategy: Strategy, version: StrategyVersion, d
         unmet = [d for d in details if not d["satisfied"]]
         inds = {a.alias: {o: (None if np.isnan(v) else round(float(v), 6)) for o, v in _latest(defn, known, prof, a).items()} for a in defn.indicators}
         price = float(clean["close"].iloc[last])
+        levels = signal_levels.compute(defn, res, last, price, direction)
         text = f"{direction.upper()} on the {defn.decision_timeframe} candle closing {signal_time.isoformat()}: " + "; ".join(d["label"] for d in met if d["kind"] != "group")
         reason = None
         code = None
@@ -389,7 +391,7 @@ def scan_instrument(db: Session, strategy: Strategy, version: StrategyVersion, d
                 option = {"ok": False, "no_trade_reasons": [spot_reason], "candidates": [], "mode": "decision_support_only"}
                 if status == "ready":
                     status, reason, code = "suppressed", "NO TRADE: " + spot_reason, spot_code
-                row = record(direction, signal_time, price, status, reason, code, met, unmet, inds, fresh, text + " | option overlay suppressed: " + spot_reason, option)
+                row = record(direction, signal_time, price, status, reason, code, met, unmet, inds, fresh, text + " | option overlay suppressed: " + spot_reason, option, levels)
                 if row is not None:
                     out.append(row)
                 continue
@@ -406,7 +408,7 @@ def scan_instrument(db: Session, strategy: Strategy, version: StrategyVersion, d
                 status, code = "suppressed", "other"
                 reason = "NO TRADE: " + (sel.no_trade_reasons[0] if sel.no_trade_reasons else "no eligible option contract")
             text += " | " + (sel.why or "")
-        row = record(direction, signal_time, price, status, reason, code, met, unmet, inds, fresh, text, option)
+        row = record(direction, signal_time, price, status, reason, code, met, unmet, inds, fresh, text, option, levels)
         if row is not None:
             out.append(row)
     return out

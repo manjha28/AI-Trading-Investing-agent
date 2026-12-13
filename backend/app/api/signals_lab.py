@@ -787,7 +787,7 @@ def _signal_out(db: Session, x: IntradaySignal) -> dict[str, Any]:
             "instrument_id": str(x.instrument_id), "symbol": inst.symbol if inst else None, "market": x.market, "direction": x.direction, "status": x.status,
             "suppression_reason": x.suppression_reason, "timeframe": x.timeframe, "signal_time": x.signal_time.isoformat(), "reference_price": str(x.reference_price),
             "currency": inst.currency if inst else None, "indicators": x.indicators, "conditions_met": x.conditions_met, "conditions_unmet": x.conditions_unmet,
-            "rationale": x.rationale, "data_freshness": runner.freshness_view(x.data_freshness, _now()), "expires_at": x.expires_at.isoformat(), "created_at": x.created_at.isoformat(), "disclaimer": DISCLAIMER}
+            "rationale": x.rationale, "trade_levels": x.trade_levels, "data_freshness": runner.freshness_view(x.data_freshness, _now()), "expires_at": x.expires_at.isoformat(), "created_at": x.created_at.isoformat(), "disclaimer": DISCLAIMER}
 
 
 @router.post("/signals/scan", status_code=202)
