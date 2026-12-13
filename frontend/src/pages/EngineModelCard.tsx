@@ -4,7 +4,8 @@ import { apiRequest } from '../api';
 type Validation = { passed: boolean; auc: number | null; brier: number | null; brier_base_rate: number | null; n_test: number; window: [string, string] | null; note?: string };
 type EngineModel = { version: string; weights: Record<string, number>; labels: Record<string, string>; min_auc: number; buy_min_confidence: number; built_at: string | null; sample?: { first?: string | null; last?: string | null } | null;
   horizons: Record<string, { n: number | null; base_rate: number | null; validation: Validation | null }>; disclaimer: string;
-  wide?: { version: string; built_at: string | null; horizons: Record<string, { n: number | null; stocks: number | null; validation: (Validation & { top_decile_win_rate?: number | null; base_rate_tested?: number | null }) | null }> } | null };
+  wide?: { version: string; built_at: string | null; sample?: { universe?: string } | null; horizons: Record<string, { n: number | null; stocks: number | null; validation: (Validation & { top_decile_win_rate?: number | null; base_rate_tested?: number | null }) | null;
+    card?: { n: number | null; validation: (Validation & { avg_r_top_decile?: number | null; avg_r_all?: number | null }) | null } }> } | null };
 
 const day = (d: string) => new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
 
@@ -41,6 +42,7 @@ export function EngineModelCard() {
   useEffect(() => { void apiRequest<EngineModel>('/research/engine-model').then(setM).catch(() => setError('The model summary could not be loaded.')); }, []);
   if (error) return <p className="rt-alert" role="alert">{error}</p>;
   if (!m) return null;
+  const hasCard = Object.values(m.wide?.horizons ?? {}).some((z) => z.card);
   return <section className="rt-card" aria-label="How the confidence score is built">
     <h3>How the confidence score is built</h3>
     <ul className="rt-parts">{Object.entries(m.weights).map(([k, w]) => <li key={k}><span>{m.labels[k] ?? k}</span><div className="rt-bar"><i style={{ width: `${w * 100 / 0.3}%` }} /></div><b>{Math.round(w * 100)}%</b></li>)}</ul>
@@ -54,11 +56,13 @@ export function EngineModelCard() {
     <p className="rt-note">Tested walk-forward: each period is predicted by a model trained only on setups that finished before it. {trainingNote(m)}</p>
     <h3>Wider model: every tracked stock, every week</h3>
     {!m.wide ? <p className="rt-note">Not trained yet. It trains on the server from the stored daily prices of every tracked stock, and counts only for a horizon that passes the same test.</p> : <>
-      <div className="table-scroll"><table><thead><tr><th>Horizon</th><th>Rows</th><th>Stocks</th><th>AUC (needs {m.min_auc})</th><th>Top 10% won</th><th>Status</th></tr></thead>
+      <div className="table-scroll"><table><thead><tr><th>Horizon</th><th>Rows</th><th>Stocks</th><th>AUC (needs {m.min_auc})</th><th>Top 10% won</th>{hasCard && <th>Card plan AUC</th>}<th>Status</th></tr></thead>
         <tbody>{Object.entries(m.wide.horizons).map(([h, z]) => { const v = z.validation; return <tr key={h}><td>{HZ[h] ?? h}</td><td>{z.n?.toLocaleString('en-IN') ?? '—'}</td><td>{z.stocks ?? '—'}</td><td>{v?.auc ?? '—'}</td>
           <td>{v?.top_decile_win_rate == null ? '—' : `${Math.round(v.top_decile_win_rate * 100)}% vs ${v.base_rate_tested == null ? '—' : Math.round(v.base_rate_tested * 100)}%`}</td>
+          {hasCard && <td>{z.card?.validation?.auc ?? '—'}</td>}
           <td>{v?.passed ? 'Used in the score' : 'Learning, not used yet'}</td></tr>; })}</tbody></table></div>
-      <p className="rt-note">A win is beating the median stock that day after costs. Where a horizon passes here, it stands in for the trained model above. Stocks that have since delisted are not in the stored prices, so results may read slightly better than they were.</p>
+      <p className="rt-note">A win is beating the median stock that day after costs. Where a horizon passes here, it stands in for the trained model above.{hasCard ? ' Card plan AUC: how well it picks the cards whose plan reached the first target before the stop.' : ''}
+        {m.wide.sample?.universe ? ` Trained on ${m.wide.sample.universe}.` : ' Stocks that have since delisted are not in the stored prices, so results may read slightly better than they were.'}</p>
     </>}
     <p className="rt-disclaimer">{m.disclaimer}</p>
   </section>;

@@ -347,8 +347,12 @@ def score_latest(bars: pd.DataFrame, model: dict[str, Any] | None = None, *, max
 
 def score_universe(db: Any, instrument_ids: Sequence[Any]) -> dict[Any, dict[str, dict[str, Any]]]:
     """Runtime entry for the daily report: the last ~14 months of stored bars for these stocks, scored with the stored wide model. Never raises."""
-    if not load_model().get("horizons"):
+    model = load_model()
+    if not model.get("horizons"):
         return {}
+    if model.get("kind") == "engine-replay":          # 0.3: learnt from the replay of every engine input on past dates; scored with the same feature code
+        from app.research.engine_replay import runtime
+        return runtime.score_universe(db, instrument_ids, model)
     try:
         since = datetime.now(timezone.utc) - timedelta(days=430)
         return score_latest(load_bars(db, instrument_ids, since=since))
@@ -362,5 +366,6 @@ def summary(model: dict[str, Any] | None = None) -> dict[str, Any] | None:
     if not model.get("horizons"):
         return None
     return {"version": model.get("version"), "built_at": model.get("built_at"), "sample": model.get("sample"),
-            "horizons": {h: {"n": hz.get("n"), "stocks": hz.get("stocks"), "base_rate": hz.get("p0"), "validation": hz.get("validation")}
+            "horizons": {h: {"n": hz.get("n"), "stocks": hz.get("stocks"), "base_rate": hz.get("p0"), "validation": hz.get("validation"),
+                             **({"card": {"n": hz["card"].get("n"), "base_rate": hz["card"].get("p0"), "validation": hz["card"].get("validation")}} if hz.get("card") else {})}
                          for h, hz in model["horizons"].items()}}
