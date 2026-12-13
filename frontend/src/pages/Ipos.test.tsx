@@ -77,14 +77,18 @@ describe('IPOs page', () => {
     expect(card.className).not.toContain('ipo-card-small');
   });
 
-  it('keeps issues whose bidding has closed apart from the ones still taking bids', async () => {
+  it('puts issues whose bidding has closed in their own tab until they list', async () => {
     const closedIssue = { ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000009', symbol: 'SHUTFIX', open_date: '2026-01-05', close_date: '2026-01-07', status: 'closed' };
     mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, open: [openIssue, closedIssue] } });
     render(<IposPage />);
-    const closed = await screen.findByRole('region', { name: 'Bidding closed, waiting to list' });
-    expect(within(closed).getByRole('article', { name: 'SHUTFIX IPO' })).toBeTruthy();
-    expect(within(closed).queryByRole('article', { name: 'TESTCO IPO' })).toBeNull();
+    await screen.findByRole('article', { name: 'TESTCO IPO' });
+    expect(screen.queryByRole('article', { name: 'SHUTFIX IPO' })).toBeNull();
+    expect(screen.getByRole('tab', { name: /Open now/ }).textContent).toContain('1');
     expect(screen.getByText('Next bidding close').previousSibling?.textContent).toBe('12 Dec 2099');   // a closed issue's past date is not the next close
+    fireEvent.click(screen.getByRole('tab', { name: /Closed, not listed/ }));
+    const closed = screen.getByRole('region', { name: 'Bidding closed, waiting to list' });
+    expect(within(closed).getByRole('article', { name: 'SHUTFIX IPO' })).toBeTruthy();
+    expect(screen.queryByRole('article', { name: 'TESTCO IPO' })).toBeNull();
   });
 
   it('lists the track record and the yearly tests', async () => {
@@ -191,7 +195,7 @@ describe('IPOs page', () => {
   it('says so when no issue is open', async () => {
     mockApi.mockResolvedValue({ ...base, groups: { open: [], upcoming: [], drhp_filed: [], listed: [] }, model: { state: 'not_trained', reason: 'No model file yet.', validation: null } });
     render(<IposPage />);
-    expect(await screen.findByText('No mainboard issue is open for bidding right now.')).toBeTruthy();
+    expect(await screen.findByText('No mainboard issue is taking bids right now.')).toBeTruthy();
     expect(screen.getByText('Model not trained')).toBeTruthy();
   });
 });

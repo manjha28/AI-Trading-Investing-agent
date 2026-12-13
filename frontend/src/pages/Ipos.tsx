@@ -128,8 +128,11 @@ export function IposPage() {
   const changeTab = (t: string) => { setSelected(null); setTab(t); };
 
   const g = data?.groups;
+  const live = g ? g.open.filter(biddingNow) : [];
+  const done = g ? g.open.filter((i) => !biddingNow(i)) : [];
   const tabs = [
-    { id: 'open', label: 'Open now', count: g?.open.length ?? 0 }, { id: 'upcoming', label: 'Upcoming', count: g?.upcoming.length ?? 0 },
+    { id: 'open', label: 'Open now', count: live.length }, { id: 'closed', label: 'Closed, not listed', count: done.length },
+    { id: 'upcoming', label: 'Upcoming', count: g?.upcoming.length ?? 0 },
     { id: 'last10', label: 'Last 10 listings', count: Math.min(10, g?.listed.length ?? 0) },
     { id: 'drhp_filed', label: 'DRHP filed', count: data?.totals?.drhp_filed ?? g?.drhp_filed.length ?? 0 }, { id: 'listed', label: 'Track record', count: data?.totals?.listed ?? g?.listed.length ?? 0 }, { id: 'model', label: 'Model' },
   ];
@@ -148,27 +151,25 @@ export function IposPage() {
       {data.sources.nse_enabled && data.sources.watch_enabled === false && <Banner tone="info">The IPO watch is switched off on the server (IPO_WATCH_ENABLED), so open issues are only read when the refresh script runs.</Banner>}
       {learning && <p className="ipo-note">Each verdict adds up layers: bids, the offer document, the issue and the market. The trained model is one more layer, and it is shown but not counted until it passes its yearly tests.</p>}
       <Tabs label="IPO lists" items={tabs} active={tab} onChange={changeTab} />
-      {tab === 'open' && (g!.open.length ? (() => {
-        const live = g!.open.filter(biddingNow);
-        const done = g!.open.filter((i) => !biddingNow(i));
+      {tab === 'open' && (() => {
         const card = (i: IpoCard) => <OpenCard key={i.id} issue={i} selected={selected?.id === i.id} onOpen={() => setSelected(selected?.id === i.id ? null : i)} />;
-        const isLive = selected ? live.some((i) => i.id === selected.id) : false;
         return (
           <>
             <OpenTiles open={live} listed={g!.listed} onLast10={() => changeTab('last10')} />
             {live.length ? <div className="ipo-grid">{live.map(card)}</div> : <EmptyState>No mainboard issue is taking bids right now.</EmptyState>}
-            {isLive && detail}
-            {done.length > 0 && (
-              <section className="ipo-closed" aria-label="Bidding closed, waiting to list">
-                <div className="ipo-sech"><h2>Bidding closed, waiting to list</h2><span className="ipo-cnt">{done.length} · final bids, verdict kept for the record</span></div>
-                <div className="ipo-grid">{done.map(card)}</div>
-                {!isLive && detail}
-              </section>
-            )}
+            {done.length > 0 && <p className="ui-muted ipo-small">{done.length} {done.length === 1 ? 'issue has' : 'issues have'} closed and {done.length === 1 ? 'is' : 'are'} waiting to list: see the Closed, not listed tab.</p>}
+            {detail}
           </>
         );
-      })() : <EmptyState>No mainboard issue is open for bidding right now.</EmptyState>)}
-      {tab !== 'open' && tab !== 'model' && detail}
+      })()}
+      {tab === 'closed' && (done.length ? (
+        <section className="ipo-closed" aria-label="Bidding closed, waiting to list">
+          <div className="ipo-sech"><h2>Bidding closed, waiting to list</h2><span className="ipo-cnt">{done.length} · final bids, verdict kept for the record · moves to Last 10 listings on its listing day</span></div>
+          <div className="ipo-grid">{done.map((i) => <OpenCard key={i.id} issue={i} selected={selected?.id === i.id} onOpen={() => setSelected(selected?.id === i.id ? null : i)} />)}</div>
+          {detail}
+        </section>
+      ) : <EmptyState>No mainboard issue has closed and is waiting to list.</EmptyState>)}
+      {tab !== 'open' && tab !== 'closed' && tab !== 'model' && detail}
       {tab === 'upcoming' && <Panel title={`Opening in the next ${data.totals?.upcoming_days ?? 10} days`} note="from NSE's upcoming list">
         <SimpleList label="Upcoming issues" rows={g!.upcoming} onOpen={setSelected} cols={['Board', 'Opens', 'Closes', 'Price band', 'Issue size', 'Layers so far']}
           empty={`No issue on NSE's upcoming list opens in the next ${data.totals?.upcoming_days ?? 10} days. A mainboard issue usually appears there about a week before bidding.`}
