@@ -13,7 +13,7 @@ type Verdict = {
   model_state: string; as_of: string | null; early: boolean | null; held_reason: string | null; p_higher: number | null; expected_gain_pct: number | null;
   rule: { passes: boolean; text: string } | null; decision: Decision | null; lot_value?: string | null;
 };
-type Outcome = { gain_open_pct: number | null; gain_close_pct: number | null; withdrawn: boolean; day30_close: string | null; listing_close: string | null } | null;
+type Outcome = { gain_open_pct: number | null; gain_close_pct: number | null; withdrawn: boolean; day30_close: string | null; listing_close: string | null; note?: string | null } | null;
 export type IpoCard = {
   id: string; symbol: string | null; company_name: string; status: string; board: string; open_date: string | null; close_date: string | null; listing_date: string | null;
   price_low: string | null; price_high: string | null; issue_price: string | null; lot_size: number | null; size_cr: string | null; anchor_cr: string | null;
@@ -24,7 +24,8 @@ type YearTest = { year: number; status: string; train_rows: number; test_rows: n
 type ModelCard = { state: string; reason?: string | null; version?: string; built_at?: string; rows?: number; listed_higher?: number; data_range?: { from: string; to: string } | null;
   validation: { years: YearTest[]; passed: boolean; reason: string | null } | null; weights?: { feature: string; weight: number }[] | null };
 type PageResp = { groups: Record<'open' | 'upcoming' | 'drhp_filed' | 'listed', IpoCard[]>; model: ModelCard;
-  sources: { nse_enabled: boolean; last_bid_reading: string | null; ai_reader: boolean }; disclaimer: string };
+  sources: { nse_enabled: boolean; watch_enabled?: boolean; last_bid_reading: string | null; ai_reader: boolean }; disclaimer: string;
+  totals?: { drhp_filed: number; listed: number } };
 type KeyPoint = { id: string; question: string; answer: string; summary: string; quote: string; page: number | null };
 type Detail = IpoCard & {
   by_day: ({ day: string } & NonNullable<Subscription>)[]; timeline: { what: string; date: string }[];
@@ -71,7 +72,7 @@ export function IposPage() {
   const g = data?.groups;
   const tabs = [
     { id: 'open', label: 'Open now', count: g?.open.length ?? 0 }, { id: 'upcoming', label: 'Upcoming', count: g?.upcoming.length ?? 0 },
-    { id: 'drhp_filed', label: 'DRHP filed', count: g?.drhp_filed.length ?? 0 }, { id: 'listed', label: 'Track record', count: g?.listed.length ?? 0 }, { id: 'model', label: 'Model' },
+    { id: 'drhp_filed', label: 'DRHP filed', count: data?.totals?.drhp_filed ?? g?.drhp_filed.length ?? 0 }, { id: 'listed', label: 'Track record', count: data?.totals?.listed ?? g?.listed.length ?? 0 }, { id: 'model', label: 'Model' },
   ];
   if (error && !data) return <EmptyState action={<Button size="sm" onClick={load}>Retry</Button>}>{error instanceof Error ? error.message : 'The IPO page could not be loaded.'}</EmptyState>;
   if (!data) return <p role="status" aria-busy="true">Loading IPOs…</p>;
@@ -84,6 +85,7 @@ export function IposPage() {
         <Chip tone={data.model.state === 'passed' ? 'positive' : 'caution'} title={data.model.reason ?? undefined}>{data.model.state === 'passed' ? 'Model passed' : data.model.state === 'learning' ? 'Learning mode' : 'Model not trained'}</Chip>
       </header>
       {!data.sources.nse_enabled && <Banner tone="info">Exchange reading is switched off on the server, so the lists only change when the history build runs.</Banner>}
+      {data.sources.nse_enabled && data.sources.watch_enabled === false && <Banner tone="info">The IPO watch is switched off on the server (IPO_WATCH_ENABLED), so open issues are only read when the refresh script runs.</Banner>}
       {learning && <Banner tone="caution">The model has not passed its yearly tests yet. Verdicts below are for reading only and are labelled that way.</Banner>}
       <Tabs label="IPO lists" items={tabs} active={tab} onChange={setTab} />
       {tab === 'open' && (g!.open.length ? <div className="ipo-grid">{g!.open.map((i) => <OpenCard key={i.id} issue={i} onOpen={() => setSelected(i)} />)}</div>
@@ -186,15 +188,17 @@ function TrackRecord({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) =
     return gains.length ? { n: gains.length, up: gains.filter((x) => x > 0).length, mean: gains.reduce((a, b) => a + b, 0) / gains.length } : null;
   }, [rows]);
   if (!rows.length) return <EmptyState>No listed issue is stored yet. The history build on the server fills this list.</EmptyState>;
+  const adjusted = rows.filter((r) => r.outcome?.note).length;
   return (
     <>
       {summary && <p role="status">{summary.up} of {summary.n} listed above the issue price at the first day's close; average {pct(summary.mean, true)}.</p>}
+      {adjusted > 0 && <p className="ui-muted">{adjusted} listing {adjusted === 1 ? 'day is' : 'days are'} not shown: the stored daily prices for {adjusted === 1 ? 'that stock are' : 'those stocks are'} adjusted for a later split or bonus.</p>}
       <table className="ipo-table" aria-label="Track record"><thead><tr><th>Company</th><th>Listed</th><th>Issue price</th><th>QIB</th><th>Total</th><th>Listing-day close</th><th>Gain at close</th><th aria-label="Open" /></tr></thead>
         <tbody>{rows.map((i) => {
           const s = i.subscription?.categories ?? {};
           const g = i.outcome?.gain_close_pct;
           return (<tr key={i.id}><td><strong>{title(i)}</strong></td><td>{i.outcome?.withdrawn ? 'Withdrawn' : day(i.listing_date)}</td><td>{rupees(i.issue_price)}</td>
-            <td>{times(s.qib?.times)}</td><td>{times(s.total?.times)}</td><td>{rupees(i.outcome?.listing_close)}</td>
+            <td>{times(s.qib?.times)}</td><td>{times(s.total?.times)}</td><td title={i.outcome?.note ?? undefined}>{rupees(i.outcome?.listing_close)}</td>
             <td className={g == null ? '' : g > 0 ? 'ipo-up' : 'ipo-down'}>{pct(g, true)}</td><td><Button variant="ghost" size="sm" onClick={() => onOpen(i)}>Details</Button></td></tr>);
         })}</tbody></table>
     </>

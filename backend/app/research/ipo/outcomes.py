@@ -72,8 +72,21 @@ def pct(a: Decimal, b: Decimal) -> float:
     return round(float((a - b) / b * 100), 2)
 
 
+# A first-day open below 40% or above 400% of the issue price has not happened on the mainboard; a candle like that is a price adjusted for a later split or bonus
+# (Dhan's daily history is adjusted), not the listing day as it traded. Such an outcome is kept out of the track record and out of training.
+PLAUSIBLE_OPEN_RATIO = (Decimal("0.4"), Decimal("4"))
+
+
+def plausible(listing_open: Decimal | None, issue_price: Decimal | None) -> bool:
+    if listing_open is None or issue_price is None or issue_price <= 0:
+        return False
+    lo, hi = PLAUSIBLE_OPEN_RATIO
+    return lo <= Decimal(listing_open) / Decimal(issue_price) <= hi
+
+
 def outcome_from_bars(bars: list[MarketBar], listing: date, issue_price: Decimal | None) -> dict[str, Any] | None:
-    """Pure: the outcome from stored candles, or None when the first candle is not on the listing day (a candle within 3 days is accepted for a listing-date slip)."""
+    """Pure: the outcome from stored candles, or None when the first candle is not on the listing day (a candle within 3 days is accepted for a listing-date slip).
+    The gains stay None when the first candle is not plausible against the issue price (see ``plausible``)."""
     if not bars:
         return None
     first = bars[0]
@@ -81,7 +94,7 @@ def outcome_from_bars(bars: list[MarketBar], listing: date, issue_price: Decimal
         return None
     out: dict[str, Any] = {"listing_date": _bar_day(first), "listing_open": Decimal(str(first.open)), "listing_close": Decimal(str(first.close)),
                            "day30_close": Decimal(str(bars[21].close)) if len(bars) > 21 else None, "gain_open_pct": None, "gain_close_pct": None}
-    if issue_price is not None and issue_price > 0:
+    if issue_price is not None and issue_price > 0 and plausible(out["listing_open"], issue_price):
         out["gain_open_pct"] = pct(out["listing_open"], issue_price)
         out["gain_close_pct"] = pct(out["listing_close"], issue_price)
     return out

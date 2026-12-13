@@ -1,0 +1,408 @@
+{
+ "_fixture": "TEST FIXTURE: NSE's own answers for ipo-current-issue, ipo-active-category and ipo-detail, copied on 13 Dec 2026 and trimmed (fewer sub-rows, fewer info rows). Used only to test parsing of the real shapes.",
+ "current": [
+  {
+   "companyName": "Atomberg Technologies Limited",
+   "issueEndDate": "15-Dec-2026",
+   "issuePrice": "Rs.120 to Rs.127",
+   "issueSize": "57736392",
+   "issueStartDate": "11-Dec-2026",
+   "issueType": "Offer for Sale + Fresh Issue",
+   "oldSymbol": null,
+   "orderEndDate": "2026-12-15 00:00:00",
+   "orderStartDate": "2026-12-11 00:00:00",
+   "segment": "Equity",
+   "series": "EQ",
+   "status": "Active",
+   "symbol": "ATOMBERG",
+   "category": "Total",
+   "noOfSharesOffered": "5.7736392E7",
+   "noOfTime": "1.2808296368778984",
+   "noOfsharesBid": "7.3950482E7",
+   "srNo": null,
+   "noOfShareOfferedcons": "5.7736392E7",
+   "noOfSharesBidcons": "1.15184992E8",
+   "noOfTotalMeantcons": "1.9950154141949155",
+   "categorycons": "Total"
+  },
+  {
+   "companyName": "Oravel Stays Limited",
+   "issueEndDate": "15-Dec-2026",
+   "issuePrice": "Rs 12 to Rs.13",
+   "issueSize": "1535867422",
+   "issueStartDate": "11-Dec-2026",
+   "issueType": "Fresh Issue",
+   "oldSymbol": null,
+   "orderEndDate": "2026-12-15 00:00:00",
+   "orderStartDate": "2026-12-11 00:00:00",
+   "segment": "Equity",
+   "series": "EQ",
+   "status": "Active",
+   "symbol": "PRISMOYO",
+   "category": "Total",
+   "noOfSharesOffered": "1.535867422E9",
+   "noOfTime": "0.33412935625116735",
+   "noOfsharesBid": "5.13178393E8",
+   "srNo": null,
+   "noOfShareOfferedcons": "1.535867422E9",
+   "noOfSharesBidcons": "6.1556364E8",
+   "noOfTotalMeantcons": "0.40079217202121237",
+   "categorycons": "Total"
+  }
+ ],
+ "active_category_ATOMBERG": {
+  "dataList": [
+   {
+    "category": "Category",
+    "noOfShareOffered": "No.of shares offered/reserved",
+    "noOfSharesBid": "No. of shares bid for",
+    "noOfTotalMeant": "No. of times of total meant for the category",
+    "srNo": "Sr.No."
+   },
+   {
+    "category": "Qualified Institutional Buyers(QIBs)",
+    "noOfShareOffered": "31307679",
+    "noOfSharesBid": "20636666",
+    "noOfTotalMeant": "0.659156688044489",
+    "srNo": "1"
+   },
+   {
+    "category": "Foreign Institutional Investors(FIIs)",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "20491172",
+    "noOfTotalMeant": "",
+    "srNo": "1(a)"
+   },
+   {
+    "category": "Mutual funds",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "0",
+    "noOfTotalMeant": "",
+    "srNo": "1(c)"
+   },
+   {
+    "category": "Others",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "145494",
+    "noOfTotalMeant": "",
+    "srNo": "1(d)"
+   },
+   {
+    "category": "Non Institutional Investors",
+    "noOfShareOffered": "15653838",
+    "noOfSharesBid": "42884976",
+    "noOfTotalMeant": "2.73958220341874",
+    "srNo": "2"
+   },
+   {
+    "category": "Non Institutional Investors(Bid amount of more than Ten Lakh Rupees)",
+    "noOfShareOffered": "10435892",
+    "noOfSharesBid": "22588150",
+    "noOfTotalMeant": "2.164467589354125",
+    "srNo": "2.1"
+   },
+   {
+    "category": "Corporates",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "95344",
+    "noOfTotalMeant": "",
+    "srNo": "2.1(a)"
+   },
+   {
+    "category": "Individuals(Other than RIIs)",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "22187894",
+    "noOfTotalMeant": "",
+    "srNo": "2.1(b)"
+   },
+   {
+    "category": "Non Institutional Investors(Bid amount of more than Two Lakh Rupees upto Ten Lakh Rupees)",
+    "noOfShareOffered": "5217946",
+    "noOfSharesBid": "20296826",
+    "noOfTotalMeant": "3.8898114315479693",
+    "srNo": "2.2"
+   },
+   {
+    "category": "Individuals(Other than RIIs)",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "20005602",
+    "noOfTotalMeant": "",
+    "srNo": "2.2(b)"
+   },
+   {
+    "category": "Retail Individual Investors(RIIs)",
+    "noOfShareOffered": "10435892",
+    "noOfSharesBid": "51306754",
+    "noOfTotalMeant": "4.916374565777415",
+    "srNo": "3"
+   },
+   {
+    "category": "Cut Off",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "45529238",
+    "noOfTotalMeant": "",
+    "srNo": "3(a)"
+   },
+   {
+    "category": "Price bids",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "5777516",
+    "noOfTotalMeant": "",
+    "srNo": "3(b)"
+   },
+   {
+    "category": "Employees",
+    "noOfShareOffered": "338983",
+    "noOfSharesBid": "356596",
+    "noOfTotalMeant": "1.0519583577937537",
+    "srNo": "4"
+   },
+   {
+    "category": "Cut Off",
+    "noOfShareOffered": "",
+    "noOfSharesBid": "286740",
+    "noOfTotalMeant": "",
+    "srNo": "4(a)"
+   },
+   {
+    "category": "Total",
+    "noOfShareOffered": "5.7736392E7",
+    "noOfSharesBid": "1.15184992E8",
+    "noOfTotalMeant": "1.9950154141949155",
+    "srNo": null
+   }
+  ],
+  "heading": null,
+  "symbol": null,
+  "updateTime": "Updated as on 11-Dec-2026 17:03:00"
+ },
+ "detail_ATOMBERG": {
+  "companyName": "ATOMBERG",
+  "metaInfo": {},
+  "bidDetails": [
+   {
+    "category": "Qualified Institutional Buyers(QIBs)",
+    "noOfSharesOffered": "31307679",
+    "noOfTime": "0.354410686272847",
+    "noOfsharesBid": "11095776",
+    "srNo": "1"
+   },
+   {
+    "category": "Non Institutional Investors",
+    "noOfSharesOffered": "15653838",
+    "noOfTime": "1.7982333789323743",
+    "noOfsharesBid": "28149254",
+    "srNo": "2"
+   },
+   {
+    "category": "Retail Individual Investors(RIIs)",
+    "noOfSharesOffered": "10435892",
+    "noOfTime": "3.3014109383270736",
+    "noOfsharesBid": "34453168",
+    "srNo": "3"
+   },
+   {
+    "category": "Total",
+    "noOfSharesOffered": "5.7736392E7",
+    "noOfTime": "1.2808296368778984",
+    "noOfsharesBid": "7.3950482E7",
+    "srNo": null
+   }
+  ],
+  "issueInfo": {
+   "dataList": [
+    {
+     "title": "Atomberg Technologies Limited",
+     "value": ""
+    },
+    {
+     "title": "Symbol",
+     "value": "ATOMBERG"
+    },
+    {
+     "title": "Issue Period",
+     "value": "11-Dec-2026 to 15-Dec-2026"
+    },
+    {
+     "title": "Issue Size",
+     "value": "\"Initial Public offer comprising of Fresh issue aggregating up to Rs. 4,250 million and Offer for Sale of up to 7,12,25,656 Equity Shares (Including Eligible Employee Reservation portion aggregating up to Rs. 40 million and Anchor reservation portion of 4,69,61,517 Equity Shares)\""
+    },
+    {
+     "title": "Issue Type",
+     "value": "Book Building"
+    },
+    {
+     "title": "Price Range",
+     "value": "Rs. 120 to Rs. 127 per Equity Share"
+    },
+    {
+     "title": "Face Value",
+     "value": "Rs. 10 per Equity Share"
+    },
+    {
+     "title": "Bid Lot",
+     "value": "118 Equity Shares and in multiples thereof"
+    },
+    {
+     "title": "Minimum Order Quantity",
+     "value": "118 Equity Shares"
+    },
+    {
+     "title": "Maximum Subscription Amount for Retail Investor",
+     "value": "\"Rs. 2,00,000\""
+    },
+    {
+     "title": "Ratios / Basis of Issue Price",
+     "value": "https://nsearchives.nseindia.com/content/ipo/RATIOS_ATOMBERG.zip"
+    },
+    {
+     "title": "Red Herring Prospectus",
+     "value": "https://nsearchives.nseindia.com/content/ipo/RHP_ATOMBERG.zip"
+    },
+    {
+     "title": "Bidding Centers",
+     "value": "https://nsearchives.nseindia.com/content/ipo/BIDDING_CENTERS_ATOMBERG.zip"
+    },
+    {
+     "title": "Sample Application Forms",
+     "value": "https://nsearchives.nseindia.com/content/ipo/FORMS_ATOMBERG.zip"
+    },
+    {
+     "title": "Anchor Allocation Report",
+     "value": "https://nsearchives.nseindia.com/content/ipo/ANCHOR_ATOMBERG.zip"
+    },
+    {
+     "title": "Processing of ASBA Applications",
+     "value": "<a href=https://archives.nseindia.com/content/circulars/IPO53197.pdf target=new>NSE Circular on ASBA Application Processing</a>"
+    }
+   ],
+   "symbol": "ATOMBERG"
+  },
+  "activeCat": {
+   "dataList": [
+    {
+     "category": "Category",
+     "noOfShareOffered": "No.of shares offered/reserved",
+     "noOfSharesBid": "No. of shares bid for",
+     "noOfTotalMeant": "No. of times of total meant for the category",
+     "srNo": "Sr.No."
+    },
+    {
+     "category": "Qualified Institutional Buyers(QIBs)",
+     "noOfShareOffered": "31307679",
+     "noOfSharesBid": "20636666",
+     "noOfTotalMeant": "0.659156688044489",
+     "srNo": "1"
+    },
+    {
+     "category": "Foreign Institutional Investors(FIIs)",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "20491172",
+     "noOfTotalMeant": "",
+     "srNo": "1(a)"
+    },
+    {
+     "category": "Mutual funds",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "0",
+     "noOfTotalMeant": "",
+     "srNo": "1(c)"
+    },
+    {
+     "category": "Others",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "145494",
+     "noOfTotalMeant": "",
+     "srNo": "1(d)"
+    },
+    {
+     "category": "Non Institutional Investors",
+     "noOfShareOffered": "15653838",
+     "noOfSharesBid": "42884976",
+     "noOfTotalMeant": "2.73958220341874",
+     "srNo": "2"
+    },
+    {
+     "category": "Non Institutional Investors(Bid amount of more than Ten Lakh Rupees)",
+     "noOfShareOffered": "10435892",
+     "noOfSharesBid": "22588150",
+     "noOfTotalMeant": "2.164467589354125",
+     "srNo": "2.1"
+    },
+    {
+     "category": "Corporates",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "95344",
+     "noOfTotalMeant": "",
+     "srNo": "2.1(a)"
+    },
+    {
+     "category": "Individuals(Other than RIIs)",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "22187894",
+     "noOfTotalMeant": "",
+     "srNo": "2.1(b)"
+    },
+    {
+     "category": "Non Institutional Investors(Bid amount of more than Two Lakh Rupees upto Ten Lakh Rupees)",
+     "noOfShareOffered": "5217946",
+     "noOfSharesBid": "20296826",
+     "noOfTotalMeant": "3.8898114315479693",
+     "srNo": "2.2"
+    },
+    {
+     "category": "Individuals(Other than RIIs)",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "20005602",
+     "noOfTotalMeant": "",
+     "srNo": "2.2(b)"
+    },
+    {
+     "category": "Retail Individual Investors(RIIs)",
+     "noOfShareOffered": "10435892",
+     "noOfSharesBid": "51306754",
+     "noOfTotalMeant": "4.916374565777415",
+     "srNo": "3"
+    },
+    {
+     "category": "Cut Off",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "45529238",
+     "noOfTotalMeant": "",
+     "srNo": "3(a)"
+    },
+    {
+     "category": "Price bids",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "5777516",
+     "noOfTotalMeant": "",
+     "srNo": "3(b)"
+    },
+    {
+     "category": "Employees",
+     "noOfShareOffered": "338983",
+     "noOfSharesBid": "356596",
+     "noOfTotalMeant": "1.0519583577937537",
+     "srNo": "4"
+    },
+    {
+     "category": "Cut Off",
+     "noOfShareOffered": "",
+     "noOfSharesBid": "286740",
+     "noOfTotalMeant": "",
+     "srNo": "4(a)"
+    },
+    {
+     "category": "Total",
+     "noOfShareOffered": "5.7736392E7",
+     "noOfSharesBid": "1.15184992E8",
+     "noOfTotalMeant": "1.9950154141949155",
+     "srNo": null
+    }
+   ],
+   "heading": null,
+   "symbol": null,
+   "updateTime": "Updated as on 11-Dec-2026 17:03:00"
+  }
+ }
+}

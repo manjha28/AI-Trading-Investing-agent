@@ -1,5 +1,6 @@
-"""IPO analyser. TEST FIXTURES ONLY: every company, symbol, number and document line below is made up for these tests and never reaches a runtime path
-(no file here is read by the app; the fake NSE client exists only inside the tests)."""
+"""IPO analyser. TEST FIXTURES ONLY: every company, symbol, number and document line written below is made up for these tests and never reaches a runtime path
+(no file here is read by the app; the fake NSE client exists only inside the tests). fixtures/ipo/nse_ipo_answers_2026_12_13.json holds NSE's own answers, copied
+and trimmed, only to test that the parsers read the real shapes."""
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ FIXTURE_ACTIVE_CATEGORY = {   # TEST FIXTURE: shape of NSE's ipo-active-category
         {"srNo": "4", "category": "Employees", "noOfShareOffered": "10,000", "noOfSharesBid": "30,000", "noOfTotalMeant": "3.00"},
         {"srNo": "", "category": "Total", "noOfShareOffered": "3,510,000", "noOfSharesBid": "74,030,000", "noOfTotalMeant": "21.09"},
     ],
-    "updateTime": "12-Dec-2026 15:00:00",
+    "updateTime": "11-Dec-2026 15:00:00",
 }
 
 
@@ -65,7 +66,7 @@ def test_active_category_answer_parses_with_exchange_times():
     assert cats["bnii"]["times"] == 22.0 and cats["snii"]["times"] == 16.0
     assert cats["retail"]["times"] == 8.0 and cats["total"]["times"] == 21.09
     assert "anchor" not in cats
-    assert P.update_time(FIXTURE_ACTIVE_CATEGORY) == datetime(2026, 12, 12, 15, 0)
+    assert P.update_time(FIXTURE_ACTIVE_CATEGORY) == datetime(2026, 12, 11, 15, 0)
     with pytest.raises(P.FormatUnrecognised):
         P.categories_from_rows([{"category": "Something else", "x": 1}])
 
@@ -284,11 +285,11 @@ def _fake_client(tmp_path, answers: dict[str, Any]) -> PoliteNse:
 
 
 def test_calendar_and_bid_snapshot_cycle(test_engine, tmp_path):  # noqa: F811
-    now = datetime(2026, 12, 12, 9, 35, tzinfo=timezone.utc)     # 15:05 IST on the fixture's last bidding day
-    c = _fake_client(tmp_path, {"ipo-current-issue": [{"symbol": "TESTCO", "companyName": "Testco Fixture Limited", "series": "EQ", "issueStartDate": "10-Dec-2026",
-                                                       "issueEndDate": "12-Dec-2026", "issuePrice": "Rs.200 to Rs.210"},
-                                                      {"symbol": "SMEFIX", "companyName": "Sme Fixture Ltd", "series": "SM", "issueStartDate": "10-Dec-2026",
-                                                       "issueEndDate": "12-Dec-2026", "issuePrice": "Rs.50"}],
+    now = datetime(2026, 12, 11, 9, 35, tzinfo=timezone.utc)     # 15:05 IST on the fixture's last bidding day (a Friday)
+    c = _fake_client(tmp_path, {"ipo-current-issue": [{"symbol": "TESTCO", "companyName": "Testco Fixture Limited", "series": "EQ", "issueStartDate": "09-Dec-2026",
+                                                       "issueEndDate": "11-Dec-2026", "issuePrice": "Rs.200 to Rs.210"},
+                                                      {"symbol": "SMEFIX", "companyName": "Sme Fixture Ltd", "series": "SM", "issueStartDate": "09-Dec-2026",
+                                                       "issueEndDate": "11-Dec-2026", "issuePrice": "Rs.50"}],
                                 "all-upcoming-issues": [], "ipo-active-category": FIXTURE_ACTIVE_CATEGORY})
     with Session(test_engine) as db:
         assert SV.refresh_calendar(db, c, now=now) == {"current": 2, "upcoming": 0, "unrecognised": 0}
@@ -303,7 +304,7 @@ def test_calendar_and_bid_snapshot_cycle(test_engine, tmp_path):  # noqa: F811
         db.commit()
         v = SV.verdict_for(db, issue, None, now=now)
         assert v["model_state"] == "not_trained" and v["p_higher"] is None and v["rule"]["passes"] is True and v["early"] is False
-        late = SV.verdict_for(db, issue, None, now=now + timedelta(hours=2))      # 17:05 IST, still bidding hours, reading 2 hours old
+        late = SV.verdict_for(db, issue, None, now=now + timedelta(minutes=110))  # 16:55 IST, still bidding hours, reading 110 minutes old
         assert late["held_reason"] and "fresh reading" in late["held_reason"] and late["decision"] is None
 
 
@@ -323,7 +324,7 @@ def test_dataset_rows_need_closing_bids_and_an_outcome(test_engine):  # noqa: F8
         b = store.upsert_issue(db, {"symbol": "BFIX", "company_name": "B Fixture Ltd", "status": "listed", "listing_date": date(2025, 4, 6)}, source="t", now=now)
         store.record_snapshot(db, a, {"qib": {"times": 30.0}, "total": {"times": 12.0}, "retail": {"times": 6.0}}, source="nse_detail",
                               taken_at=datetime(2025, 3, 3, 18, 0, tzinfo=timezone.utc), is_final=True, raw={})
-        db.add(IpoOutcome(issue_id=a.id, listing_date=date(2025, 3, 6), issue_price=Decimal("100"), listing_close=Decimal("125"), gain_close_pct=25.0, withdrawn=False,
+        db.add(IpoOutcome(issue_id=a.id, listing_date=date(2025, 3, 6), issue_price=Decimal("100"), listing_open=Decimal("120"), listing_close=Decimal("125"), gain_close_pct=25.0, withdrawn=False,
                           source="dhan", recorded_at=now))
         db.add(IpoOutcome(issue_id=b.id, gain_close_pct=-5.0, withdrawn=False, source="dhan", recorded_at=now))     # no closing bids: left out
         db.commit()
@@ -347,3 +348,111 @@ def test_ipo_routes_need_a_verified_session_and_carry_the_disclaimer(client, tes
     assert one["timeline"][0] == {"what": "Bidding opens", "date": "2099-01-05"} and one["analysis"] is None
     assert one["verdict"]["held_reason"].startswith("No category bids yet")
     assert client.get("/api/v1/ipos/00000000-0000-0000-0000-000000000000").status_code == 404
+
+
+# --- NSE's real answer shapes (TEST FIXTURE copied from NSE on 13 Dec 2026, trimmed) -------------------------------------------------------------------------
+
+def _nse_answers() -> dict[str, Any]:
+    import json
+    from pathlib import Path
+    return json.loads((Path(__file__).parent / "fixtures" / "ipo" / "nse_ipo_answers_2026_12_13.json").read_text())
+
+
+def test_nse_share_counts_in_e_notation_and_the_updated_as_on_stamp_are_read():
+    nse = _nse_answers()
+    assert P.parse_int("5.7736392E7") == 57736392 and P.parse_int("1.535867422E9") == 1535867422 and P.parse_int("7326991.0") == 7326991
+    assert P.update_time(nse["active_category_ATOMBERG"]) == datetime(2026, 12, 11, 17, 3)
+    row = P.issue_fields(nse["current"][0], "open")
+    assert row["shares_offered"] == 57736392 and row["price_high"] == Decimal("127") and row["open_date"] == date(2026, 12, 11)
+
+
+def test_issue_page_gives_lot_size_offer_and_anchor_and_the_consolidated_bids():
+    detail = _nse_answers()["detail_ATOMBERG"]
+    f = P.detail_fields(detail)
+    assert f["lot_size"] == 118 and f["price_high"] == Decimal("127") and f["fresh_cr"] == Decimal("425.00")
+    assert f["ofs_shares"] == 71225656 and f["anchor_shares"] == 46961517
+    assert f["documents"] == [("rhp", "https://nsearchives.nseindia.com/content/ipo/RHP_ATOMBERG.zip")]     # forms, bidding centres and ratios are not offer documents
+    table, stamp = P.detail_categories(detail)
+    cats = P.categories_from_rows(table)
+    assert round(cats["total"]["times"], 4) == 1.995 and round(cats["qib"]["times"], 4) == 0.6592     # consolidated, not the NSE-only 1.28
+    assert stamp == datetime(2026, 12, 11, 17, 3)
+    assert set(cats) == {"qib", "nii", "bnii", "snii", "retail", "employee", "total"}                  # 'Individuals(Other than RIIs)' sub-rows are not retail
+
+
+def test_refresh_open_details_fills_an_open_issue_on_a_sunday(test_engine, tmp_path):  # noqa: F811
+    nse = _nse_answers()
+    now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)                    # Sunday 15:30 IST: no bidding, but Friday's bids are on NSE's page
+    c = _fake_client(tmp_path, {"ipo-current-issue": nse["current"], "all-upcoming-issues": [], "ipo-detail": nse["detail_ATOMBERG"]})
+    with Session(test_engine) as db:
+        SV.refresh_calendar(db, c, now=now)
+        db.query(IpoIssue).filter(IpoIssue.symbol != "ATOMBERG").delete()
+        db.commit()
+        got = SV.refresh_open_details(db, c, now=now)
+        assert got["issues"] == 1 and got["bids"] == 1 and got["documents"] == 1
+        issue = db.query(IpoIssue).filter_by(symbol="ATOMBERG").one()
+        assert issue.lot_size == 118 and issue.fresh_cr == Decimal("425.00")
+        assert issue.issue_size_cr == Decimal("1329.66") and issue.anchor_cr == Decimal("596.41") and issue.ofs_cr == Decimal("904.57")
+        assert "upper price" in issue.sources["issue_size_cr"]["source"]
+        snap = db.query(IpoSubscriptionSnapshot).one()
+        assert store.utc(snap.taken_at) == datetime(2026, 12, 11, 11, 33, tzinfo=timezone.utc) and snap.is_final is False     # NSE's 17:03 IST stamp, not Sunday
+        assert SV.refresh_open_details(db, c, now=now + timedelta(hours=3))["bids"] == 0                                     # the same reading is not stored twice
+        card = SV.page(db, now=now)["groups"]["open"][0]
+        assert card["lot_size"] == 118 and card["size_cr"] == "1329.66" and card["subscription"]["categories"]["retail"]["times"] > 4.9
+        v = card["verdict"]
+        assert v["held_reason"] is None and v["rule"] is not None and v["decision"] is not None     # a weekend never holds the verdict back as stale
+
+
+def test_offer_document_inside_a_zip_is_unpacked_and_the_largest_pdf_is_used():
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("addendum.pdf", b"%PDF-1.4 small")
+        zf.writestr("RHP_TESTCO.pdf", b"%PDF-1.4 " + b"x" * 5000)
+        zf.writestr("readme.txt", b"not a pdf")
+    assert S.pdf_from_zip(buf.getvalue()).startswith(b"%PDF-1.4 xxx")
+    empty = io.BytesIO()
+    with zipfile.ZipFile(empty, "w") as zf:
+        zf.writestr("readme.txt", b"no pdf")
+    with pytest.raises(Exception, match="no PDF"):
+        S.pdf_from_zip(empty.getvalue())
+
+
+def test_listing_prices_adjusted_for_a_later_split_are_not_used():
+    assert outcomes.plausible(Decimal("130"), Decimal("100")) and outcomes.plausible(Decimal("45"), Decimal("100"))
+    assert not outcomes.plausible(Decimal("54.31"), Decimal("1650")) and not outcomes.plausible(Decimal("578.31"), Decimal("1766"))
+    assert not outcomes.plausible(None, Decimal("100"))
+    got = outcomes.outcome_from_bars([_bar(date(2017, 10, 23), "54.31", "55.10")], date(2017, 10, 23), Decimal("1650"))
+    assert got is not None and got["gain_close_pct"] is None and got["gain_open_pct"] is None
+
+
+def test_page_lists_each_group_on_its_own_in_a_few_queries(test_engine):  # noqa: F811
+    from sqlalchemy import event
+    now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        for n in range(450):                                                      # a long draft backlog never crowds out the open and listed issues
+            store.upsert_issue(db, {"company_name": f"Draftfix {n} Ltd", "status": "drhp_filed"}, source="t", now=now)
+        store.upsert_issue(db, {"symbol": "OPENFIX", "company_name": "Openfix Ltd", "status": "open", "open_date": date(2026, 12, 11), "close_date": date(2026, 12, 15),
+                                "price_high": Decimal("127")}, source="t", now=now)
+        for n, (open_, issue_price) in enumerate([("120", "100"), ("54.31", "1650")]):
+            i = store.upsert_issue(db, {"symbol": f"LISTFIX{n}", "company_name": f"Listfix {n} Ltd", "status": "listed", "listing_date": date(2025, 1, 10 + n),
+                                        "issue_price": Decimal(issue_price)}, source="t", now=now)
+            store.record_snapshot(db, i, {"qib": {"times": 20.0}, "total": {"times": 9.0}}, source="nse_detail", taken_at=datetime(2025, 1, 8, 18, tzinfo=timezone.utc),
+                                  is_final=True, raw={"big": "x" * 1000})
+            db.add(IpoOutcome(issue_id=i.id, listing_date=i.listing_date, issue_price=i.issue_price, listing_open=Decimal(open_), listing_close=Decimal(open_),
+                              gain_close_pct=round(float((Decimal(open_) - i.issue_price) / i.issue_price * 100), 2), withdrawn=False, source="dhan", recorded_at=now))
+        db.commit()
+        statements: list[str] = []
+        listener = lambda *a: statements.append(a[2])                      # noqa: E731
+        event.listen(test_engine, "before_cursor_execute", listener)
+        try:
+            body = SV.page(db, now=now)
+        finally:
+            event.remove(test_engine, "before_cursor_execute", listener)
+        g = body["groups"]
+        assert [c["symbol"] for c in g["open"]] == ["OPENFIX"] and len(g["drhp_filed"]) == SV.DRAFTS_ON_PAGE and body["totals"]["drhp_filed"] == 450
+        assert [c["symbol"] for c in g["listed"]] == ["LISTFIX1", "LISTFIX0"]                       # newest listing first
+        bad, good = g["listed"]
+        assert bad["outcome"]["gain_close_pct"] is None and bad["outcome"]["listing_close"] is None and "split or bonus" in bad["outcome"]["note"]
+        assert good["outcome"]["gain_close_pct"] == 20.0 and good["subscription"]["categories"]["qib"]["times"] == 20.0
+        assert len(statements) < 25, len(statements)

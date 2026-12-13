@@ -77,11 +77,40 @@ def offer_documents(c: PoliteNse, *, ttl_hours: float = 20.0) -> Any:
     return c.json_call("ipo_offer_docs", _get(c, ENDPOINTS["offer_docs"], {"index": "equities"}), ttl_hours=ttl_hours)
 
 
+ZIP_MAX_PDF_BYTES = 300 * 1024 * 1024        # an offer document is tens of MB; anything far larger inside a zip is refused, not unpacked
+
+
 def pdf(c: PoliteNse, url: str) -> bytes:
-    """A document on an exchange or SEBI page. Immutable once filed, so it is kept forever."""
+    """A document on an exchange or SEBI page. Immutable once filed, so it is kept forever. NSE publishes offer documents of current issues as a zip holding the PDF:
+    the largest PDF inside is used (the offer document itself; a zip may also hold an addendum)."""
     if not re.match(r"^https://([a-z0-9-]+\.)*(nseindia\.com|nseindia\.in|bseindia\.com|sebi\.gov\.in)/", url):
         raise NseDocumentUnavailable("not an exchange or SEBI address")
-    return c.document(url)
+    content = c.document(url)
+    if content[:4] == b"PK\x03\x04":         # the download helper unpacks a zip's first file itself; a zip that is still a zip is unpacked here
+        return pdf_from_zip(content)
+    if b"%PDF" not in content[:1024]:
+        raise NseDocumentUnavailable("the download is not a PDF")
+    return content
+
+
+def pdf_from_zip(content: bytes) -> bytes:
+    import io
+    import zipfile
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(content))
+    except zipfile.BadZipFile as exc:
+        raise NseDocumentUnavailable("the zip file could not be opened") from exc
+    pdfs = [i for i in zf.infolist() if i.filename.lower().endswith(".pdf") and not i.is_dir()]
+    if not pdfs:
+        raise NseDocumentUnavailable("the zip file holds no PDF")
+    best = max(pdfs, key=lambda i: i.file_size)
+    if best.file_size > ZIP_MAX_PDF_BYTES:
+        raise NseDocumentUnavailable("the PDF inside the zip is too large to read")
+    with zf.open(best) as fh:
+        data = fh.read(ZIP_MAX_PDF_BYTES + 1)
+    if len(data) > ZIP_MAX_PDF_BYTES:
+        raise NseDocumentUnavailable("the PDF inside the zip is too large to read")
+    return data
 
 
 def pdf_links(obj: Any) -> list[str]:

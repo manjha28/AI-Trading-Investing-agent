@@ -3,6 +3,7 @@
 Run from backend/ (deploy/vm/build-ipo-history.sh runs it on the server in the background):
     python scripts/build_ipo_history.py --out /out/ipo_model.json [--start-year 2012] [--end-year 2026] [--no-documents] [--train-only]
     python scripts/build_ipo_history.py --probe [SYMBOL]          # one call to each NSE IPO endpoint; prints what each returned (use this first)
+    python scripts/build_ipo_history.py --refresh-open            # open and upcoming issues now: issue pages (lot, size, documents, latest bids) and their offer documents
 
 What it does, per past mainboard issue in NSE's past-issues list: closing category bids (the NSE issue page, else the Basis of Allotment notice), the red herring
 prospectus read by code (no AI unless --ai), and the listing-day and day-30 prices from Dhan (the owner's Dhan connection, through the app's own history path).
@@ -32,6 +33,7 @@ ap.add_argument("--no-documents", action="store_true", help="skip reading offer 
 ap.add_argument("--ai", action="store_true", help="also ask the AI reader on past documents (uses the Gemini key; off by default for history)")
 ap.add_argument("--train-only", action="store_true", help="skip fetching; train on what is stored")
 ap.add_argument("--probe", nargs="?", const="", default=None, metavar="SYMBOL", help="report what each NSE IPO endpoint returns, then stop")
+ap.add_argument("--refresh-open", action="store_true", help="only the open and upcoming issues: calendar, issue pages, latest bids and their offer documents, then stop")
 args = ap.parse_args()
 
 
@@ -43,6 +45,17 @@ if args.probe is not None:
     c = S.client(budget=20)
     try:
         print(json.dumps(S.probe(c, args.probe or None), indent=1))
+    finally:
+        c.close()
+    sys.exit(0)
+
+if args.refresh_open:
+    c = S.client()
+    try:
+        with Session(engine) as db:
+            log("== calendar: " + json.dumps(SV.refresh_calendar(db, c)))
+            log("== issue pages: " + json.dumps(SV.refresh_open_details(db, c)))
+            log("== offer documents read: " + json.dumps(SV.read_pending_documents(db, c, limit=6, open_only=True)))
     finally:
         c.close()
     sys.exit(0)

@@ -60,12 +60,17 @@ def parse_decimal(text: Any) -> Decimal | None:
     s = str(text).strip().replace(",", "").replace("₹", "").replace("Rs.", "").replace("Rs", "").strip()
     if not s or s in {"-", "--", "NA", "N.A.", "nil", "Nil"}:
         return None
-    if not re.fullmatch(r"-?\d+(\.\d+)?", s):
-        return None
-    try:
-        return Decimal(s)
-    except InvalidOperation:
-        return None
+    if re.fullmatch(r"-?\d+(\.\d+)?", s):
+        try:
+            return Decimal(s)
+        except InvalidOperation:
+            return None
+    if re.fullmatch(r"-?\d+(\.\d+)?[eE][+-]?\d{1,2}", s):      # NSE writes share counts as '5.7736392E7'
+        try:
+            return Decimal(s).quantize(Decimal(1)) if Decimal(s) == Decimal(s).to_integral_value() else Decimal(s)
+        except InvalidOperation:
+            return None
+    return None
 
 
 def parse_int(text: Any) -> int | None:
@@ -209,9 +214,11 @@ def update_time(obj: Any) -> datetime | None:
         return None
     for k, v in obj.items():
         if "update" in k.lower() and isinstance(v, str):
+            m = re.search(r"\d{1,2}-[A-Za-z]{3}-\d{4} \d{1,2}:\d{2}(?::\d{2})?|\d{1,2}-\d{2}-\d{4} \d{1,2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2} \d{1,2}:\d{2}:\d{2}", v)
+            text = m.group(0) if m else v.strip()      # NSE writes 'Updated as on 11-Dec-2026 17:03:00'
             for fmt in ("%d-%b-%Y %H:%M:%S", "%d-%b-%Y %H:%M", "%d-%m-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
                 try:
-                    return datetime.strptime(v.strip().split(" IST")[0], fmt)
+                    return datetime.strptime(text, fmt)
                 except ValueError:
                     continue
     return None
@@ -255,3 +262,71 @@ def issue_fields(row: dict[str, Any], status: str) -> dict[str, Any]:
         "shares_offered": parse_int(row.get("noOfSharesOffered")),
     }
     return out
+
+
+# --- the NSE issue page (api/ipo-detail) -------------------------------------------------------------------------------
+
+_DOC_TITLES = (("draft red herring", "drhp"), ("red herring", "rhp"), ("basis of allotment", "allotment_notice"), ("prospectus", "prospectus"))
+
+
+def _info_rows(data: Any) -> list[tuple[str, str]]:
+    info = data.get("issueInfo") if isinstance(data, dict) else None
+    rows = info.get("dataList") if isinstance(info, dict) else None
+    out: list[tuple[str, str]] = []
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and isinstance(r.get("title"), str) and isinstance(r.get("value"), str):
+            out.append((r["title"].strip(), r["value"].strip().strip('"').strip()))
+    return out
+
+
+def _amount_cr(text: str) -> Decimal | None:
+    """'Rs. 4,250 million' -> 425 (crore); 'Rs. 1,500 crore' / '₹ 1,500 crores' -> 1500. None when no amount with a unit is written."""
+    m = re.search(r"(?:rs\.?|₹|inr)\s*([\d,]+(?:\.\d+)?)\s*(million|mn|crores?|cr|lakhs?|billion)\b", text, flags=re.I)
+    if not m:
+        return None
+    v = parse_decimal(m.group(1))
+    if v is None:
+        return None
+    unit = m.group(2).lower()
+    factor = {"million": Decimal("0.1"), "mn": Decimal("0.1"), "billion": Decimal(100), "lakh": Decimal("0.01"), "lakhs": Decimal("0.01")}.get(unit, Decimal(1))
+    return (v * factor).quantize(Decimal("0.01"))
+
+
+def _shares_after(text: str, pattern: str) -> int | None:
+    m = re.search(pattern + r"[^\d]{0,40}?([\d,]{4,})\s*equity shares", text, flags=re.I)
+    return parse_int(m.group(1)) if m else None
+
+
+def detail_fields(data: Any) -> dict[str, Any]:
+    """What the NSE issue page states about an issue: bid lot, price band, the fresh-issue amount, the shares on sale by existing holders, the anchor portion in shares,
+    and its offer documents by their own titles. A value the page does not state is None (or absent)."""
+    rows = _info_rows(data)
+    out: dict[str, Any] = {"lot_size": None, "price_low": None, "price_high": None, "fresh_cr": None, "ofs_shares": None, "anchor_shares": None, "documents": []}
+    for title, value in rows:
+        t = title.lower()
+        if t == "bid lot" or (out["lot_size"] is None and t.startswith("minimum order")):
+            m = re.match(r"([\d,]+)\s*equity shares", value, flags=re.I)
+            if m:
+                out["lot_size"] = parse_int(m.group(1))
+        elif t == "price range":
+            out["price_low"], out["price_high"] = parse_price_band(value.split("per")[0])
+        elif t == "issue size":
+            fresh = re.search(r"fresh issue[^.;]*?(?:rs\.?|₹|inr)\s*[\d,.]+\s*(?:million|mn|crores?|cr|lakhs?|billion)", value, flags=re.I)
+            out["fresh_cr"] = _amount_cr(fresh.group(0)) if fresh else None
+            out["ofs_shares"] = _shares_after(value, r"offer for sale of (?:up to|upto)?")
+            out["anchor_shares"] = _shares_after(value, r"anchor (?:investor )?(?:reservation )?portion of (?:up to|upto)?")
+        for needle, kind in _DOC_TITLES:
+            if needle in t and re.match(r"^https://", value):
+                out["documents"].append((kind, value))
+                break
+    return out
+
+
+def detail_categories(data: Any) -> tuple[list[dict[str, Any]] | None, datetime | None]:
+    """The consolidated (all exchanges) category table on the NSE issue page and its own update time. The page also holds an NSE-only table ('bidDetails'), which is
+    not used when the consolidated one is there, because the published subscription figures are the consolidated ones."""
+    if isinstance(data, dict) and isinstance(data.get("activeCat"), dict):
+        table = find_category_table(data["activeCat"])
+        if table:
+            return table, update_time(data["activeCat"])
+    return find_category_table(data), update_time(data) if isinstance(data, dict) else None

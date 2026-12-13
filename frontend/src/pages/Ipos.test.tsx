@@ -84,6 +84,21 @@ describe('IPOs page', () => {
     expect(screen.getByText('Return on net worth').nextSibling?.textContent).toBe('—');
   });
 
+  it('leaves out listing days priced after a split and says so, and warns when the IPO watch is off', async () => {
+    const adjusted = { ...base.groups.listed[0], id: 'b1d8a6f0-0000-4000-8000-000000000003', symbol: 'SPLITFIX',
+      outcome: { gain_open_pct: null, gain_close_pct: null, withdrawn: false, day30_close: null, listing_close: null,
+        note: 'The stored daily prices for this stock are adjusted for a later split or bonus, so its listing day is not shown.' } };
+    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, listed: [...base.groups.listed, adjusted] }, sources: { ...base.sources, watch_enabled: false },
+      totals: { drhp_filed: 450, listed: 2 } });
+    render(<IposPage />);
+    await screen.findByRole('article', { name: 'TESTCO IPO' });
+    expect(screen.getByText(/IPO watch is switched off/)).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /DRHP filed/ }).textContent).toContain('450');
+    fireEvent.click(screen.getByRole('tab', { name: /Track record/ }));
+    expect(screen.getByText(/1 of 1 listed above/)).toBeTruthy();
+    expect(screen.getByText(/1 listing day is not shown/)).toBeTruthy();
+  });
+
   it('says so when no issue is open', async () => {
     mockApi.mockResolvedValue({ ...base, groups: { open: [], upcoming: [], drhp_filed: [], listed: [] }, model: { state: 'not_trained', reason: 'No model file yet.', validation: null } });
     render(<IposPage />);

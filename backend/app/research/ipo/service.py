@@ -13,8 +13,8 @@ from typing import Any
 from uuid import UUID
 
 import pandas as pd
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, defer
 
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
 from app.research.ipo import DISCLAIMER, allotment, documents as D, model as M, outcomes, parse as P, pdftext, reader, sources as S, store
@@ -54,7 +54,7 @@ def refresh_calendar(db: Session, c: PoliteNse, *, now: datetime | None = None) 
 
 
 def _categories_from(data: Any) -> dict[str, dict[str, Any]] | None:
-    table = P.find_category_table(data)
+    table, _ = P.detail_categories(data)
     if not table:
         return None
     try:
@@ -102,6 +102,8 @@ def find_documents(db: Session, c: PoliteNse, issue: IpoIssue, *, detail_data: A
             detail_data = S.detail(c, issue.symbol, issue.series)
         except NseDocumentUnavailable:
             detail_data = None
+    if detail_data is not None:
+        found.extend(P.detail_fields(detail_data)["documents"])         # the issue page names its offer documents (NSE serves them as zip files)
     for url in S.pdf_links(detail_data) if detail_data is not None else []:
         kind = S.document_kind(url) or _kind_near(detail_data, url)
         if kind:
@@ -116,7 +118,7 @@ def find_documents(db: Session, c: PoliteNse, issue: IpoIssue, *, detail_data: A
                     if kind:
                         found.append((kind, url))
     new = 0
-    for kind, url in found:
+    for kind, url in dict.fromkeys(found):
         if db.scalar(select(IpoDocument.id).where(IpoDocument.issue_id == issue.id, IpoDocument.kind == kind, IpoDocument.url == url)):
             continue
         db.add(IpoDocument(issue_id=issue.id, kind=kind, url=url, status="pending"))
@@ -153,6 +155,75 @@ def _kind_near(data: Any, url: str) -> str | None:
                 walk(v)
     walk(data)
     return hit
+
+
+CRORE = Decimal(10_000_000)
+
+
+def apply_detail(issue: IpoIssue, data: Any, *, now: datetime) -> list[str]:
+    """Fills what the NSE issue page states and the issue does not have yet: bid lot, price band, fresh issue, the sale by existing holders, the anchor portion and the
+    issue size. Rupee amounts that the page gives in shares are worked out here at the upper price (shares x upper price), and the source says so. Returns the fields set."""
+    f = P.detail_fields(data)
+    stamp = now.isoformat(timespec="seconds")
+    sources = dict(issue.sources or {})
+    done: list[str] = []
+
+    def put(field: str, value: Any, source: str) -> None:
+        if value is None or getattr(issue, field) is not None:
+            return
+        setattr(issue, field, value)
+        sources[field] = {"source": source, "at": stamp}
+        done.append(field)
+
+    put("lot_size", f["lot_size"], "nse_detail (bid lot)")
+    put("price_low", f["price_low"], "nse_detail (price range)")
+    put("price_high", f["price_high"], "nse_detail (price range)")
+    put("fresh_cr", f["fresh_cr"], "nse_detail (issue size text)")
+    hi = issue.price_high
+    if hi is not None and hi > 0:
+        if f["ofs_shares"]:
+            put("ofs_cr", (Decimal(f["ofs_shares"]) * hi / CRORE).quantize(Decimal("0.01")), "nse_detail (shares on sale x upper price)")
+        if f["anchor_shares"]:
+            put("anchor_cr", (Decimal(f["anchor_shares"]) * hi / CRORE).quantize(Decimal("0.01")), "nse_detail (anchor portion shares x upper price)")
+        if f["anchor_shares"] and issue.shares_offered:
+            put("issue_size_cr", (Decimal(issue.shares_offered + f["anchor_shares"]) * hi / CRORE).quantize(Decimal("0.01")),
+                "nse_detail ((shares offered + anchor portion) x upper price)")
+        elif f["fresh_cr"] is not None and (f["ofs_shares"] or "offer for sale" not in str(data).lower()):
+            put("issue_size_cr", (f["fresh_cr"] + (Decimal(f["ofs_shares"]) * hi / CRORE if f["ofs_shares"] else Decimal(0))).quantize(Decimal("0.01")),
+                "nse_detail (fresh issue + shares on sale x upper price)")
+    if done:
+        issue.sources = sources
+    return done
+
+
+def refresh_open_details(db: Session, c: PoliteNse, *, now: datetime | None = None) -> dict[str, Any]:
+    """For every open, upcoming or just-closed mainboard issue: its NSE issue page, which holds the bid lot, the issue size text, the offer documents and the latest
+    consolidated category bids with NSE's own update time. Works on any day: on a weekend it stores Friday's closing reading, stamped with NSE's time, once."""
+    now = now or datetime.now(timezone.utc)
+    local = now_ist(now)
+    out: dict[str, Any] = {"issues": 0, "filled": 0, "bids": 0, "documents": 0}
+    q = select(IpoIssue).where(IpoIssue.board == "mainboard", IpoIssue.symbol.is_not(None),
+                               or_(IpoIssue.status.in_(("open", "upcoming")), and_(IpoIssue.status == "closed", IpoIssue.close_date >= local.date() - timedelta(days=4))))
+    for issue in list(db.scalars(q)):
+        try:
+            data = S.detail(c, issue.symbol or "", issue.series, ttl_hours=0.9 if issue.status == "open" else 6.0)
+        except NseDocumentUnavailable:
+            continue
+        if not isinstance(data, dict):
+            continue
+        out["issues"] += 1
+        out["filled"] += len(apply_detail(issue, data, now=now))
+        if issue.status in {"open", "closed"} and not (issue.open_date and local.date() < issue.open_date):
+            table, stamp = P.detail_categories(data)
+            cats = _categories_from(data) if table else None
+            if cats and stamp is not None:
+                taken = stamp.replace(tzinfo=IST)
+                after_close = issue.close_date is not None and taken.date() >= issue.close_date and taken.time() >= time(17, 0)
+                if store.record_snapshot(db, issue, cats, source="nse_live", taken_at=taken, is_final=after_close, raw=data.get("activeCat") or {}, now=now):
+                    out["bids"] += 1
+        out["documents"] += find_documents(db, c, issue, detail_data=data)
+        db.commit()
+    return out
 
 
 def read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime | None = None, use_ai: bool = True, ai_call: Any = None) -> str:
@@ -215,11 +286,15 @@ def _ofs_share(issue: IpoIssue | None) -> float | None:
     return round(float(issue.ofs_cr / total * 100), 1) if total > 0 else None
 
 
-def read_pending_documents(db: Session, c: PoliteNse, *, limit: int = 3, now: datetime | None = None) -> dict[str, int]:
-    """Reads up to ``limit`` pending documents of open, upcoming or just-closed mainboard issues (newest first)."""
+def read_pending_documents(db: Session, c: PoliteNse, *, limit: int = 3, now: datetime | None = None, open_only: bool = False) -> dict[str, int]:
+    """Reads up to ``limit`` pending offer documents of mainboard issues, open and upcoming issues first, then the newest. ``open_only`` keeps to open, upcoming and
+    just-closed issues."""
     out = {"read": 0, "failed": 0}
-    q = (select(IpoDocument).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id)
-         .where(IpoDocument.status == "pending", IpoIssue.board == "mainboard").order_by(IpoIssue.open_date.desc().nulls_last()).limit(limit))
+    live = IpoIssue.status.in_(("open", "upcoming", "closed"))
+    q = select(IpoDocument).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id).where(IpoDocument.status == "pending", IpoIssue.board == "mainboard")
+    if open_only:
+        q = q.where(live, IpoDocument.kind != "allotment_notice")
+    q = q.order_by(live.desc(), IpoIssue.open_date.desc().nulls_last()).limit(limit)
     for doc in list(db.scalars(q)):
         status = read_document(db, c, doc, now=now)
         out["read" if status == "read" else "failed"] += 1
@@ -266,41 +341,90 @@ def best_analysis(db: Session, issue_id: UUID) -> tuple[IpoDocument, IpoDocument
                       .where(IpoDocument.issue_id == issue_id, IpoDocument.kind.in_(DOC_PREFERENCE))).all()
     if not rows:
         return None
-    rows = sorted(rows, key=lambda r: (DOC_PREFERENCE.index(r[0].kind), -r[1].built_at.timestamp()))
+    rows = sorted(rows, key=lambda r: (DOC_PREFERENCE.index(r[0].kind), -store.utc(r[1].built_at).timestamp()))
     return rows[0][0], rows[0][1]
+
+
+def flags_by_issue(db: Session, issue_ids: list[UUID]) -> dict[UUID, list[dict[str, Any]]]:
+    """The flags of each issue's best-read offer document (red herring before prospectus before draft, newest reading first), in one query."""
+    if not issue_ids:
+        return {}
+    rows = db.execute(select(IpoDocument.issue_id, IpoDocument.kind, IpoDocumentAnalysis.flags, IpoDocumentAnalysis.built_at)
+                      .join(IpoDocumentAnalysis, IpoDocumentAnalysis.document_id == IpoDocument.id)
+                      .where(IpoDocument.issue_id.in_(issue_ids), IpoDocument.kind.in_(DOC_PREFERENCE))).all()
+    best: dict[UUID, tuple[tuple[int, float], list[dict[str, Any]]]] = {}
+    for issue_id, kind, flags, built in rows:
+        key = (DOC_PREFERENCE.index(kind), -store.utc(built).timestamp())
+        if issue_id not in best or key < best[issue_id][0]:
+            best[issue_id] = (key, list(flags or []))
+    return {k: v[1] for k, v in best.items()}
+
+
+def latest_snapshots(db: Session, issue_ids: list[UUID], *, final_only: bool = False) -> dict[UUID, IpoSubscriptionSnapshot]:
+    """The latest bid reading of each issue, in one query, without the stored raw answers (which can be large)."""
+    if not issue_ids:
+        return {}
+    q = select(IpoSubscriptionSnapshot).options(defer(IpoSubscriptionSnapshot.raw)).where(IpoSubscriptionSnapshot.issue_id.in_(issue_ids))
+    if final_only:
+        q = q.where(IpoSubscriptionSnapshot.is_final.is_(True))
+    out: dict[UUID, IpoSubscriptionSnapshot] = {}
+    for snap in db.scalars(q):
+        have = out.get(snap.issue_id)
+        if have is None or store.utc(snap.taken_at) > store.utc(have.taken_at):
+            out[snap.issue_id] = snap
+    return out
 
 
 def size_cr(issue: IpoIssue) -> Decimal | None:
     if issue.issue_size_cr is not None:
         return issue.issue_size_cr
     price = issue.issue_price or issue.price_high
-    if issue.shares_offered and price:
-        return (Decimal(issue.shares_offered) * price / Decimal(10_000_000)).quantize(Decimal("0.01"))
-    return None
+    if issue.shares_offered and price and issue.status in {"listed", "withdrawn"}:
+        return (Decimal(issue.shares_offered) * price / CRORE).quantize(Decimal("0.01"))
+    return None                     # an open issue's bid-table share count leaves out the anchor portion, so it is not an issue size
 
 
-def issue_features(db: Session, issue: IpoIssue, snap: IpoSubscriptionSnapshot | None) -> dict[str, float]:
-    a = best_analysis(db, issue.id)
-    analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
-    return M.feature_row(categories=snap.categories if snap else {}, open_date=issue.open_date, size_cr=size_cr(issue),
-                         nifty_30d_pct=outcomes.nifty_change_before(db, issue.open_date), analysis=analysis)
+def issue_features(db: Session, issue: IpoIssue, snap: IpoSubscriptionSnapshot | None, *, analysis: dict[str, Any] | None | bool = False,
+                   nifty: dict[Any, float | None] | None = None) -> dict[str, float]:
+    if analysis is False:
+        a = best_analysis(db, issue.id)
+        analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
+    if nifty is not None:
+        if issue.open_date not in nifty:
+            nifty[issue.open_date] = outcomes.nifty_change_before(db, issue.open_date)
+        n30 = nifty[issue.open_date]
+    else:
+        n30 = outcomes.nifty_change_before(db, issue.open_date)
+    return M.feature_row(categories=snap.categories if snap else {}, open_date=issue.open_date, size_cr=size_cr(issue), nifty_30d_pct=n30,
+                         analysis=analysis if isinstance(analysis, dict) else None)
+
+
+def outcome_ok(out: IpoOutcome, issue: IpoIssue) -> bool:
+    """A Dhan outcome counts only when its first candle is plausible against the issue price (see outcomes.plausible); an exchange-recorded withdrawal always counts."""
+    if out.withdrawn:
+        return True
+    return out.source != "dhan" or outcomes.plausible(out.listing_open, out.issue_price or issue.issue_price)
 
 
 def dataset(db: Session) -> pd.DataFrame:
-    """One row per listed (or withdrawn) mainboard issue with closing category bids and a known outcome."""
+    """One row per listed (or withdrawn) mainboard issue with closing category bids and a known, plausible outcome."""
     rows: list[dict[str, Any]] = []
-    q = select(IpoIssue, IpoOutcome).join(IpoOutcome, IpoOutcome.issue_id == IpoIssue.id).where(IpoIssue.board == "mainboard")
-    for issue, out in db.execute(q):
+    pairs = list(db.execute(select(IpoIssue, IpoOutcome).join(IpoOutcome, IpoOutcome.issue_id == IpoIssue.id).where(IpoIssue.board == "mainboard")))
+    finals = latest_snapshots(db, [i.id for i, _ in pairs], final_only=True)
+    nifty: dict[Any, float | None] = {}
+    for issue, out in pairs:
+        if not outcome_ok(out, issue):
+            continue
         if out.withdrawn:
             y, gain = 0, 0.0
         elif out.gain_close_pct is None:
             continue
         else:
             y, gain = int(out.gain_close_pct > 0), float(out.gain_close_pct)
-        snap = store.latest_snapshot(db, issue.id, final_only=True)
+        snap = finals.get(issue.id)
         if snap is None:
             continue
-        feats = issue_features(db, issue, snap)
+        feats = issue_features(db, issue, snap, nifty=nifty)
         listed_on = out.listing_date or issue.listing_date or issue.close_date
         if listed_on is None:
             continue
@@ -319,11 +443,14 @@ def _cats_view(snap: IpoSubscriptionSnapshot | None) -> dict[str, Any] | None:
             "categories": {k: v for k, v in snap.categories.items() if k in P.CATEGORIES}}
 
 
-def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now: datetime | None = None, cfg: IpoConfig = DEFAULT) -> dict[str, Any]:
+def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now: datetime | None = None, cfg: IpoConfig = DEFAULT,
+                snap: IpoSubscriptionSnapshot | None | bool = False, nifty: dict[Any, float | None] | None = None) -> dict[str, Any]:
     """The verdict panel: model state, chance, expected gain, allotment chance, expected value, verdict and reasons. Held back with a reason when the bids are stale or missing."""
     now = now or datetime.now(timezone.utc)
     local = now_ist(now)
-    snap = store.latest_snapshot(db, issue.id)
+    if snap is False:
+        snap = store.latest_snapshot(db, issue.id)
+    assert snap is None or isinstance(snap, IpoSubscriptionSnapshot)
     state = (doc or {}).get("state", "not_trained")
     out: dict[str, Any] = {"model_state": state, "as_of": store.utc(snap.taken_at).isoformat() if snap else None, "early": None, "held_reason": None,
                            "p_higher": None, "expected_gain_pct": None, "rule": None, "decision": None}
@@ -331,20 +458,21 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
         out["held_reason"] = "SME issues are not analysed."
         return out
     if snap is None:
-        out["held_reason"] = "No category bids yet: the verdict comes once bidding opens." if issue.status in {"upcoming", "drhp_filed"} else "No category bids are stored for this issue."
+        out["held_reason"] = ("No category bids yet: the verdict comes once bidding opens." if issue.status in {"upcoming", "drhp_filed"}
+                              else "No category bids are stored for this issue yet. They are read from NSE's issue page on the next IPO check.")
         return out
-    bidding_now = issue.status == "open" and issue.close_date is not None and local.date() <= issue.close_date and time(9, 0) <= local.time() <= time(17, 30)
+    bidding_now = issue.status == "open" and issue.close_date is not None and local.weekday() < 5 and local.date() <= issue.close_date and time(10, 0) <= local.time() <= time(17, 0)
     if bidding_now and (now - store.utc(snap.taken_at)) > timedelta(minutes=cfg.decision.stale_minutes):
         out["held_reason"] = f"Bids were last read at {store.utc(snap.taken_at).astimezone(IST):%d %b %H:%M} IST, more than {cfg.decision.stale_minutes} minutes ago; the verdict waits for a fresh reading."
         return out
     taken_local = store.utc(snap.taken_at).astimezone(IST)
     out["early"] = bool(not snap.is_final and issue.close_date is not None and (taken_local.date() < issue.close_date or taken_local.hour < cfg.decision.verdict_hour_ist))
-    feats = issue_features(db, issue, snap)
+    a = best_analysis(db, issue.id)
+    feats = issue_features(db, issue, snap, analysis={"flags": a[1].flags, "facts": a[1].facts} if a else None, nifty=nifty)
     rule = M.rule_score(pd.DataFrame([feats]), cfg)[0]
     out["rule"] = {"passes": bool(rule), "text": f"Simple rule (QIB at least {cfg.rule.min_qib_times:g}x and total at least {cfg.rule.min_total_times:g}x): "
                    + ("passes" if rule else "does not pass")}
     sc = M.score(doc, feats)
-    a = best_analysis(db, issue.id)
     reds = sum(1 for f in (a[1].flags if a else []) if f.get("level") == "red")
     price = issue.issue_price or issue.price_high
     lot_value = (price * issue.lot_size) if price is not None and issue.lot_size else None
@@ -358,11 +486,18 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
     return out
 
 
-def _issue_card(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, now: datetime) -> dict[str, Any]:
-    snap = store.latest_snapshot(db, issue.id)
-    a = best_analysis(db, issue.id)
-    flags = a[1].flags if a else []
-    out_row = db.get(IpoOutcome, issue.id)
+def _outcome_view(out_row: IpoOutcome | None, issue: IpoIssue) -> dict[str, Any] | None:
+    if out_row is None:
+        return None
+    if not outcome_ok(out_row, issue):
+        return {"gain_open_pct": None, "gain_close_pct": None, "withdrawn": False, "day30_close": None, "listing_close": None,
+                "note": "The stored daily prices for this stock are adjusted for a later split or bonus, so its listing day is not shown."}
+    return {"gain_open_pct": out_row.gain_open_pct, "gain_close_pct": out_row.gain_close_pct, "withdrawn": out_row.withdrawn,
+            "day30_close": _f(out_row.day30_close), "listing_close": _f(out_row.listing_close), "note": None}
+
+
+def _card(issue: IpoIssue, *, snap: IpoSubscriptionSnapshot | None, flags: list[dict[str, Any]] | None, outcome: IpoOutcome | None,
+          verdict: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "id": str(issue.id), "symbol": issue.symbol, "company_name": issue.company_name, "status": issue.status, "board": issue.board,
         "open_date": issue.open_date.isoformat() if issue.open_date else None, "close_date": issue.close_date.isoformat() if issue.close_date else None,
@@ -370,36 +505,56 @@ def _issue_card(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, now: d
         "price_low": _f(issue.price_low), "price_high": _f(issue.price_high), "issue_price": _f(issue.issue_price), "lot_size": issue.lot_size,
         "size_cr": _f(size_cr(issue)), "anchor_cr": _f(issue.anchor_cr),
         "subscription": _cats_view(snap),
-        "flag_counts": {lvl: sum(1 for f in flags if f.get("level") == lvl) for lvl in ("red", "amber", "good")} if a else None,
-        "top_flags": flags[:3],
-        "verdict": verdict_for(db, issue, doc, now=now) if issue.status in {"open", "closed"} else None,
-        "outcome": {"gain_open_pct": out_row.gain_open_pct, "gain_close_pct": out_row.gain_close_pct, "withdrawn": out_row.withdrawn,
-                    "day30_close": _f(out_row.day30_close), "listing_close": _f(out_row.listing_close)} if out_row else None,
+        "flag_counts": {lvl: sum(1 for f in flags if f.get("level") == lvl) for lvl in ("red", "amber", "good")} if flags is not None else None,
+        "top_flags": (flags or [])[:3],
+        "verdict": verdict,
+        "outcome": _outcome_view(outcome, issue),
     }
 
 
+LISTED_ON_PAGE = 120
+DRAFTS_ON_PAGE = 400
+
+
 def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
+    """Everything the IPOs page lists, in a handful of queries: each list is read on its own (so a long draft backlog never crowds out the open issues), and bids,
+    document flags and outcomes are read for all issues at once, without the large stored raw answers."""
     now = now or datetime.now(timezone.utc)
+    today = now_ist(now).date()
     doc = M.load()
-    # Nulls LAST: a drhp_filed issue usually has no open_date yet, and there can be hundreds of them. Sorting nulls first
-    # let that backlog consume the whole limit before any dated (open/upcoming/listed) issue was ever reached.
-    issues = list(db.scalars(select(IpoIssue).where(IpoIssue.board == "mainboard").order_by(IpoIssue.open_date.desc().nulls_last(), IpoIssue.updated_at.desc()).limit(400)))
-    groups: dict[str, list[dict[str, Any]]] = {"open": [], "upcoming": [], "drhp_filed": [], "listed": []}
-    for issue in issues:
-        g = {"open": "open", "closed": "open", "upcoming": "upcoming", "drhp_filed": "drhp_filed", "listed": "listed", "withdrawn": "listed"}.get(issue.status)
-        if g is None or (g == "listed" and len(groups["listed"]) >= 120):
-            continue
-        if g == "open" and issue.status == "closed" and issue.close_date and issue.close_date < now_ist(now).date() - timedelta(days=7):
-            continue
-        groups[g].append(_issue_card(db, issue, doc, now))
+    base = select(IpoIssue).options(defer(IpoIssue.raw)).where(IpoIssue.board == "mainboard")
+    lists = {
+        "open": list(db.scalars(base.where(or_(IpoIssue.status == "open", and_(IpoIssue.status == "closed", IpoIssue.close_date >= today - timedelta(days=7))))
+                                .order_by(IpoIssue.close_date.asc().nulls_last(), IpoIssue.company_name))),
+        "upcoming": list(db.scalars(base.where(IpoIssue.status == "upcoming").order_by(IpoIssue.open_date.asc().nulls_last(), IpoIssue.company_name).limit(100))),
+        "drhp_filed": list(db.scalars(base.where(IpoIssue.status == "drhp_filed").order_by(IpoIssue.updated_at.desc()).limit(DRAFTS_ON_PAGE))),
+        "listed": list(db.scalars(base.where(IpoIssue.status.in_(("listed", "withdrawn")))
+                                  .order_by(IpoIssue.listing_date.desc().nulls_last(), IpoIssue.open_date.desc().nulls_last()).limit(LISTED_ON_PAGE))),
+    }
+    with_bids = [i.id for g in ("open", "upcoming", "listed") for i in lists[g]]
+    snaps = latest_snapshots(db, with_bids)
+    flags = flags_by_issue(db, [i.id for g in lists.values() for i in g])
+    listed_ids = [i.id for i in lists["listed"]]
+    outs = {o.issue_id: o for o in db.scalars(select(IpoOutcome).where(IpoOutcome.issue_id.in_(listed_ids)))} if listed_ids else {}
+    nifty: dict[Any, float | None] = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for g, issues in lists.items():
+        groups[g] = [_card(i, snap=snaps.get(i.id), flags=flags.get(i.id), outcome=outs.get(i.id),
+                           verdict=verdict_for(db, i, doc, now=now, snap=snaps.get(i.id), nifty=nifty) if g == "open" else None) for i in issues]
     last = db.scalar(select(IpoSubscriptionSnapshot.fetched_at).order_by(IpoSubscriptionSnapshot.fetched_at.desc()).limit(1))
-    return {"groups": groups, "model": model_card(doc), "sources": {"nse_enabled": _nse_on(), "last_bid_reading": last.isoformat() if last else None,
-            "ai_reader": reader.ai_available()}, "disclaimer": DISCLAIMER}
+    counts = {g: n for g, n in db.execute(select(IpoIssue.status, func.count()).where(IpoIssue.board == "mainboard").group_by(IpoIssue.status))}
+    return {"groups": groups, "model": model_card(doc), "totals": {"drhp_filed": counts.get("drhp_filed", 0), "listed": counts.get("listed", 0) + counts.get("withdrawn", 0)},
+            "sources": {"nse_enabled": _nse_on(), "watch_enabled": _watch_on(), "last_bid_reading": last.isoformat() if last else None, "ai_reader": reader.ai_available()}, "disclaimer": DISCLAIMER}
 
 
 def _nse_on() -> bool:
     from app.config import settings
     return bool(settings.ipo_nse_enabled)
+
+
+def _watch_on() -> bool:
+    from app.config import settings
+    return bool(settings.ipo_watch_enabled)
 
 
 def model_card(doc: dict[str, Any] | None) -> dict[str, Any]:
@@ -414,11 +569,13 @@ def similar(db: Session, issue: IpoIssue, feats: dict[str, float], n: int = 5) -
     keys = ("log_qib", "log_retail", "log_total", "log_size_cr")
     if any(math.isnan(feats.get(k, float("nan"))) for k in ("log_qib", "log_total")):
         return []
+    q = (select(IpoIssue, IpoOutcome).options(defer(IpoIssue.raw)).join(IpoOutcome, IpoOutcome.issue_id == IpoIssue.id)
+         .where(IpoIssue.board == "mainboard", IpoIssue.id != issue.id, IpoOutcome.gain_close_pct.is_not(None)).limit(1500))
+    pairs = [(o, r) for o, r in db.execute(q) if outcome_ok(r, o)]
+    finals = latest_snapshots(db, [o.id for o, _ in pairs], final_only=True)
     out: list[tuple[float, dict[str, Any]]] = []
-    q = select(IpoIssue, IpoOutcome).join(IpoOutcome, IpoOutcome.issue_id == IpoIssue.id).where(IpoIssue.board == "mainboard", IpoIssue.id != issue.id,
-                                                                                               IpoOutcome.gain_close_pct.is_not(None))
-    for other, res in db.execute(q.limit(1500)):
-        snap = store.latest_snapshot(db, other.id, final_only=True)
+    for other, res in pairs:
+        snap = finals.get(other.id)
         if snap is None:
             continue
         f2 = M.feature_row(categories=snap.categories, open_date=other.open_date, size_cr=size_cr(other), nifty_30d_pct=None, analysis=None)
@@ -439,9 +596,13 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
     if issue is None:
         return None
     doc = M.load()
-    card = _issue_card(db, issue, doc, now)
-    card["verdict"] = verdict_for(db, issue, doc, now=now) if issue.status not in {"drhp_filed"} else None
-    snaps = list(db.scalars(select(IpoSubscriptionSnapshot).where(IpoSubscriptionSnapshot.issue_id == issue.id).order_by(IpoSubscriptionSnapshot.taken_at)))
+    snap = store.latest_snapshot(db, issue.id)
+    a = best_analysis(db, issue.id)
+    nifty: dict[Any, float | None] = {}
+    card = _card(issue, snap=snap, flags=a[1].flags if a else None, outcome=db.get(IpoOutcome, issue.id),
+                 verdict=verdict_for(db, issue, doc, now=now, snap=snap, nifty=nifty) if issue.status not in {"drhp_filed"} else None)
+    snaps = list(db.scalars(select(IpoSubscriptionSnapshot).options(defer(IpoSubscriptionSnapshot.raw))
+                            .where(IpoSubscriptionSnapshot.issue_id == issue.id).order_by(IpoSubscriptionSnapshot.taken_at)))
     by_day: dict[str, IpoSubscriptionSnapshot] = {}
     for s in snaps:
         by_day[store.utc(s.taken_at).astimezone(IST).date().isoformat()] = s
@@ -449,7 +610,6 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
     card["timeline"] = [{"what": w, "date": d.isoformat()} for w, d in (("Bidding opens", issue.open_date), ("Bidding closes", issue.close_date), ("Listing", issue.listing_date)) if d]
     docs = list(db.scalars(select(IpoDocument).where(IpoDocument.issue_id == issue.id)))
     card["documents"] = [{"kind": d.kind, "url": d.url, "status": d.status, "pages": d.pages, "error": d.error} for d in docs]
-    a = best_analysis(db, issue.id)
     if a:
         d_, an = a
         card["analysis"] = {"document_kind": d_.kind, "built_at": an.built_at.isoformat(), "ai_model": an.ai_model, "flags": an.flags, "facts": an.facts,
@@ -463,8 +623,9 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
                 card["analysis"]["changes_from_draft"] = D.compare({"facts": old.facts, "answers": old.answers}, {"facts": an.facts, "answers": an.answers})
     else:
         card["analysis"] = None
-    snap = store.latest_snapshot(db, issue.id, final_only=True) or store.latest_snapshot(db, issue.id)
-    card["similar"] = similar(db, issue, issue_features(db, issue, snap)) if snap else []
+    fsnap = store.latest_snapshot(db, issue.id, final_only=True) or snap
+    analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
+    card["similar"] = similar(db, issue, issue_features(db, issue, fsnap, analysis=analysis, nifty=nifty)) if fsnap else []
     card["disclaimer"] = DISCLAIMER
     return card
 

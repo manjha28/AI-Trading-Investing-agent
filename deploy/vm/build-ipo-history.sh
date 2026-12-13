@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run ON THE SERVER, from anywhere:   bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh [options for the builder, e.g. --start-year 2015]
 #   first, to see what NSE returns:   bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --probe [SYMBOL]
+#   open and upcoming issues now:     bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --refresh-open   (runs in the foreground)
 # (or from the Codespace: ssh -i ~/.ssh/nexus_vm user@address 'bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh')
 #
 # Builds the IPO analyser's history (past mainboard issues, their closing category bids, offer documents read by code, listing prices from Dhan) into the database,
@@ -12,7 +13,7 @@ work=/opt/nexus/ipo_history
 mkdir -p "$work"
 cd /opt/nexus/repo
 c() { docker compose --env-file /opt/nexus/compose.env -f deploy/vm/docker-compose.yml "$@"; }
-if [ "${1:-}" = "--probe" ]; then
+if [ "${1:-}" = "--probe" ] || [ "${1:-}" = "--refresh-open" ]; then
   c run --rm -T -e IPO_NSE_ENABLED=true -e IPO_RAW_DIR=/work/raw -v $work:/work api python scripts/build_ipo_history.py "$@"
   exit 0
 fi
