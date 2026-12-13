@@ -325,8 +325,14 @@ def test_dataset_rows_need_closing_bids_and_an_outcome(test_engine):  # noqa: F8
         store.record_snapshot(db, a, {"qib": {"times": 30.0}, "total": {"times": 12.0}, "retail": {"times": 6.0}}, source="nse_detail",
                               taken_at=datetime(2025, 3, 3, 18, 0, tzinfo=timezone.utc), is_final=True, raw={})
         db.add(IpoOutcome(issue_id=a.id, listing_date=date(2025, 3, 6), issue_price=Decimal("100"), listing_open=Decimal("120"), listing_close=Decimal("125"), gain_close_pct=25.0, withdrawn=False,
-                          source="dhan", recorded_at=now))
-        db.add(IpoOutcome(issue_id=b.id, gain_close_pct=-5.0, withdrawn=False, source="dhan", recorded_at=now))     # no closing bids: left out
+                          source="dhan_nse", recorded_at=now))
+        db.add(IpoOutcome(issue_id=b.id, gain_close_pct=-5.0, withdrawn=False, source="dhan_nse", recorded_at=now))     # no closing bids: left out
+        c = store.upsert_issue(db, {"symbol": "CFIX", "company_name": "C Fixture Ltd", "status": "listed", "listing_date": date(2025, 5, 6), "issue_price": Decimal("446")},
+                               source="t", now=now)
+        store.record_snapshot(db, c, {"qib": {"times": 30.0}, "total": {"times": 12.0}}, source="nse_detail", taken_at=datetime(2025, 5, 3, 18, 0, tzinfo=timezone.utc),
+                              is_final=True, raw={})
+        db.add(IpoOutcome(issue_id=c.id, listing_date=date(2025, 5, 6), issue_price=Decimal("446"), listing_open=Decimal("221.67"), gain_close_pct=-53.8,
+                          withdrawn=False, source="dhan", recorded_at=now))    # Dhan's adjusted prices only, not yet checked on NSE's file: left out
         db.commit()
         df = SV.dataset(db)
         assert list(df["symbol"]) == ["AFIX"] and df.iloc[0]["y"] == 1 and round(np.expm1(df.iloc[0]["log_qib"]), 6) == 30.0
@@ -342,7 +348,7 @@ def test_ipo_routes_need_a_verified_session_and_carry_the_disclaimer(client, tes
         issue_id = str(issue.id)
     body = client.get("/api/v1/ipos").json()
     assert "Decision support, not investment advice" in body["disclaimer"]
-    assert body["groups"]["upcoming"][0]["symbol"] == "PAGEFIX" and body["groups"]["upcoming"][0]["price_high"] == "95"
+    assert body["groups"]["upcoming"] == [] and body["totals"]["upcoming_later"] == 1        # opens more than 10 days from now: counted, not listed
     assert body["model"]["state"] in {"not_trained", "learning", "passed"}
     one = client.get(f"/api/v1/ipos/{issue_id}").json()
     assert one["timeline"][0] == {"what": "Bidding opens", "date": "2099-01-05"} and one["analysis"] is None
@@ -440,7 +446,8 @@ def test_page_lists_each_group_on_its_own_in_a_few_queries(test_engine):  # noqa
             store.record_snapshot(db, i, {"qib": {"times": 20.0}, "total": {"times": 9.0}}, source="nse_detail", taken_at=datetime(2025, 1, 8, 18, tzinfo=timezone.utc),
                                   is_final=True, raw={"big": "x" * 1000})
             db.add(IpoOutcome(issue_id=i.id, listing_date=i.listing_date, issue_price=i.issue_price, listing_open=Decimal(open_), listing_close=Decimal(open_),
-                              gain_close_pct=round(float((Decimal(open_) - i.issue_price) / i.issue_price * 100), 2), withdrawn=False, source="dhan", recorded_at=now))
+                              gain_close_pct=round(float((Decimal(open_) - i.issue_price) / i.issue_price * 100), 2), withdrawn=False,
+                              source="dhan_nse" if n == 0 else "dhan", recorded_at=now))
         db.commit()
         statements: list[str] = []
         listener = lambda *a: statements.append(a[2])                      # noqa: E731
@@ -453,7 +460,7 @@ def test_page_lists_each_group_on_its_own_in_a_few_queries(test_engine):  # noqa
         assert [c["symbol"] for c in g["open"]] == ["OPENFIX"] and len(g["drhp_filed"]) == SV.DRAFTS_ON_PAGE and body["totals"]["drhp_filed"] == 450
         assert [c["symbol"] for c in g["listed"]] == ["LISTFIX1", "LISTFIX0"]                       # newest listing first
         bad, good = g["listed"]
-        assert bad["outcome"]["gain_close_pct"] is None and bad["outcome"]["listing_close"] is None and "split or bonus" in bad["outcome"]["note"]
+        assert bad["outcome"]["gain_close_pct"] is None and bad["outcome"]["listing_close"] is None and "Not yet checked against NSE" in bad["outcome"]["note"]
         assert good["outcome"]["gain_close_pct"] == 20.0 and good["subscription"]["categories"]["qib"]["times"] == 20.0
         assert len(statements) < 25, len(statements)
 
@@ -593,3 +600,105 @@ def test_similar_past_issues_put_the_same_sector_first_and_say_which_match_on_bi
         known = SV.similar(db, current, feats, sector=sector)
         assert [r["symbol"] for r in known] == ["FINFIXA", "FINFIXB", "FINFIXC"] and {r["match"] for r in known} == {"sector_and_demand"}
         assert SECT.issue_sector(db, "NEWFIX", "open", {"peer_pe": {**answers["peer_pe"], "verified": False}}) is None    # an unchecked answer names no sector
+
+
+# --- drafts, the layered verdict and the Upcoming list ------------------------------------------------------------------
+
+FIXTURE_OFFER_DOCS = [   # TEST FIXTURE: shape of NSE's corporates/offerdocs answer (13 Dec 2026), companies, ISINs and links made up
+    {"isin": None, "company": "Draftzip Fixture Limited", "drhp": "Draft Prospectus/Draft Red Herring Prospectus", "drhpDate": "02-Dec-2026",
+     "drhpAttach": "https://nsearchives.nseindia.com/corporate/AD_IPO_0001_FIXTURE.zip", "rhp": "", "rhpDate": "", "rhpAttach": "", "fp": "", "fpDate": "",
+     "fpAttach": "", "adv": "", "advDate": "", "advAttach": ""},
+    {"isin": None, "company": "Olddraft Fixture Limited", "drhp": "Draft Prospectus/Draft Red Herring Prospectus", "drhpDate": "10-Mar-2025",
+     "drhpAttach": "https://nsearchives.nseindia.com/corporate/Olddraft_DRHP.pdf", "rhp": "", "rhpDate": "", "rhpAttach": "", "fp": "", "fpDate": "", "fpAttach": ""},
+    {"isin": "INE000F01011", "company": "Offered Fixture Limited", "drhp": "Draft Prospectus/Draft Red Herring Prospectus", "drhpDate": "30-Mar-2026",
+     "drhpAttach": "https://nsearchives.nseindia.com/corporate/Offered_DRHP.zip", "rhp": "", "rhpDate": "", "rhpAttach": "", "fp": "Final Prospectus",
+     "fpDate": "10-Dec-2026", "fpAttach": "https://nsearchives.nseindia.com/corporate/FP_INE000F01011_10DEC2026.pdf", "adv": "Advertisement",
+     "advDate": "11-Dec-2026", "advAttach": "https://nsearchives.nseindia.com/corporate/ADV_INE000F01011_11DEC2026.pdf"},
+    {"isin": "INE000L01019", "company": "Listedfix Renamed Limited", "drhp": "", "drhpDate": "", "drhpAttach": "", "rhp": "", "rhpDate": "", "rhpAttach": "",
+     "fp": "Final Prospectus", "fpDate": "09-Dec-2026", "fpAttach": "https://nsearchives.nseindia.com/corporate/FP_INE000L01019_09DEC2026.pdf"},
+]
+
+
+def test_offer_document_list_records_zipped_drafts_and_never_calls_a_final_prospectus_a_draft(test_engine, tmp_path):  # noqa: F811
+    from app.models.ipo import IpoDocument
+    from app.research.ipo import history
+    now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+    c = _fake_client(tmp_path, {"offerdocs": FIXTURE_OFFER_DOCS})
+    with Session(test_engine) as db:
+        listed = store.upsert_issue(db, {"symbol": "LSTFIX", "company_name": "Listedfix Ltd", "status": "listed", "isin": "INE000L01019"}, source="t", now=now)
+        stale = store.upsert_issue(db, {"company_name": "Offered Fixture Limited", "issue_key": P.slug("Offered Fixture Limited"), "status": "drhp_filed"}, source="t", now=now)
+        db.add(IpoDocument(issue_id=stale.id, kind="drhp", url="https://nsearchives.nseindia.com/corporate/FP_INE000F01011_10DEC2026.pdf", status="pending"))
+        db.commit()
+        got = history.refresh_drafts(db, c, now=now)
+        assert got["new"] == 2 and got["relabelled"] == 1 and got["offered_already"] == 2
+        zipped = db.query(IpoIssue).filter_by(company_name="Draftzip Fixture Limited").one()
+        doc = db.query(IpoDocument).filter_by(issue_id=zipped.id).one()
+        assert doc.kind == "drhp" and doc.url.endswith(".zip") and doc.filed_on == date(2026, 12, 2)
+        kinds = sorted((d.kind, d.url.rsplit("/", 1)[-1]) for d in db.query(IpoDocument).filter_by(issue_id=stale.id))
+        assert kinds == [("drhp", "Offered_DRHP.zip"), ("prospectus", "FP_INE000F01011_10DEC2026.pdf")]       # the advertisement is not an offer document
+        assert db.query(IpoDocument).filter_by(issue_id=listed.id).one().kind == "prospectus"                  # matched by ISIN, not by its new name
+        assert db.query(IpoIssue).filter_by(company_name="Listedfix Renamed Limited").count() == 0
+        q = history.pending_drafts_query()
+        assert [db.get(IpoIssue, d.issue_id).company_name for d in db.scalars(q)] == ["Draftzip Fixture Limited", "Olddraft Fixture Limited"]  # newest filing first; offered left out
+        page = SV.page(db, now=now)
+        assert [i["company_name"] for i in page["groups"]["drhp_filed"]] == ["Draftzip Fixture Limited", "Olddraft Fixture Limited"]
+        assert page["totals"]["drhp_filed"] == 2 and page["totals"]["drafts_unread"] == 2
+
+
+def test_verdict_layers_ml_is_one_layer_and_counts_only_once_it_has_passed():
+    from app.research.ipo import verdict as V
+    strong = {"qib": {"times": 40.0}, "nii": {"times": 20.0}, "retail": {"times": 8.0}, "total": {"times": 21.0}}
+    dem, hard = V.demand(strong, final=True)
+    assert dem["points"] == 2 and not hard and "QIB 40.00x" in dem["text"]
+    weak, hard = V.demand({"qib": {"times": 0.6}, "total": {"times": 0.9}}, final=True)
+    assert weak["points"] == -2 and hard
+    early, hard = V.demand({"qib": {"times": 0.2}, "total": {"times": 1.4}}, final=False)
+    assert early["points"] == -1 and not hard and "early reading" in early["text"]
+    doc, reds = V.document([{"level": "good", "text": "Low debt."}, {"level": "good", "text": "High return."}], "rhp")
+    assert doc["points"] == 1 and reds == 0
+    red_doc, reds = V.document([{"level": "red", "text": "Loss in the latest full year."}], "rhp")
+    assert red_doc["points"] == -1 and reds == 1 and "Loss in the latest full year" in red_doc["text"]
+    assert V.document(None, None)[0]["points"] is None
+    mood = V.market(18.0, 10, 2.0)
+    assert mood["points"] == 1 and "last 10 listings" in mood["text"]
+    assert V.market(None, 2, None)["points"] is None
+    learning = V.model_layer("learning", 0.9)
+    assert learning["counted"] is False and learning["points"] == 0 and "not counted" in learning["text"]
+    passed = V.model_layer("passed", 0.9)
+    assert passed["counted"] and passed["points"] == 1
+    layers = [dem, doc, V.issue_layer(20.0), mood, learning]
+    out = V.combine(layers, hard_skip=False, red_flags=0)
+    assert out["verdict"] == "apply" and out["score"] == 4                       # demand +2, document +1, market +1; the learning model adds nothing
+    assert V.combine([dem, red_doc, V.issue_layer(80.0), V.market(-4.0, 10, None), learning], hard_skip=False, red_flags=1)["verdict"] == "skip"  # 2-1-1-1
+    assert V.combine([weak, doc, mood, passed], hard_skip=True, red_flags=0)["verdict"] == "skip"
+    assert V.combine([V.demand(None, final=False)[0], doc], hard_skip=False, red_flags=0)["verdict"] is None
+
+
+def test_upcoming_lists_the_next_ten_days_marks_sme_and_shows_layers_before_bids(test_engine):  # noqa: F811
+    now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        store.upsert_issue(db, {"symbol": "SOONFIX", "company_name": "Soonfix Ltd", "status": "upcoming", "open_date": date(2026, 12, 17),
+                                "fresh_cr": Decimal("100"), "ofs_cr": Decimal("400")}, source="t", now=now)
+        store.upsert_issue(db, {"symbol": "SMEUP", "company_name": "Smeup Fixture Ltd", "status": "upcoming", "series": "SME", "board": "sme",
+                                "open_date": date(2026, 12, 15)}, source="t", now=now)
+        store.upsert_issue(db, {"symbol": "LATEFIX", "company_name": "Latefix Ltd", "status": "upcoming", "open_date": date(2027, 1, 20)}, source="t", now=now)
+        db.commit()
+        body = SV.page(db, now=now)
+        up = {c["symbol"]: c for c in body["groups"]["upcoming"]}
+        assert set(up) == {"SOONFIX", "SMEUP"} and body["totals"]["upcoming_later"] == 1 and body["totals"]["upcoming_days"] == 10
+        assert up["SMEUP"]["board"] == "sme" and up["SMEUP"]["verdict"]["held_reason"] == "SME issues are not analysed."
+        v = up["SOONFIX"]["verdict"]
+        assert v["held_reason"].startswith("No category bids yet") and v["decision"] is None
+        layers = {x["key"]: x for x in v["layers"]}
+        assert layers["demand"]["points"] is None and layers["issue"]["points"] == -1 and "80%" in layers["issue"]["text"]
+
+
+def test_market_mood_uses_only_listings_checked_on_nses_prices(test_engine):  # noqa: F811
+    now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        for n, (gain, source) in enumerate([(30.0, "dhan_nse"), (10.0, "dhan_nse"), (-53.8, "dhan")]):
+            i = store.upsert_issue(db, {"symbol": f"MOODFIX{n}", "company_name": f"Moodfix {n} Ltd", "status": "listed", "listing_date": date(2026, 11, 1 + n)},
+                                   source="t", now=now)
+            db.add(IpoOutcome(issue_id=i.id, listing_date=i.listing_date, gain_close_pct=gain, withdrawn=False, source=source, recorded_at=now))
+        db.commit()
+        assert SV.market_mood(db, today=now.date()) == {"listings": 2, "avg_gain_pct": 20.0}

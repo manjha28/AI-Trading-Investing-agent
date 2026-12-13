@@ -46,6 +46,27 @@ class Decision:
 
 
 @dataclass(frozen=True)
+class Layers:
+    """The verdict, built from layers that each add or take away points, so the trained model is one layer and never the only judge. Fixed in advance; see
+    docs/ipo-analyser-methodology.md ("How the verdict is built")."""
+    strong_qib: float = 10.0            # demand +2: big institutions at least 10x and the whole issue at least 5x (the simple rule)
+    strong_total: float = 5.0
+    fair_qib: float = 3.0               # demand +1
+    fair_total: float = 2.0
+    weak_times: float = 1.0             # final bids: QIB or total below 1x is weak demand (-2) and the verdict is Skip, whatever else says
+    doc_good_points: int = 2            # document +1: no red flag and at least this many good points
+    market_listings: int = 10           # market mood: average listing-day close of the last this many listings checked on NSE's prices
+    market_min_listings: int = 5
+    market_good_pct: float = 15.0       # +1 at or above
+    market_bad_pct: float = 0.0         # -1 below
+    nifty_bad_pct: float = -5.0         # NIFTY 50 down this much or more over the 30 days before bidding: -1
+    ofs_heavy_pct: float = 70.0         # issue: existing holders sell at least this share of the offer: -1
+    ml_skip_p: float = 0.45             # model layer (only once it has passed its yearly tests): +1 at Decision.apply_p or above, -1 below this
+    apply_points: int = 3               # total points: Apply at or above (and no red flag in the document; with one, Apply small)
+    small_points: int = 1               # Apply small at or above; below, Skip
+
+
+@dataclass(frozen=True)
 class ModelSettings:
     l2: float = 3.0                      # ridge penalty of the logistic model, fixed in advance
     gain_l2: float = 10.0                # ridge penalty of the expected-gain model
@@ -58,6 +79,7 @@ class IpoConfig:
     tests: Tests = field(default_factory=Tests)
     rule: Rule = field(default_factory=Rule)
     decision: Decision = field(default_factory=Decision)
+    layers: Layers = field(default_factory=Layers)
     model: ModelSettings = field(default_factory=ModelSettings)
 
     def as_dict(self) -> dict[str, Any]:

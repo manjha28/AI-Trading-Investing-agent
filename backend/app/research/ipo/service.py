@@ -17,7 +17,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, defer
 
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
-from app.research.ipo import DISCLAIMER, allotment, documents as D, model as M, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store
+from app.research.ipo import DISCLAIMER, allotment, documents as D, model as M, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
 from app.research.ipo.config import DEFAULT, IpoConfig
 from app.services.nse_data import NseBlocked, NseDocumentUnavailable, PoliteNse
 
@@ -411,15 +411,15 @@ def issue_features(db: Session, issue: IpoIssue, snap: IpoSubscriptionSnapshot |
                          analysis=analysis if isinstance(analysis, dict) else None)
 
 
-UNCHECKED_SOURCES = {"dhan", "dhan_unmatched"}       # listing prices from Dhan's adjusted history only, not NSE's file for the day
+CHECKED_SOURCES = {"dhan_nse", "exchange"}       # listing prices as traded (NSE's daily file for the day), or an exchange-recorded withdrawal
+UNCHECKED_SOURCES = {"dhan", "dhan_unmatched"}   # listing prices from Dhan's history alone, which is adjusted for later splits and bonuses
 
 
-def outcome_ok(out: IpoOutcome, issue: IpoIssue) -> bool:
-    """An outcome on NSE's prices as traded ('dhan_nse') counts. One on Dhan's adjusted prices alone counts only when its first candle is plausible against the
-    issue price (see outcomes.plausible); an exchange-recorded withdrawal always counts."""
-    if out.withdrawn:
-        return True
-    return out.source not in UNCHECKED_SOURCES or outcomes.plausible(out.listing_open, out.issue_price or issue.issue_price)
+def outcome_ok(out: IpoOutcome, issue: IpoIssue) -> bool:  # noqa: ARG001 - the issue is kept in the signature for callers
+    """Only an outcome checked against NSE's prices for the listing day counts (shown, trained on, compared with). One on Dhan's adjusted prices alone can be
+    off by a split or bonus that came years later (Thyrocare's 2021 bonus halved its 2016 listing price in that history), so it waits for the NSE check, however
+    plausible it looks."""
+    return bool(out.withdrawn) or out.source in CHECKED_SOURCES
 
 
 def dataset(db: Session) -> pd.DataFrame:
@@ -459,46 +459,84 @@ def _cats_view(snap: IpoSubscriptionSnapshot | None) -> dict[str, Any] | None:
             "categories": {k: v for k, v in snap.categories.items() if k in P.CATEGORIES}}
 
 
+def market_mood(db: Session, *, today: date, cfg: IpoConfig = DEFAULT) -> dict[str, Any]:
+    """Average listing-day close of the latest mainboard listings checked against NSE's prices (withdrawals left out), up to cfg.layers.market_listings."""
+    q = (select(IpoOutcome.gain_close_pct).join(IpoIssue, IpoIssue.id == IpoOutcome.issue_id)
+         .where(IpoIssue.board == "mainboard", IpoOutcome.source == "dhan_nse", IpoOutcome.withdrawn.is_(False), IpoOutcome.gain_close_pct.is_not(None),
+                IpoOutcome.listing_date <= today)
+         .order_by(IpoOutcome.listing_date.desc()).limit(cfg.layers.market_listings))
+    gains = [float(g) for g in db.scalars(q)]
+    return {"listings": len(gains), "avg_gain_pct": round(sum(gains) / len(gains), 1) if gains else None}
+
+
 def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now: datetime | None = None, cfg: IpoConfig = DEFAULT,
-                snap: IpoSubscriptionSnapshot | None | bool = False, nifty: dict[Any, float | None] | None = None) -> dict[str, Any]:
-    """The verdict panel: model state, chance, expected gain, allotment chance, expected value, verdict and reasons. Held back with a reason when the bids are stale or missing."""
+                snap: IpoSubscriptionSnapshot | None | bool = False, nifty: dict[Any, float | None] | None = None,
+                mood: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The verdict panel, built from layers (see verdict.py): demand from the category bids, the offer document's flags, the issue's make-up, the market mood and
+    the trained model, which is one layer and counts only once it has passed its yearly tests. The verdict is held back with a reason when bids are missing or
+    stale; the layers that can be judged without bids are still returned."""
     now = now or datetime.now(timezone.utc)
     local = now_ist(now)
     if snap is False:
         snap = store.latest_snapshot(db, issue.id)
     assert snap is None or isinstance(snap, IpoSubscriptionSnapshot)
     state = (doc or {}).get("state", "not_trained")
+    lo, hi = V.score_range()
     out: dict[str, Any] = {"model_state": state, "as_of": store.utc(snap.taken_at).isoformat() if snap else None, "early": None, "held_reason": None,
-                           "p_higher": None, "expected_gain_pct": None, "rule": None, "decision": None}
+                           "p_higher": None, "expected_gain_pct": None, "rule": None, "decision": None, "layers": [], "score": None, "score_range": [lo, hi]}
     if issue.board != "mainboard":
         out["held_reason"] = "SME issues are not analysed."
         return out
+    stale = False
     if snap is None:
         out["held_reason"] = ("No category bids yet: the verdict comes once bidding opens." if issue.status in {"upcoming", "drhp_filed"}
                               else "No category bids are stored for this issue yet. They are read from NSE's issue page on the next IPO check.")
-        return out
-    bidding_now = issue.status == "open" and issue.close_date is not None and local.weekday() < 5 and local.date() <= issue.close_date and time(10, 0) <= local.time() <= time(17, 0)
-    if bidding_now and (now - store.utc(snap.taken_at)) > timedelta(minutes=cfg.decision.stale_minutes):
-        out["held_reason"] = f"Bids were last read at {store.utc(snap.taken_at).astimezone(IST):%d %b %H:%M} IST, more than {cfg.decision.stale_minutes} minutes ago; the verdict waits for a fresh reading."
-        return out
-    taken_local = store.utc(snap.taken_at).astimezone(IST)
-    out["early"] = bool(not snap.is_final and issue.close_date is not None and (taken_local.date() < issue.close_date or taken_local.hour < cfg.decision.verdict_hour_ist))
+    else:
+        bidding_now = (issue.status == "open" and issue.close_date is not None and local.weekday() < 5 and local.date() <= issue.close_date
+                       and time(10, 0) <= local.time() <= time(17, 0))
+        if bidding_now and (now - store.utc(snap.taken_at)) > timedelta(minutes=cfg.decision.stale_minutes):
+            stale = True
+            out["held_reason"] = (f"Bids were last read at {store.utc(snap.taken_at).astimezone(IST):%d %b %H:%M} IST, more than {cfg.decision.stale_minutes} "
+                                  "minutes ago; the verdict waits for a fresh reading.")
+        taken_local = store.utc(snap.taken_at).astimezone(IST)
+        out["early"] = bool(not snap.is_final and issue.close_date is not None and (taken_local.date() < issue.close_date or taken_local.hour < cfg.decision.verdict_hour_ist))
     a = best_analysis(db, issue.id)
-    feats = issue_features(db, issue, snap, analysis={"flags": a[1].flags, "facts": a[1].facts} if a else None, nifty=nifty)
-    rule = M.rule_score(pd.DataFrame([feats]), cfg)[0]
-    out["rule"] = {"passes": bool(rule), "text": f"Simple rule (QIB at least {cfg.rule.min_qib_times:g}x and total at least {cfg.rule.min_total_times:g}x): "
-                   + ("passes" if rule else "does not pass")}
-    sc = M.score(doc, feats)
-    reds = sum(1 for f in (a[1].flags if a else []) if f.get("level") == "red")
-    price = issue.issue_price or issue.price_high
-    lot_value = (price * issue.lot_size) if price is not None and issue.lot_size else None
-    retail = (snap.categories.get("retail") or {}).get("times")
+    flags = list(a[1].flags) if a else None
+    analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
+    if nifty is None:
+        nifty = {}
+    if issue.open_date not in nifty:
+        nifty[issue.open_date] = outcomes.nifty_change_before(db, issue.open_date)
+    mood = mood if mood is not None else market_mood(db, today=local.date(), cfg=cfg)
+    if stale:
+        dem, hard = {"key": "demand", "label": V.LABELS["demand"], "points": None, "counted": False, "text": "The last bid reading is too old to judge."}, False
+    else:
+        dem, hard = V.demand(snap.categories if snap else None, final=not out["early"], cfg=cfg)
+    doc_layer, reds = V.document(flags, a[0].kind if a else None, cfg)
+    layers = [dem, doc_layer, V.issue_layer(_ofs_share(issue), cfg), V.market(mood["avg_gain_pct"], mood["listings"], nifty[issue.open_date], cfg)]
+    sc = None
+    if snap is not None:
+        feats = issue_features(db, issue, snap, analysis=analysis, nifty=nifty)
+        rule = M.rule_score(pd.DataFrame([feats]), cfg)[0]
+        out["rule"] = {"passes": bool(rule), "text": f"Simple rule (QIB at least {cfg.rule.min_qib_times:g}x and total at least {cfg.rule.min_total_times:g}x): "
+                       + ("passes" if rule else "does not pass")}
+        sc = M.score(doc, feats)
     if sc is not None:
         out["p_higher"], out["expected_gain_pct"] = sc["p_higher"], sc["expected_gain_pct"]
-    out["decision"] = M.decide(p_higher=out["p_higher"], expected_gain_pct=out["expected_gain_pct"], retail_times=retail, lot_value=lot_value, red_flags=reds, cfg=cfg)
+    layers.append(V.model_layer(state, out["p_higher"], cfg))
+    out["layers"] = layers
+    combined = V.combine(layers, hard_skip=hard, red_flags=reds, cfg=cfg)
+    out["score"] = combined["score"]
+    price = issue.issue_price or issue.price_high
+    lot_value = (price * issue.lot_size) if price is not None and issue.lot_size else None
     out["lot_value"] = _f(lot_value)
-    if state != "passed" and out["decision"]["verdict"]:
-        out["decision"]["reasons"].append("Learning mode: the model has not passed its yearly tests, so this verdict is for reading only.")
+    if out["held_reason"]:
+        return out
+    retail = ((snap.categories if snap else {}).get("retail") or {}).get("times")
+    base = M.decide(p_higher=out["p_higher"], expected_gain_pct=out["expected_gain_pct"] if state == "passed" else None, retail_times=retail,
+                    lot_value=lot_value, red_flags=reds, cfg=cfg)
+    out["decision"] = {"verdict": combined["verdict"], "allotment_chance": base["allotment_chance"], "expected_value": base["expected_value"],
+                       "reasons": combined["reasons"]}
     return out
 
 
@@ -506,10 +544,10 @@ def _outcome_view(out_row: IpoOutcome | None, issue: IpoIssue) -> dict[str, Any]
     if out_row is None:
         return None
     if not outcome_ok(out_row, issue):
-        return {"gain_open_pct": None, "gain_close_pct": None, "withdrawn": False, "day30_close": None, "listing_close": None,
-                "note": "The stored daily prices for this stock are adjusted for a later split or bonus, so its listing day is not shown."}
+        return {"gain_open_pct": None, "gain_close_pct": None, "withdrawn": False, "day30_close": None, "listing_close": None, "listing_open": None,
+                "checked": False, "note": "Not yet checked against NSE's prices for the listing day (the stored daily prices are adjusted for later splits and bonuses)."}
     return {"gain_open_pct": out_row.gain_open_pct, "gain_close_pct": out_row.gain_close_pct, "withdrawn": out_row.withdrawn,
-            "day30_close": _f(out_row.day30_close), "listing_close": _f(out_row.listing_close), "note": None}
+            "day30_close": _f(out_row.day30_close), "listing_close": _f(out_row.listing_close), "listing_open": _f(out_row.listing_open), "checked": True, "note": None}
 
 
 def _card(issue: IpoIssue, *, snap: IpoSubscriptionSnapshot | None, flags: list[dict[str, Any]] | None, outcome: IpoOutcome | None,
@@ -530,6 +568,7 @@ def _card(issue: IpoIssue, *, snap: IpoSubscriptionSnapshot | None, flags: list[
 
 LISTED_ON_PAGE = 120
 DRAFTS_ON_PAGE = 400
+UPCOMING_DAYS = 10            # the Upcoming list: issues opening within this many days
 
 
 def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
@@ -539,11 +578,19 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     today = now_ist(now).date()
     doc = M.load()
     base = select(IpoIssue).options(defer(IpoIssue.raw)).where(IpoIssue.board == "mainboard")
+    soon = today + timedelta(days=UPCOMING_DAYS)
+    offered = select(IpoDocument.issue_id).where(IpoDocument.kind == "prospectus")       # the final prospectus is out: no longer a draft waiting for dates
+    filed = (select(IpoDocument.issue_id, func.max(IpoDocument.filed_on).label("filed_on")).where(IpoDocument.kind == "drhp")
+             .group_by(IpoDocument.issue_id).subquery())
+    drafts = base.where(IpoIssue.status == "drhp_filed", IpoIssue.id.not_in(offered))
     lists = {
         "open": list(db.scalars(base.where(or_(IpoIssue.status == "open", and_(IpoIssue.status == "closed", IpoIssue.close_date >= today - timedelta(days=7))))
                                 .order_by(IpoIssue.close_date.asc().nulls_last(), IpoIssue.company_name))),
-        "upcoming": list(db.scalars(base.where(IpoIssue.status == "upcoming").order_by(IpoIssue.open_date.asc().nulls_last(), IpoIssue.company_name).limit(100))),
-        "drhp_filed": list(db.scalars(base.where(IpoIssue.status == "drhp_filed").order_by(IpoIssue.updated_at.desc()).limit(DRAFTS_ON_PAGE))),
+        # opening in the next UPCOMING_DAYS days (or dates not announced yet); SME issues are listed too, marked, and get no verdict
+        "upcoming": list(db.scalars(select(IpoIssue).options(defer(IpoIssue.raw)).where(IpoIssue.status == "upcoming", or_(IpoIssue.open_date.is_(None), IpoIssue.open_date <= soon))
+                                    .order_by(IpoIssue.board, IpoIssue.open_date.asc().nulls_last(), IpoIssue.company_name).limit(100))),
+        "drhp_filed": list(db.scalars(drafts.outerjoin(filed, filed.c.issue_id == IpoIssue.id)
+                                      .order_by(filed.c.filed_on.desc().nulls_last(), IpoIssue.updated_at.desc()).limit(DRAFTS_ON_PAGE))),
         "listed": list(db.scalars(base.where(IpoIssue.status.in_(("listed", "withdrawn")))
                                   .order_by(IpoIssue.listing_date.desc().nulls_last(), IpoIssue.open_date.desc().nulls_last()).limit(LISTED_ON_PAGE))),
     }
@@ -553,14 +600,30 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     listed_ids = [i.id for i in lists["listed"]]
     outs = {o.issue_id: o for o in db.scalars(select(IpoOutcome).where(IpoOutcome.issue_id.in_(listed_ids)))} if listed_ids else {}
     nifty: dict[Any, float | None] = {}
+    mood = market_mood(db, today=today)
     groups: dict[str, list[dict[str, Any]]] = {}
     for g, issues in lists.items():
         groups[g] = [_card(i, snap=snaps.get(i.id), flags=flags.get(i.id), outcome=outs.get(i.id),
-                           verdict=verdict_for(db, i, doc, now=now, snap=snaps.get(i.id), nifty=nifty) if g == "open" else None) for i in issues]
+                           verdict=verdict_for(db, i, doc, now=now, snap=snaps.get(i.id), nifty=nifty, mood=mood) if g in {"open", "upcoming"} else None)
+                     for i in issues]
+    for card, i in zip(groups["listed"], lists["listed"], strict=True):
+        snap = snaps.get(i.id)
+        card["bid_source"] = snap.source if snap else None
     last = db.scalar(select(IpoSubscriptionSnapshot.fetched_at).order_by(IpoSubscriptionSnapshot.fetched_at.desc()).limit(1))
     counts = {g: n for g, n in db.execute(select(IpoIssue.status, func.count()).where(IpoIssue.board == "mainboard").group_by(IpoIssue.status))}
-    return {"groups": groups, "model": model_card(doc), "totals": {"drhp_filed": counts.get("drhp_filed", 0), "listed": counts.get("listed", 0) + counts.get("withdrawn", 0)},
+    later = db.scalar(select(func.count()).select_from(IpoIssue).where(IpoIssue.status == "upcoming", IpoIssue.open_date > soon)) or 0
+    drafts_total = db.scalar(select(func.count()).select_from(drafts.subquery())) or 0
+    unread = db.scalar(select(func.count()).select_from(_pending_drafts().subquery())) or 0
+    return {"groups": groups, "model": model_card(doc),
+            "totals": {"drhp_filed": drafts_total, "listed": counts.get("listed", 0) + counts.get("withdrawn", 0), "upcoming_later": later, "drafts_unread": unread,
+                       "upcoming_days": UPCOMING_DAYS},
+            "market": mood,
             "sources": {"nse_enabled": _nse_on(), "watch_enabled": _watch_on(), "last_bid_reading": last.isoformat() if last else None, "ai_reader": reader.ai_available()}, "disclaimer": DISCLAIMER}
+
+
+def _pending_drafts() -> Any:
+    from app.research.ipo import history
+    return history.pending_drafts_query()
 
 
 def _nse_on() -> bool:

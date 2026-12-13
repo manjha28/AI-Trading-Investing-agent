@@ -30,29 +30,87 @@ def equity_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+OFFER_DOC_COLUMNS = (("drhpAttach", "drhpDate", "drhp"), ("rhpAttach", "rhpDate", "rhp"), ("fpAttach", "fpDate", "prospectus"))   # NSE's offer-document list
+
+
+def offer_doc_entries(row: dict[str, Any]) -> list[tuple[str, str, date | None]]:
+    """(kind, address, filed on) for each offer document a row of NSE's offer-document list names in its own column: the draft, the red herring and the final
+    prospectus, as PDF or zip. The advertisement column is not an offer document and is left out. A row in an older shape (no such columns) falls back to its
+    labels."""
+    out: list[tuple[str, str, date | None]] = []
+    if any(k in row for k, _, _ in OFFER_DOC_COLUMNS):
+        for attach, dated, kind in OFFER_DOC_COLUMNS:
+            url = S.document_url(row.get(attach))
+            if url:
+                out.append((kind, url, P.parse_date(row.get(dated))))
+        return out
+    label = " ".join(str(v) for v in row.values() if isinstance(v, str))
+    if S.document_kind(label) == "drhp":
+        out.extend(("drhp", u, P.parse_date(row.get("date") or row.get("filingDate"))) for u in S.pdf_links(row))
+    return out
+
+
 def refresh_drafts(db: Session, c: PoliteNse, *, now: datetime | None = None) -> dict[str, int]:
-    """Companies with a draft offer document on NSE's offer-document list that have no issue yet become 'drhp_filed' issues, with the draft attached."""
+    """Companies on NSE's offer-document list. One with a draft and no final prospectus, and no issue stored yet, becomes a 'drhp_filed' issue with its draft attached
+    (zipped drafts too). A company whose final prospectus is out has already held its issue: no draft issue is made for it, its documents are attached only to the
+    issue already stored (matched by ISIN, then by name), and a pending draft entry that is really its final prospectus or advertisement is removed."""
     now = now or datetime.now(timezone.utc)
-    out = {"drafts": 0, "new": 0}
+    out = {"drafts": 0, "new": 0, "offered_already": 0, "relabelled": 0}
     data = S.offer_documents(c)
     for row in SV._rows(data):
-        label = " ".join(str(v) for v in row.values() if isinstance(v, str))
-        if S.document_kind(label) != "drhp":
+        entries = offer_doc_entries(row)
+        name = row.get("company") if isinstance(row.get("company"), str) else None
+        name = name or next((v for k, v in row.items() if isinstance(v, str) and ("company" in k.lower() or k.lower() in {"name", "issuer"})), None)
+        if not name or not entries:
             continue
-        name = next((v for k, v in row.items() if isinstance(v, str) and ("company" in k.lower() or k.lower() in {"name", "issuer"})), None)
-        links = S.pdf_links(row)
-        if not name or not links:
-            continue
-        out["drafts"] += 1
-        issue = store.find_issue(db, symbol=None, company_name=name)
+        isin = row.get("isin") if isinstance(row.get("isin"), str) and len(row["isin"]) == 12 else None
+        issue = db.scalar(select(IpoIssue).where(IpoIssue.isin == isin).limit(1)) if isin else None
+        issue = issue or store.find_issue(db, symbol=None, company_name=name)
+        offered = any(kind == "prospectus" for kind, _, _ in entries)
+        if offered:
+            out["offered_already"] += 1
         if issue is None:
+            if offered or not any(kind == "drhp" for kind, _, _ in entries):
+                continue                            # the issue has happened (or there is no draft): NSE's past and current lists bring it in with its dates
             issue = store.upsert_issue(db, {"company_name": name.strip()[:255], "issue_key": P.slug(name), "status": "drhp_filed", "board": "mainboard"},
                                        source="nse_offer_docs", raw=row, now=now)
             out["new"] += 1
-        for url in links:
-            if not db.scalar(select(IpoDocument.id).where(IpoDocument.issue_id == issue.id, IpoDocument.kind == "drhp", IpoDocument.url == url)):
-                db.add(IpoDocument(issue_id=issue.id, kind="drhp", url=url, status="pending", filed_on=P.parse_date(row.get("date") or row.get("filingDate"))))
+        if isin and issue.isin is None:
+            issue.isin = isin
+        other = {S.document_url(row.get(k)) for k in ("fpAttach", "advAttach")} - {None}
+        for wrong in db.scalars(select(IpoDocument).where(IpoDocument.issue_id == issue.id, IpoDocument.kind == "drhp", IpoDocument.status == "pending",
+                                                          IpoDocument.url.in_(other))):
+            db.delete(wrong)
+            out["relabelled"] += 1
+        db.flush()
+        for kind, url, filed in entries:
+            if kind == "drhp":
+                out["drafts"] += 1
+            if not db.scalar(select(IpoDocument.id).where(IpoDocument.issue_id == issue.id, IpoDocument.kind == kind, IpoDocument.url == url)):
+                db.add(IpoDocument(issue_id=issue.id, kind=kind, url=url, status="pending", filed_on=filed))
+        db.flush()
     db.commit()
+    return out
+
+
+def pending_drafts_query(*, newest_first: bool = True) -> Any:
+    """Unread drafts of companies still at the draft stage (no final prospectus attached), the most recently filed first."""
+    offered = select(IpoDocument.issue_id).where(IpoDocument.kind == "prospectus")
+    q = (select(IpoDocument).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id)
+         .where(IpoDocument.kind == "drhp", IpoDocument.status == "pending", IpoIssue.status == "drhp_filed", IpoIssue.board == "mainboard",
+                IpoIssue.id.not_in(offered)))
+    return q.order_by(IpoDocument.filed_on.desc().nulls_last() if newest_first else IpoDocument.filed_on.asc().nulls_last(), IpoDocument.id)
+
+
+def read_drafts(db: Session, c: PoliteNse, *, limit: int, now: datetime | None = None, use_ai: bool = True, log: Callable[[str], None] | None = None) -> dict[str, int]:
+    """Reads up to ``limit`` unread drafts, newest filing first: the code reader (financials, offer, flags) and, when AI is on, the key-point questions."""
+    out = {"read": 0, "failed": 0}
+    for doc in list(db.scalars(pending_drafts_query().limit(limit))):
+        issue = db.get(IpoIssue, doc.issue_id)
+        status = SV.read_document(db, c, doc, now=now, use_ai=use_ai)
+        out["read" if status == "read" else "failed"] += 1
+        if log:
+            log(f"  {issue.company_name if issue else doc.issue_id}: draft {status}{'' if status == 'read' else f' ({doc.error})'}")
     return out
 
 

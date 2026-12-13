@@ -9,15 +9,19 @@ type Cat = { times?: number | null; offered?: number | null; bid?: number | null
 type Subscription = { taken_at: string; source: string; is_final: boolean; categories: Record<string, Cat> } | null;
 type Flag = { level: 'red' | 'amber' | 'good'; code: string; text: string; page: number | null };
 type Decision = { verdict: 'apply' | 'apply_small' | 'skip' | null; allotment_chance: number | null; expected_value: string | null; reasons: string[] };
+type Layer = { key: string; label: string; points: number | null; counted: boolean; text: string };
 type Verdict = {
   model_state: string; as_of: string | null; early: boolean | null; held_reason: string | null; p_higher: number | null; expected_gain_pct: number | null;
   rule: { passes: boolean; text: string } | null; decision: Decision | null; lot_value?: string | null;
+  layers?: Layer[]; score?: number | null; score_range?: [number, number];
 };
-type Outcome = { gain_open_pct: number | null; gain_close_pct: number | null; withdrawn: boolean; day30_close: string | null; listing_close: string | null; note?: string | null } | null;
+type Outcome = { gain_open_pct: number | null; gain_close_pct: number | null; withdrawn: boolean; day30_close: string | null; listing_close: string | null;
+  listing_open?: string | null; checked?: boolean; note?: string | null } | null;
 export type IpoCard = {
   id: string; symbol: string | null; company_name: string; status: string; board: string; open_date: string | null; close_date: string | null; listing_date: string | null;
   price_low: string | null; price_high: string | null; issue_price: string | null; lot_size: number | null; size_cr: string | null; anchor_cr: string | null;
   subscription: Subscription; flag_counts: Record<'red' | 'amber' | 'good', number> | null; top_flags: Flag[]; verdict: Verdict | null; outcome: Outcome;
+  bid_source?: string | null;
 };
 type YearTest = { year: number; status: string; train_rows: number; test_rows: number; auc?: number; rule_auc?: number; base_rate?: number; apply_picks?: number;
   apply_hit_rate?: number | null; apply_mean_gain_pct?: number | null; all_mean_gain_pct?: number; passed?: boolean };
@@ -25,7 +29,8 @@ type ModelCard = { state: string; reason?: string | null; version?: string; buil
   validation: { years: YearTest[]; passed: boolean; reason: string | null } | null; weights?: { feature: string; weight: number }[] | null };
 type PageResp = { groups: Record<'open' | 'upcoming' | 'drhp_filed' | 'listed', IpoCard[]>; model: ModelCard;
   sources: { nse_enabled: boolean; watch_enabled?: boolean; last_bid_reading: string | null; ai_reader: boolean }; disclaimer: string;
-  totals?: { drhp_filed: number; listed: number } };
+  totals?: { drhp_filed: number; listed: number; upcoming_later?: number; drafts_unread?: number; upcoming_days?: number };
+  market?: { listings: number; avg_gain_pct: number | null } };
 type KeyPoint = { id: string; question: string; answer: string; summary: string; quote: string; page: number | null };
 type Detail = IpoCard & {
   by_day: ({ day: string } & NonNullable<Subscription>)[]; timeline: { what: string; date: string }[];
@@ -73,12 +78,16 @@ const num = (v: string | null | undefined) => (v === null || v === undefined || 
 const gainTone = (v: number | null | undefined) => (v == null ? '' : v > 0 ? 'ipo-up' : v < 0 ? 'ipo-down' : '');
 const barTone = (t: number) => (t < 1 ? 'ipo-weak' : t < 3 ? 'ipo-mid' : 'ipo-strong');
 
-/** Ring with the chance of listing higher. The number sits in its own nodes so "81%" is read once, from the facts below it. */
-function Ring({ p, tone, size = 'md' }: { p: number | null; tone: Tone; size?: 'md' | 'lg' }) {
-  const v = p === null ? null : Math.round(p * 100);
+const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
+
+/** Ring with the verdict's total points, filled along the range the layers can give. Hidden from screen readers: the score is read from the facts below it. */
+function Ring({ v, tone, size = 'md' }: { v: Verdict | null; tone: Tone; size?: 'md' | 'lg' }) {
+  const score = v && !v.held_reason ? v.score ?? null : null;
+  const [lo, hi] = v?.score_range ?? [-7, 5];
+  const fill = score === null ? 0 : Math.round(((score - lo) / (hi - lo)) * 100);
   return (
-    <div className={`ipo-ring ipo-ring-${tone} ipo-ring-${size}`} style={{ '--p': v ?? 0 } as CSSProperties} aria-hidden="true">
-      <b>{v === null ? dash : v}{v === null ? null : <small>%</small>}</b>
+    <div className={`ipo-ring ipo-ring-${tone} ipo-ring-${size}`} style={{ '--p': fill } as CSSProperties} aria-hidden="true">
+      <b>{score === null ? dash : signed(score)}{score === null ? null : <small>pts</small>}</b>
     </div>
   );
 }
@@ -95,6 +104,7 @@ export function IposPage() {
   const g = data?.groups;
   const tabs = [
     { id: 'open', label: 'Open now', count: g?.open.length ?? 0 }, { id: 'upcoming', label: 'Upcoming', count: g?.upcoming.length ?? 0 },
+    { id: 'last10', label: 'Last 10 listings', count: Math.min(10, g?.listed.length ?? 0) },
     { id: 'drhp_filed', label: 'DRHP filed', count: data?.totals?.drhp_filed ?? g?.drhp_filed.length ?? 0 }, { id: 'listed', label: 'Track record', count: data?.totals?.listed ?? g?.listed.length ?? 0 }, { id: 'model', label: 'Model' },
   ];
   if (error && !data) return <EmptyState action={<Button size="sm" onClick={load}>Retry</Button>}>{error instanceof Error ? error.message : 'The IPO page could not be loaded.'}</EmptyState>;
@@ -110,23 +120,26 @@ export function IposPage() {
       </header>
       {!data.sources.nse_enabled && <Banner tone="info">Exchange reading is switched off on the server, so the lists only change when the history build runs.</Banner>}
       {data.sources.nse_enabled && data.sources.watch_enabled === false && <Banner tone="info">The IPO watch is switched off on the server (IPO_WATCH_ENABLED), so open issues are only read when the refresh script runs.</Banner>}
-      {learning && <p className="ipo-note">The model has not passed its yearly tests yet. Verdicts below are for reading only and are labelled that way.</p>}
+      {learning && <p className="ipo-note">Each verdict adds up layers: bids, the offer document, the issue and the market. The trained model is one more layer, and it is shown but not counted until it passes its yearly tests.</p>}
       <Tabs label="IPO lists" items={tabs} active={tab} onChange={changeTab} />
       {tab === 'open' && (g!.open.length ? (
         <>
-          <OpenTiles open={g!.open} listed={g!.listed} />
+          <OpenTiles open={g!.open} listed={g!.listed} onLast10={() => changeTab('last10')} />
           <div className="ipo-grid">{g!.open.map((i) => <OpenCard key={i.id} issue={i} selected={selected?.id === i.id} onOpen={() => setSelected(selected?.id === i.id ? null : i)} />)}</div>
           {detail}
         </>
       ) : <EmptyState>No mainboard issue is open for bidding right now.</EmptyState>)}
       {tab !== 'open' && tab !== 'model' && detail}
-      {tab === 'upcoming' && <Panel title="Upcoming issues" note="price band set, bidding not open">
-        <SimpleList label="Upcoming issues" rows={g!.upcoming} empty="No upcoming mainboard issue is stored." onOpen={setSelected} cols={['Opens', 'Price band', 'Issue size', 'Anchor']}
-          cells={(i) => [day(i.open_date), band(i), crore(i.size_cr), crore(i.anchor_cr)]} />
-        <p className="ui-muted ipo-small">An early view uses the documents and the market only. It changes once the anchor book is out and bidding starts.</p></Panel>}
-      {tab === 'drhp_filed' && <Panel title="Draft offer documents filed with SEBI" note={`${data.totals?.drhp_filed ?? g!.drhp_filed.length} awaiting dates`}>
+      {tab === 'upcoming' && <Panel title={`Opening in the next ${data.totals?.upcoming_days ?? 10} days`} note="from NSE's upcoming list">
+        <SimpleList label="Upcoming issues" rows={g!.upcoming} onOpen={setSelected} cols={['Board', 'Opens', 'Closes', 'Price band', 'Issue size', 'Layers so far']}
+          empty={`No issue on NSE's upcoming list opens in the next ${data.totals?.upcoming_days ?? 10} days. A mainboard issue usually appears there about a week before bidding.`}
+          cells={(i) => [i.board === 'sme' ? 'SME (not analysed)' : 'Mainboard', day(i.open_date), day(i.close_date), band(i), crore(i.size_cr), layersSoFar(i.verdict)]} />
+        {(data.totals?.upcoming_later ?? 0) > 0 && <p className="ui-muted ipo-small">{data.totals!.upcoming_later} more on NSE's list open later than that.</p>}
+        <p className="ui-muted ipo-small">Before bidding, the document, the issue and the market layers are already judged. The verdict comes once bids arrive.</p></Panel>}
+      {tab === 'last10' && <LastListings rows={g!.listed} onOpen={setSelected} />}
+      {tab === 'drhp_filed' && <Panel title="Draft offer documents filed with SEBI" note={`${data.totals?.drhp_filed ?? g!.drhp_filed.length} awaiting dates${data.totals?.drafts_unread ? ` · ${data.totals.drafts_unread} not read yet` : ''}`}>
         <SimpleList label="DRHP filed" rows={g!.drhp_filed} empty="No draft offer document is stored yet." onOpen={setSelected} cols={['Issue size']} cells={(i) => [crore(i.size_cr)]} />
-        <p className="ui-muted ipo-small">A DRHP is a draft. Numbers and the issue size can change in the RHP, so these get no verdict, only the key points.</p></Panel>}
+        <p className="ui-muted ipo-small">A DRHP is a draft. Numbers and the issue size can change in the RHP, so these get no verdict, only the key points. The newest filings are read first, a few every 3 hours.</p></Panel>}
       {tab === 'listed' && <TrackRecord rows={g!.listed} onOpen={setSelected} />}
       {tab === 'model' && <ModelPanel model={data.model} />}
       <p className="ui-muted ipo-disclaimer">{data.disclaimer} A number that is not stored shows as {dash}.</p>
@@ -142,18 +155,21 @@ function Tile({ value, label, sub, tone = '' }: { value: string; label: string; 
   return <div className="ipo-tile"><b className={tone}>{value}</b><span>{label}</span>{sub && <small>{sub}</small>}</div>;
 }
 
-function OpenTiles({ open, listed }: { open: IpoCard[]; listed: IpoCard[] }) {
+function OpenTiles({ open, listed, onLast10 }: { open: IpoCard[]; listed: IpoCard[]; onLast10: () => void }) {
   const count = (t: Tone) => open.filter((i) => toneOfVerdict(i.verdict) === t).length;
-  const recent = [...listed].filter((r) => r.outcome?.gain_close_pct != null && r.listing_date).sort((a, b) => (b.listing_date! > a.listing_date! ? 1 : -1)).slice(0, 10);
+  const last = [...listed].filter((r) => r.listing_date).sort((a, b) => (b.listing_date! > a.listing_date! ? 1 : -1)).slice(0, 10);
+  const recent = last.filter((r) => r.outcome?.gain_close_pct != null);
   const avg = recent.length ? recent.reduce((a, r) => a + (r.outcome!.gain_close_pct as number), 0) / recent.length : null;
   const next = open.map((i) => i.close_date).filter((d): d is string => !!d).sort()[0] ?? null;
   return (
     <div className="ipo-tiles">
-      <Tile value={String(count('apply'))} label="Apply" sub="model and bids agree" tone="ipo-up" />
+      <Tile value={String(count('apply'))} label="Apply" sub="bids, document and market agree" tone="ipo-up" />
       <Tile value={String(count('small'))} label="Apply small" sub="one lot, spare cash only" tone="ipo-amber" />
       <Tile value={String(count('skip'))} label="Skip" sub="weak demand or red flags" tone="ipo-down" />
-      <Tile value={String(count('none'))} label="No verdict yet" sub="needs bids and a trained model" />
-      <Tile value={pct(avg, true)} label={`Last ${recent.length || 10} listings`} sub="average listing-day close" tone={gainTone(avg)} />
+      <Tile value={String(count('none'))} label="No verdict yet" sub="waits for bids" />
+      <button type="button" className="ipo-tile ipo-tile-link" onClick={onLast10} aria-label="Last 10 listings: see each one">
+        <b className={gainTone(avg)}>{pct(avg, true)}</b><span>Last 10 listings</span><small>{recent.length ? `average close of the ${recent.length} checked · see each one` : 'see each one'}</small>
+      </button>
       <Tile value={next ? day(next) : dash} label="Next bidding close" sub={next === todayIST() ? 'today' : 'last day of bidding'} />
     </div>
   );
@@ -174,31 +190,51 @@ function FlagChips({ counts }: { counts: IpoCard['flag_counts'] }) {
   </>);
 }
 
+function layersSoFar(v: Verdict | null): string {
+  const judged = (v?.layers ?? []).filter((l) => l.points !== null && l.counted);
+  if (!judged.length) return dash;
+  return judged.map((l) => `${l.label.split(' (')[0]} ${signed(l.points as number)}`).join(' · ');
+}
+
+function Layers({ layers }: { layers: Layer[] }) {
+  return (
+    <ul className="ipo-layers" aria-label="How the verdict is built">
+      {layers.map((l) => (
+        <li key={l.key} className={l.points === null ? 'ipo-layer-unknown' : !l.counted ? 'ipo-layer-shown' : l.points > 0 ? 'ipo-layer-plus' : l.points < 0 ? 'ipo-layer-minus' : ''}>
+          <b>{l.points === null ? dash : !l.counted ? 'not counted' : signed(l.points)}</b><span><strong>{l.label}</strong> {l.text}</span>
+        </li>))}
+    </ul>
+  );
+}
+
 export function VerdictBlock({ v, big = false }: { v: Verdict | null; big?: boolean }) {
   if (!v) return null;
-  if (v.held_reason) return <div className="ipo-verdict ipo-verdict-none" role="status"><strong>No verdict</strong><span>{v.held_reason}</span></div>;
+  const layers = v.layers ?? [];
+  if (v.held_reason) return (
+    <div className="ipo-verdict ipo-verdict-none" role="status"><strong>No verdict</strong><span>{v.held_reason}</span>
+      {big && layers.length > 0 && <Layers layers={layers} />}</div>);
   const d = v.decision;
   const meta = d?.verdict ? VERDICT[d.verdict] : null;
   const tone = toneOfVerdict(v);
+  const ml = layers.find((l) => l.key === 'model');
   return (
     <div className={`ipo-verdict ipo-verdict-${tone}`}>
       <div className="ipo-verdict-top">
         <div className="ipo-chips">
           {meta ? <Chip tone={meta.tone}>{meta.label}</Chip> : <Chip tone="neutral">No verdict</Chip>}
-          {v.model_state !== 'passed' && meta && <Chip tone="caution" title="The model has not passed its yearly tests">For reading only</Chip>}
           {v.early && <Chip tone="info" title="Final bids arrive after 3 PM IST on the last day">Early reading</Chip>}
         </div>
-        {big && <Ring p={v.p_higher} tone={tone} size="lg" />}
+        {big && <Ring v={v} tone={tone} size="lg" />}
       </div>
       <ul className="ipo-keys">
-        <li><small>Chance of listing higher</small><b>{v.p_higher === null ? dash : `${Math.round(v.p_higher * 100)}%`}</b></li>
-        <li><small>Expected listing gain</small><b className={gainTone(v.expected_gain_pct)}>{pct(v.expected_gain_pct, true)}</b></li>
+        <li><small>Layers add up to</small><b>{v.score == null ? dash : `${signed(v.score)} pts`}</b></li>
+        <li><small>Model: chance of listing higher</small><b>{v.p_higher === null ? dash : `${Math.round(v.p_higher * 100)}%`}{ml && !ml.counted && v.p_higher !== null ? <small> not counted</small> : null}</b></li>
         <li><small>Retail allotment chance</small><b>{d?.allotment_chance == null ? dash : `${Math.round(d.allotment_chance * 100)}%`}</b></li>
         <li><small>Expected value per lot</small><b className={gainTone(num(d?.expected_value))}>{rupees(d?.expected_value)}</b></li>
         {big && <li><small>Money blocked per lot</small><b>{rupees(v.lot_value)}</b></li>}
       </ul>
       {d && d.reasons.length > 0 && <ul className="ipo-reasons">{d.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
-      {!d && !v.held_reason && <p className="ipo-small">No model score yet: it needs the category bids and a trained model.</p>}
+      {layers.length > 0 && <Layers layers={layers} />}
       {v.rule && <p className={`ipo-small ${v.rule.passes ? 'ipo-up' : 'ui-muted'}`}>{v.rule.text}</p>}
     </div>
   );
@@ -231,7 +267,7 @@ function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: bo
     <article className={`ipo-card ipo-card-${tone}${selected ? ' ipo-card-on' : ''}`} aria-label={`${title(i)} IPO`}>
       <header>
         <div><h3>{title(i)}</h3><span className="ui-muted ipo-small">{i.company_name} · bidding {day(i.open_date)} to {day(i.close_date)}</span></div>
-        <Ring p={i.verdict?.held_reason ? null : i.verdict?.p_higher ?? null} tone={tone} />
+        <Ring v={i.verdict} tone={tone} />
       </header>
       <dl className="ipo-facts">
         <div><dt>Price band</dt><dd>{band(i)}</dd></div>
@@ -266,6 +302,51 @@ function SimpleList({ label, rows, cols, cells, empty, onOpen }: { label: string
   );
 }
 
+const gainOn = (price: string | null | undefined, issue: string | null | undefined) => {
+  const a = num(price); const b = num(issue);
+  return a !== null && b ? ((a - b) / b) * 100 : null;
+};
+
+/** The ten most recent mainboard listings, each with its bids by category, the anchor book and how it traded: first-day open and close and 30 trading days on. */
+function LastListings({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) => void }) {
+  const last = [...rows].filter((r) => r.listing_date).sort((a, b) => (b.listing_date! > a.listing_date! ? 1 : -1)).slice(0, 10);
+  if (!last.length) return <EmptyState>No listed issue is stored yet. The history build on the server fills this list.</EmptyState>;
+  const checked = last.filter((r) => r.outcome?.gain_close_pct != null);
+  const up = checked.filter((r) => (r.outcome!.gain_close_pct as number) > 0).length;
+  const avg = checked.length ? checked.reduce((a, r) => a + (r.outcome!.gain_close_pct as number), 0) / checked.length : null;
+  const waiting = last.length - checked.length - last.filter((r) => r.outcome?.withdrawn).length;
+  return (
+    <Panel title={`Last ${last.length} listings`} note="newest first · prices as traded on NSE">
+      <div className="ipo-tiles">
+        <Tile value={checked.length ? `${up} of ${checked.length}` : dash} label="Closed above issue price" sub="on listing day" tone="ipo-up" />
+        <Tile value={pct(avg, true)} label="Average listing-day close" tone={gainTone(avg)} />
+        <Tile value={String(waiting)} label="Not yet checked" sub="against NSE's prices for the day" />
+      </div>
+      <div className="ipo-scroll">
+        <table className="ipo-table ipo-table-wide" aria-label="Last listings">
+          <thead><tr><th>Company</th><th>Listed</th><th>Issue ₹</th><th>Issue size</th><th>Anchor</th><th>QIB</th><th>NII</th><th>bNII</th><th>sNII</th><th>Retail</th><th>Employee</th><th>Total</th>
+            <th>Bids from</th><th>Listing open</th><th>Gain at open</th><th>Listing close</th><th>Gain at close</th><th>30 days</th><th aria-label="Open" /></tr></thead>
+          <tbody>{last.map((i) => {
+            const s = i.subscription?.categories ?? {};
+            const o = i.outcome;
+            const g30 = gainOn(o?.day30_close, i.issue_price);
+            return (<tr key={i.id}>
+              <td className="ipo-name"><strong>{title(i)}</strong> <span className="ui-muted">{i.symbol ? i.company_name : ''}</span></td>
+              <td>{o?.withdrawn ? 'Withdrawn' : day(i.listing_date)}</td><td>{rupees(i.issue_price)}</td><td>{crore(i.size_cr)}</td><td>{crore(i.anchor_cr)}</td>
+              <td>{times(s.qib?.times)}</td><td>{times(s.nii?.times)}</td><td>{times(s.bnii?.times)}</td><td>{times(s.snii?.times)}</td><td>{times(s.retail?.times)}</td>
+              <td>{times(s.employee?.times)}</td><td><b>{times(s.total?.times)}</b></td>
+              <td className="ui-muted">{i.bid_source === 'allotment_notice' ? 'Allotment notice' : i.subscription ? 'NSE' : dash}</td>
+              <td title={o?.note ?? undefined}>{rupees(o?.listing_open)}</td><td className={gainTone(o?.gain_open_pct)}>{pct(o?.gain_open_pct, true)}</td>
+              <td title={o?.note ?? undefined}>{rupees(o?.listing_close)}</td><td className={gainTone(o?.gain_close_pct)}>{pct(o?.gain_close_pct, true)}</td>
+              <td className={gainTone(g30)}>{pct(g30, true)}</td>
+              <td><Button variant="ghost" size="sm" onClick={() => onOpen(i)}>Details</Button></td></tr>);
+          })}</tbody></table>
+      </div>
+      {waiting > 0 && <p className="ui-muted ipo-small">A listing not yet checked against NSE's prices for its listing day shows {dash}: the stored daily prices are adjusted for later splits and bonuses, so they are not used on their own.</p>}
+    </Panel>
+  );
+}
+
 function TrackRecord({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) => void }) {
   const summary = useMemo(() => {
     const gains = rows.map((r) => r.outcome?.gain_close_pct).filter((v): v is number => v !== null && v !== undefined);
@@ -284,7 +365,7 @@ function TrackRecord({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) =
         <Tile value={pct(summary.mean, true)} label="Average listing-day close" sub={`median ${pct(summary.median, true)}`} tone={gainTone(summary.mean)} />
       </div>}
       {summary && <p role="status" className="ipo-small">{summary.up} of {summary.n} listed above the issue price at the first day's close; average {pct(summary.mean, true)}.</p>}
-      {adjusted > 0 && <p className="ui-muted ipo-small">{adjusted} listing {adjusted === 1 ? 'day is' : 'days are'} not shown: the stored daily prices for {adjusted === 1 ? 'that stock are' : 'those stocks are'} adjusted for a later split or bonus.</p>}
+      {adjusted > 0 && <p className="ui-muted ipo-small">{adjusted} listing {adjusted === 1 ? 'day is' : 'days are'} not shown yet: {adjusted === 1 ? 'it has' : 'they have'} not been checked against NSE's prices for the listing day, and the stored daily prices are adjusted for later splits and bonuses.</p>}
       <div className="ipo-scroll">
         <table className="ipo-table" aria-label="Track record"><thead><tr><th>Company</th><th>Listed</th><th>Issue ₹</th><th>QIB</th><th>NII</th><th>Retail</th><th>Total</th><th>Listing-day close</th><th>Gain at close</th><th>30 days</th><th aria-label="Open" /></tr></thead>
           <tbody>{rows.map((i) => {

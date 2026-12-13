@@ -139,3 +139,18 @@ i.ipo-weak { background: var(--negative); } i.ipo-mid { background: var(--cautio
 .ipo-detail details summary { cursor: pointer; font-weight: 600; min-height: 28px; }
 .ipo-disclaimer { font-size: var(--fs-1); margin: 0; }
 @media (max-width: 640px) { .ipo-grid { grid-template-columns: 1fr; } .ipo-tile b { font-size: 22px; } }
+
+/* clickable "Last 10 listings" tile, and the layers that build each verdict */
+.ipo-tile-link { text-align: left; cursor: pointer; font: inherit; color: inherit; transition: border-color .15s ease, transform .15s ease; }
+.ipo-tile-link:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.ipo-tile-link:focus-visible { outline: 2px solid var(--focus-ring, var(--border-strong)); outline-offset: 2px; }
+.ipo-layers { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.ipo-layers li { display: grid; grid-template-columns: 76px 1fr; gap: 8px; align-items: baseline; font-size: var(--fs-1); line-height: 1.35; }
+.ipo-layers li > b { font-variant-numeric: tabular-nums; text-align: right; padding: 1px 6px; border-radius: 999px; background: var(--surface-1); border: 1px solid var(--border); font-weight: 600; white-space: nowrap; }
+.ipo-layers li strong { font-weight: 600; margin-right: 4px; }
+.ipo-layer-plus > b { background: var(--positive-soft); border-color: var(--positive-line); }
+.ipo-layer-minus > b { background: var(--negative-soft); border-color: var(--negative-line); }
+.ipo-layer-shown > b, .ipo-layer-unknown > b { color: var(--text-muted); font-weight: 500; }
+.ipo-layer-unknown span { color: var(--text-muted); }
+.ipo-table-wide { min-width: 1280px; }
+.ipo-ring small { font-size: 10px; margin-left: 1px; }

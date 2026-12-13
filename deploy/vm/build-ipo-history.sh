@@ -3,6 +3,7 @@
 #   first, to see what NSE returns:   bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --probe [SYMBOL]
 #   open and upcoming issues now:     bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --refresh-open   (runs in the foreground)
 #   listing prices as traded on NSE:  bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --listings   (re-checks every stored listing against NSE's daily file, then retrains)
+#   read the filed drafts (DRHPs):    bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --read-drafts 100   (newest filing first; the IPO watch also reads a few every 3 hours)
 # (or from the Codespace: ssh -i ~/.ssh/nexus_vm user@address 'bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh')
 #
 # Builds the IPO analyser's history (past mainboard issues, their closing category bids, offer documents read by code, listing-day and day-30 prices as traded, from NSE's daily file, with Dhan's candles to find the dates) into the database,

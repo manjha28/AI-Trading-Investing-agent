@@ -113,6 +113,19 @@ def pdf_from_zip(content: bytes) -> bytes:
     return data
 
 
+_EXCHANGE_HOST = re.compile(r"^https://([a-z0-9-]+\.)*(nseindia\.com|nseindia\.in|bseindia\.com|sebi\.gov\.in)/")
+
+
+def document_url(value: Any) -> str | None:
+    """One offer-document address (a PDF, or the zip NSE wraps it in) on an exchange or SEBI host, as https. None for anything else."""
+    if not isinstance(value, str):
+        return None
+    u = value.strip().replace("http://", "https://")
+    if not _EXCHANGE_HOST.match(u) or not re.search(r"\.(pdf|zip)$", u, flags=re.I):
+        return None
+    return u
+
+
 def pdf_links(obj: Any) -> list[str]:
     """Every PDF address an answer holds, in order, without duplicates. Only exchange and SEBI hosts are kept."""
     found: list[str] = []
@@ -127,7 +140,7 @@ def pdf_links(obj: Any) -> list[str]:
         elif isinstance(node, str):
             for u in re.findall(r"https?://[^\s\"'<>]+?\.pdf", node, flags=re.I):
                 u = u.replace("http://", "https://")
-                if re.match(r"^https://([a-z0-9-]+\.)*(nseindia\.com|nseindia\.in|bseindia\.com|sebi\.gov\.in)/", u) and u not in found:
+                if _EXCHANGE_HOST.match(u) and u not in found:
                     found.append(u)
     walk(obj)
     return found

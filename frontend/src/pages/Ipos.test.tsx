@@ -15,7 +15,15 @@ const openIssue = {
   subscription, flag_counts: { red: 1, amber: 0, good: 1 }, top_flags: [{ level: 'red', code: 'loss_latest', text: 'Loss in the latest full year.', page: 3 }],
   verdict: { model_state: 'learning', as_of: subscription.taken_at, early: false, held_reason: null, p_higher: 0.81, expected_gain_pct: 24.5,
     rule: { passes: true, text: 'Simple rule (QIB at least 10x and total at least 5x): passes' },
-    decision: { verdict: 'apply_small', allotment_chance: 0.125, expected_value: '450', reasons: ['Demand is strong (81%), but the document has 1 red flag.'] }, lot_value: '14700' },
+    decision: { verdict: 'apply_small', allotment_chance: 0.125, expected_value: null, reasons: ['Apply small: the layers add up to +1 (Apply small from +1, Apply from +3).'] }, lot_value: '14700',
+    score: 1, score_range: [-7, 5],
+    layers: [
+      { key: 'demand', label: 'Demand (category bids)', points: 2, counted: true, text: 'Strong demand: QIB 45.00x, NII 20.00x, retail 8.00x, total 21.09x.' },
+      { key: 'document', label: 'Offer document', points: -1, counted: true, text: '1 red, 0 amber, 1 good in the red herring prospectus: Loss in the latest full year.' },
+      { key: 'issue', label: 'The issue', points: null, counted: false, text: 'How much is new money is not known yet.' },
+      { key: 'market', label: 'Market mood', points: 0, counted: true, text: 'The last 10 listings closed +8.0% on average on their first day.' },
+      { key: 'model', label: 'Trained model', points: 0, counted: false, text: 'Chance of listing higher 81%. Learning mode: shown and not counted.' },
+    ] },
   outcome: null,
 };
 const base = {
@@ -35,12 +43,15 @@ describe('IPOs page', () => {
     expect(rupees(null)).toBe('—');
   });
 
-  it('shows an open issue with its verdict marked for reading only, its bids and its flags', async () => {
+  it('shows an open issue with its layered verdict, the model shown but not counted, its bids and its flags', async () => {
     mockApi.mockResolvedValue(base);
     render(<IposPage />);
     const card = await screen.findByRole('article', { name: 'TESTCO IPO' });
     expect(within(card).getByText('Apply small')).toBeTruthy();
-    expect(within(card).getByText('For reading only')).toBeTruthy();
+    const layers = within(card).getByRole('list', { name: 'How the verdict is built' });
+    expect(within(layers).getByText('Offer document').parentElement?.previousSibling?.textContent).toBe('-1');
+    expect(within(layers).getByText('Trained model').parentElement?.previousSibling?.textContent).toBe('not counted');
+    expect(within(card).getByText('+1 pts')).toBeTruthy();
     expect(within(card).getByText('81%')).toBeTruthy();
     expect(within(card).getByText('13%')).toBeTruthy();                 // retail allotment chance 0.125
     expect(within(card).getByText('45.00x')).toBeTruthy();
@@ -49,7 +60,7 @@ describe('IPOs page', () => {
     expect(card.className).toContain('ipo-card-small');                    // amber top edge for Apply small, as in the mock
     expect(within(card).getByText('1 red flag').className).toContain('ipo-pill-red');
     expect(screen.getByText('No verdict yet').previousSibling?.textContent).toBe('0');
-    expect(screen.getByText(/Verdicts below are for reading only/)).toBeTruthy();
+    expect(screen.getByText(/shown but not counted until it passes its yearly tests/)).toBeTruthy();
     expect(screen.getByText(/Decision support, not investment advice/)).toBeTruthy();
   });
 
@@ -107,6 +118,34 @@ describe('IPOs page', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Track record/ }));
     expect(screen.getByText(/1 of 1 listed above/)).toBeTruthy();
     expect(screen.getByText(/1 listing day is not shown/)).toBeTruthy();
+  });
+
+  it('opens the last 10 listings from the tile and shows each one with its bids and listing-day prices', async () => {
+    const listed = { ...base.groups.listed[0], listing_date: '2026-12-05', issue_price: '100', bid_source: 'nse',
+      outcome: { gain_open_pct: 20, gain_close_pct: 25, withdrawn: false, day30_close: '130', listing_open: '120', listing_close: '125', checked: true } };
+    const unchecked = { ...listed, id: 'b1d8a6f0-0000-4000-8000-000000000004', symbol: 'ADJFIX', listing_date: '2026-11-20',
+      outcome: { gain_open_pct: null, gain_close_pct: null, withdrawn: false, day30_close: null, listing_open: null, listing_close: null, checked: false } };
+    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, listed: [listed, unchecked] } });
+    render(<IposPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Last 10 listings: see each one' }));
+    const table = screen.getByRole('table', { name: 'Last listings' });
+    const row = within(table).getByText('OLDFIX').closest('tr')!;
+    expect(row.textContent).toContain('45.00x');
+    expect(row.textContent).toContain('+25.0%');
+    expect(row.textContent).toContain('+30.0%');
+    expect(within(table).getByText('ADJFIX').closest('tr')!.textContent).toContain('—');
+    expect(screen.getByText(/not yet checked against NSE's prices for its listing day/)).toBeTruthy();
+  });
+
+  it('lists issues opening in the next ten days, labels SME ones and says how many open later', async () => {
+    const sme = { ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000005', symbol: 'SMEFIX', status: 'upcoming', board: 'sme', subscription: null, verdict: null };
+    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, upcoming: [sme] }, totals: { upcoming_days: 10, upcoming_later: 3 } });
+    render(<IposPage />);
+    await screen.findByRole('article', { name: 'TESTCO IPO' });
+    fireEvent.click(screen.getByRole('tab', { name: /Upcoming/ }));
+    expect(screen.getByText('Opening in the next 10 days')).toBeTruthy();
+    expect(screen.getByText('SME (not analysed)')).toBeTruthy();
+    expect(screen.getByText(/3 more on NSE's list open later/)).toBeTruthy();
   });
 
   it('says so when no issue is open', async () => {

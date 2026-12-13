@@ -5,6 +5,7 @@ Run from backend/ (deploy/vm/build-ipo-history.sh runs it on the server in the b
     python scripts/build_ipo_history.py --probe [SYMBOL]          # one call to each NSE IPO endpoint; prints what each returned (use this first)
     python scripts/build_ipo_history.py --refresh-open            # open and upcoming issues now: issue pages (lot, size, documents, latest bids) and their offer documents
     python scripts/build_ipo_history.py --listings                # listing prices of every stored listed issue again, as traded (NSE's daily file), then retrain
+    python scripts/build_ipo_history.py --read-drafts 100         # NSE's offer-document list again, then read up to 100 unread drafts (DRHPs), newest filing first
 
 What it does, per past mainboard issue in NSE's past-issues list: closing category bids (the NSE issue page, else the Basis of Allotment notice), the red herring
 prospectus read by code (no AI unless --ai), and the listing-day and day-30 prices: the trading days from Dhan (the owner's Dhan connection, through the app's
@@ -37,6 +38,8 @@ ap.add_argument("--train-only", action="store_true", help="skip fetching; train 
 ap.add_argument("--probe", nargs="?", const="", default=None, metavar="SYMBOL", help="report what each NSE IPO endpoint returns, then stop")
 ap.add_argument("--refresh-open", action="store_true", help="only the open and upcoming issues: calendar, issue pages, latest bids and their offer documents, then stop")
 ap.add_argument("--listings", action="store_true", help="only the listing prices of stored listed issues, as traded (NSE's daily file), then train")
+ap.add_argument("--read-drafts", type=int, default=0, metavar="N",
+                help="only drafts: NSE's offer-document list, then read up to N unread DRHPs, newest filing first (the AI reader too when AI is on), then stop")
 args = ap.parse_args()
 
 
@@ -59,6 +62,16 @@ if args.refresh_open:
             log("== calendar: " + json.dumps(SV.refresh_calendar(db, c)))
             log("== issue pages: " + json.dumps(SV.refresh_open_details(db, c)))
             log("== offer documents read: " + json.dumps(SV.read_pending_documents(db, c, limit=6, open_only=True)))
+    finally:
+        c.close()
+    sys.exit(0)
+
+if args.read_drafts:
+    c = S.client(budget=max(200, args.read_drafts * 4))
+    try:
+        with Session(engine) as db:
+            log("== offer-document list: " + json.dumps(history.refresh_drafts(db, c)))
+            log("== drafts read: " + json.dumps(history.read_drafts(db, c, limit=args.read_drafts, log=log)))
     finally:
         c.close()
     sys.exit(0)
