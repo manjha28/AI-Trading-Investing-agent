@@ -156,7 +156,7 @@ function PriceTrend({ brief, row }: { brief: Brief; row: Row | null }) {
     <div className="fd-range" role="img" aria-label={pos === null ? '52-week range not available' : `52-week range ${inr(lo)} to ${inr(hi)}; the price is ${Math.round(pos)}% of the way up`}>
       <small>52-week range</small>
       {pos === null ? <span>—</span> : <><div className="fd-range-track"><i style={{ left: `${pos}%` }} /></div>
-        <div className="fd-range-ends"><span>{inr(lo)}</span><span>{signed(dh)} from the high</span><span>{inr(hi)}</span></div></>}
+        <div className="fd-range-ends"><span>{inr(lo)}</span><span>{dh !== null && Math.abs(dh) < 0.05 ? 'At the 52-week high' : `${signed(dh)} from the high`}</span><span>{inr(hi)}</span></div></>}
     </div>
   </Card>;
 }

@@ -22,7 +22,8 @@ export function modelStatusLine(m: Pick<EngineModel, 'min_auc' | 'horizons' | 'w
   const all = [...Object.entries(m.wide?.horizons ?? {}), ...Object.entries(m.horizons ?? {})];
   const used = [...new Set(all.filter(([, z]) => z.validation?.passed).map(([h]) => HZ[h] ?? h))];
   if (used.length) return `Trained model: used in today's scores for ${used.join(', ')}.`;
-  const aucs = all.map(([, z]) => z.validation?.auc).filter((a): a is number => typeof a === 'number');
+  // A validation with a note was not a fair walk-forward test (e.g. long-term outcomes overlap), so its score is left out here.
+  const aucs = all.filter(([, z]) => !z.validation?.note).map(([, z]) => z.validation?.auc).filter((a): a is number => typeof a === 'number');
   if (!aucs.length) return 'Trained model: not tested yet, so today\'s scores come from the rules only.';
   return `Trained model: learning, not used in today's scores yet. Best test score ${Math.max(...aucs).toFixed(2)}, needs ${m.min_auc}.`;
 }

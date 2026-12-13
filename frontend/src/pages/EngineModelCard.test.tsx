@@ -18,6 +18,11 @@ describe('engine model status line', () => {
       wide: { version: 'w', built_at: null, horizons: { swing: { n: 1, stocks: 1, validation: v(0.552) }, long_term: { n: 1, stocks: 1, validation: v(0.529) } } } });
     expect(line).toBe("Trained model: learning, not used in today's scores yet. Best test score 0.55, needs 0.58.");
   });
+  it('leaves out a score whose test was not a fair walk-forward test', () => {
+    const line = modelStatusLine({ min_auc: 0.58, horizons: { long_term: { n: 1, base_rate: 0.5, validation: { ...v(0.633), note: 'Outcomes overlap' } } },
+      wide: { version: 'w', built_at: null, horizons: { swing: { n: 1, stocks: 1, validation: v(0.551) } } } });
+    expect(line).toBe("Trained model: learning, not used in today's scores yet. Best test score 0.55, needs 0.58.");
+  });
   it('names the horizons where a model passed', () => {
     const line = modelStatusLine({ min_auc: 0.58, horizons: {}, wide: { version: 'w', built_at: null, horizons: { positional: { n: 1, stocks: 1, validation: v(0.6, true) } } } });
     expect(line).toBe("Trained model: used in today's scores for Positional.");
