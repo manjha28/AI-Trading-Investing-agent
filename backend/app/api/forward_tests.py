@@ -20,7 +20,7 @@ from app.models import Instrument, Strategy, StrategyVersion, UserSession
 from app.models.forward_live import DhanLiveOrder, ForwardTest
 from app.services import execution_state
 from app.services import forward_test as fts
-from app.services import lab
+from app.services import lab, live_gate
 from app.services.intraday_strategy import definition_hash, validate_definition, StrategyDefinition
 from app.strategies import get as registry_get
 
@@ -144,6 +144,8 @@ def create_forward_test(body: CreateBody, active_session: UserSession = Depends(
             raise HTTPException(status_code=422, detail=f"Live quantity is capped at {policy.MAX_ORDER_QUANTITY}.")
         if defn.stop.mode == "none" or defn.target.mode == "none":
             raise HTTPException(status_code=422, detail="Live orders need a strategy with both a stop and a target.")
+        if gate := live_gate.dhan_test_block(db, active_session.user_id, body.strategy_key, definition_hash(raw)):
+            raise HTTPException(status_code=422, detail=gate)
     picked: dict[UUID, Instrument] = {}
     excluded: list[dict[str, str]] = []
     whole_list = body.universe == "master"
@@ -219,6 +221,8 @@ def set_execute_live(ft_id: UUID, body: LiveFlag, active_session: UserSession = 
             raise HTTPException(status_code=422, detail="This strategy is not on the live-execution allowlist.")
         if ft.quantity > policy.MAX_ORDER_QUANTITY:
             raise HTTPException(status_code=422, detail=f"Live quantity is capped at {policy.MAX_ORDER_QUANTITY}.")
+        if gate := live_gate.dhan_test_block(db, active_session.user_id, ft.strategy_key, ft.definition_hash):
+            raise HTTPException(status_code=422, detail=gate)
     ft.execute_live, ft.updated_at = body.enabled, _now()
     db.commit()
     return _view(ft, full=False)

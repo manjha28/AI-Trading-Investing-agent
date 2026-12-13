@@ -30,6 +30,14 @@ LIVE = "/api/v1/dhan-live"
 JAN10_CLOSE = datetime(2025, 1, 10, 10, 5, tzinfo=timezone.utc)             # Fri 15:35 IST, after the close
 
 
+
+@pytest.fixture(autouse=True)
+def _paper_record_passes(monkeypatch):
+    """These tests cover the other live rules; the live gate (paper record first) has its own tests in test_live_gate.py."""
+    from app.services import live_gate
+    monkeypatch.setattr(live_gate, "dhan_test_block", lambda *_a, **_k: None)
+    monkeypatch.setattr(live_gate, "delta_test_block", lambda *_a, **_k: None)
+
 @pytest.fixture(autouse=True)
 def small_history(monkeypatch):
     monkeypatch.setattr(lab, "MIN_BARS_1M", 1000)

@@ -21,6 +21,14 @@ from tests.test_signals_lab_api import add_bars, add_inst, client, definition, e
 NOW = datetime(2026, 11, 23, 5, 0, tzinfo=timezone.utc)                  # Monday 10:30 IST, market open
 
 
+
+@pytest.fixture(autouse=True)
+def _paper_record_passes(monkeypatch):
+    """These tests cover the other live rules; the live gate (paper record first) has its own tests in test_live_gate.py."""
+    from app.services import live_gate
+    monkeypatch.setattr(live_gate, "dhan_test_block", lambda *_a, **_k: None)
+    monkeypatch.setattr(live_gate, "delta_test_block", lambda *_a, **_k: None)
+
 def listed(engine, symbol, *, dhan=True, venue="NSE", synthetic=False) -> str:
     iid = add_inst(engine, symbol, venue=venue)
     with Session(engine) as db:

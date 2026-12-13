@@ -40,6 +40,9 @@ class Broker:
         return lambda: dclient.DeltaOrderClient(transport=httpx.MockTransport(self.handler))
 
 
+# Test data only: a paper record that clears the live gate (100+ closed paper trades, net above zero).
+PAPER_RECORD = {"trades": [{"net_pnl": "0.2"}] * 120, "total_net_pnl": "24"}
+
 def _setup(engine, monkeypatch, *, strategy="five_ema_alert", execute_live=False, armed=True, email="sl@example.com"):
     monkeypatch.setattr(settings, "delta_live_execution_enabled", True)
     monkeypatch.setattr(settings, "delta_api_key", SecretStr("k"))
@@ -52,7 +55,8 @@ def _setup(engine, monkeypatch, *, strategy="five_ema_alert", execute_live=False
             db.add(user); db.flush()
         sc = DeltaScanner(user_id=user.id, name="s", strategy_key=strategy, resolution="15m", symbols=["BTCUSD"], params={"ema": 5, "rr": "3", "direction": -1},
                           wallet_usd=D(1000), risk_pct=D("0.005"), total_risk_cap_pct=D("0.02"), leverage_cap=D(5), label="paper", start_time=T0, status="active",
-                          created_at=T0, updated_at=T0, **({"execute_live": True} if execute_live else {}))
+                          created_at=T0, updated_at=T0, **({"execute_live": True} if execute_live else {}),
+                          snapshot=PAPER_RECORD)                            # test data: a paper record that passes the live gate
         db.add(sc)
         live.get_state(db, user.id).armed = armed
         db.commit()

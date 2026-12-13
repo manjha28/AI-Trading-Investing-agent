@@ -14,7 +14,7 @@ from app.api.crypto_delta import require_verified_session
 from app.db import get_db
 from app.delta_execution import policy, service as live
 from app.models import UserSession
-from app.services import execution_state
+from app.services import execution_state, live_gate
 from app.models.crypto_delta import CryptoForwardTest, DeltaLiveOrder
 
 router = APIRouter(prefix="/crypto-delta/live", tags=["crypto-delta-live"])
@@ -123,6 +123,8 @@ def _live_on(db: Session, active_session: UserSession, ft: CryptoForwardTest) ->
         raise HTTPException(status_code=422, detail="Resume the test before turning live orders on.")
     if problem := _eligible(ft):
         raise HTTPException(status_code=422, detail=problem)
+    if gate := live_gate.delta_test_block(db, active_session.user_id, ft.resolution, ft.params):
+        raise HTTPException(status_code=422, detail=gate)
     now, user_id = _now(), active_session.user_id
     live.switch_all_off(db, user_id, now, "another test was turned live")
     db.flush()

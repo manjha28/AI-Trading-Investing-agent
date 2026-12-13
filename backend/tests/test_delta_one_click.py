@@ -16,6 +16,14 @@ from tests.test_crypto_delta import _live_fixture, client, engine, login  # noqa
 BASE = "/api/v1/crypto-delta/live"
 
 
+
+@pytest.fixture(autouse=True)
+def _paper_record_passes(monkeypatch):
+    """These tests cover the other live rules; the live gate (paper record first) has its own tests in test_live_gate.py."""
+    from app.services import live_gate
+    monkeypatch.setattr(live_gate, "dhan_test_block", lambda *_a, **_k: None)
+    monkeypatch.setattr(live_gate, "delta_test_block", lambda *_a, **_k: None)
+
 def _two_factor(engine, on=True):
     with Session(engine) as db:
         db.scalar(select(User)).two_factor_enabled = on

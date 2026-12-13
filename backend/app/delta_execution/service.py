@@ -26,7 +26,7 @@ from app.delta_execution.intent import DeltaOrderIntent, client_order_id
 from app.models.crypto_delta import CryptoForwardTest, DeltaLiveOrder, DeltaLiveState
 from app.models.delta_scanner import DeltaScanner
 from app.models.execution import ExecutionAuditEvent
-from app.services import telegram
+from app.services import live_gate, telegram
 
 logger = logging.getLogger("delta_execution")
 ClientFactory = Callable[[], DeltaOrderClient]
@@ -615,7 +615,7 @@ def scanner_live_block(sc: DeltaScanner) -> str | None:
         return f"'{sc.strategy_key}' is not on the live allowlist ({', '.join(sorted(policy.ALLOWED_STRATEGY_KEYS))}); this scanner stays paper only"
     if sc.resolution not in ("5m", "15m") or int((sc.params or {}).get("ema", 5)) != 5:
         return "only the 5 EMA alert-candle strategy on 5m or 15m candles can execute live"
-    return None
+    return live_gate.scanner_block(sc.snapshot)
 
 
 def maybe_place_scanner(db: Session, sc: DeltaScanner, spec: Spec, entries: list[dict[str, Any]], candles: list[Candle], now: datetime,
