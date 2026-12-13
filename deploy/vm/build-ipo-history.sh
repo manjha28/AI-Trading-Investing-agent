@@ -28,7 +28,7 @@ set -uo pipefail
 cd /opt/nexus/repo
 c() { docker compose --env-file /opt/nexus/compose.env -f deploy/vm/docker-compose.yml \"\$@\"; }
 echo \"== build started \$(date -u +%FT%TZ)\"
-c run --rm -T -e IPO_NSE_ENABLED=true -e IPO_RAW_DIR=/work/raw -v $work:/work -v /opt/nexus/var:/out api python scripts/build_ipo_history.py --out /out/ipo_model.json$extra
+c run --rm -T --user \"\$(id -u nexus):\$(id -g nexus)\" -e IPO_NSE_ENABLED=true -e IPO_RAW_DIR=/work/raw -v $work:/work -v /opt/nexus/var:/out api python scripts/build_ipo_history.py --out /out/ipo_model.json$extra
 rc=\$?
 if [ \$rc -ne 0 ]; then echo \"== build stopped (exit \$rc): run this script again later to carry on\"; exit \$rc; fi
 c restart api

@@ -9,7 +9,7 @@ ssh -i "$key" "$vm" 'bash -s' <<'REMOTE'
 set -euo pipefail
 cd /opt/nexus/repo
 c() { docker compose --env-file /opt/nexus/compose.env -f deploy/vm/docker-compose.yml "$@"; }
-c run --rm -T -v /opt/nexus/var:/out api python scripts/train_engine_v4_wide.py --out /out/engine_v4_wide_model.json
+c run --rm -T --user "$(id -u nexus):$(id -g nexus)" -v /opt/nexus/var:/out api python scripts/train_engine_v4_wide.py --out /out/engine_v4_wide_model.json
 c restart api
 echo "API restarted with the new model"
 REMOTE

@@ -22,7 +22,7 @@ echo \"== build started \$(date -u +%FT%TZ)\"
 c run --rm -T -e NSE_RESULTS_ENABLED=true -v $work:/work api python scripts/build_multibagger_history_nse.py --cache /work/raw --out /work/csv$extra
 rc=\$?
 if [ \$rc -ne 0 ]; then echo \"== build stopped (exit \$rc): run this script again later to carry on; nothing was trained\"; exit \$rc; fi
-c run --rm -T -v $work:/work -v /opt/nexus/var:/out api python scripts/train_multibagger_ml.py --csv /work/csv --write --out /out/multibagger_ml_model.json && c restart api
+c run --rm -T --user \"\$(id -u nexus):\$(id -g nexus)\" -v $work:/work -v /opt/nexus/var:/out api python scripts/train_multibagger_ml.py --csv /work/csv --write --out /out/multibagger_ml_model.json && c restart api
 echo \"== done \$(date -u +%FT%TZ): model saved to /opt/nexus/var/multibagger_ml_model.json and the API restarted\"
 " >>"$work/build.log" 2>&1 &
 echo "Started in the background. Follow it with: tail -f $work/build.log"

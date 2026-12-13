@@ -30,7 +30,7 @@ echo \"== replay started \$(date -u +%FT%TZ)\"
 c run --rm -T -v $work:/work -v /opt/nexus/nse_history/csv:/mb:ro api python scripts/build_engine_replay.py --history /work/data --out /work/replay \$fund$extra
 rc=\$?; if [ \$rc -ne 0 ]; then echo \"== replay stopped (exit \$rc): run this script again to carry on; nothing was trained\"; exit \$rc; fi
 [ -f /opt/nexus/var/engine_v4_wide_model.json ] && cp -n /opt/nexus/var/engine_v4_wide_model.json /opt/nexus/var/engine_v4_wide_model.v02.json || true
-c run --rm -T -v $work:/work -v /opt/nexus/var:/out api python scripts/train_engine_replay.py --replay /work/replay --experiments --out /out/engine_v4_wide_model.json && c restart api
+c run --rm -T --user \"\$(id -u nexus):\$(id -g nexus)\" -v $work:/work -v /opt/nexus/var:/out api python scripts/train_engine_replay.py --replay /work/replay --experiments --out /out/engine_v4_wide_model.json && c restart api
 echo \"== done \$(date -u +%FT%TZ): model 0.3 saved to /opt/nexus/var/engine_v4_wide_model.json and the API restarted\"
 " >>"$work/build.log" 2>&1 &
 echo "Started in the background. Follow it with: tail -f $work/build.log"
