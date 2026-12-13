@@ -37,7 +37,7 @@ export type DocSummary = {
   business: Said; objects: Said; top_risks: Said; promoter_holding: Said;
   latest_year: string | null; figures: Record<string, Figure>;
   revenue_cagr_pct: number | null; revenue_cagr_years: number | null; pat_margin_pct: number | null; roe_pct: number | null;
-  debt_to_net_worth: number | null; issue_pe: number | null; peer_pe_median: number | null; peers_with_pe: number; peers: Peer[];
+  debt_to_net_worth: number | null; issue_pe: number | null; peer_pe_median: number | null; peers_with_pe: number; peer_pe_from?: 'stored' | 'document' | null; peers: Peer[];
   figures_checked: number; reading?: Reading;
 };
 type DocState = { state: 'none' | 'queued' | 'reading' | 'failed' | 'unavailable' | 'read_no_flags'; kind?: string; place?: number; reason?: string | null; retry_after?: string };
@@ -443,8 +443,8 @@ export function DocumentSummary({ s, full = false }: { s: DocSummary | null | un
   const money = (f: Figure) => { const v = num(f.value); return v == null ? dash : `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 0 })} cr`; };
   const peers = s.peers.filter((p) => p.pe);
   const pe = s.issue_pe != null && s.peer_pe_median != null
-    ? `Issue P/E ${s.issue_pe.toFixed(1)} against a median of ${s.peer_pe_median.toFixed(1)} for ${s.peers_with_pe} listed peer${s.peers_with_pe === 1 ? '' : 's'} named in the document${s.issue_pe > s.peer_pe_median * 1.2 ? ': priced above its peers' : s.issue_pe < s.peer_pe_median * 0.8 ? ': priced below its peers' : ': priced in line with its peers'}.`
-    : s.issue_pe != null ? `Issue P/E ${s.issue_pe.toFixed(1)}; the peers' P/E was not read from the document.` : null;
+    ? `Issue P/E ${s.issue_pe.toFixed(1)} against a median of ${s.peer_pe_median.toFixed(1)} for ${s.peers_with_pe} listed peer${s.peers_with_pe === 1 ? '' : 's'} named in the document${s.peer_pe_from === 'stored' ? ' (their trailing P/E stored in the app)' : s.peer_pe_from === 'document' ? ' (their P/E as the document prints it)' : ''}${s.issue_pe > s.peer_pe_median * 1.2 ? ': priced above its peers' : s.issue_pe < s.peer_pe_median * 0.8 ? ': priced below its peers' : ': priced in line with its peers'}.`
+    : s.issue_pe != null ? `Issue P/E ${s.issue_pe.toFixed(1)}; no P/E for the listed peers is stored or printed in the document, so it is not compared.` : null;
   const said = (label: string, x: Said) => x ? <li><strong>{label}</strong> <span>{x.text}</span>{x.page ? <span className="ipo-pg">p. {x.page}</span> : null}</li> : null;
   return (
     <section className="ipo-docsum" aria-label="From the offer document">
@@ -723,6 +723,7 @@ export function Results({ fin }: { fin: NonNullable<Detail['analysis']>['facts']
   const bars = Object.keys(rev).filter(fy).sort();
   const shown = ROWS.filter(([k]) => fin?.[k]);
   if (!shown.length) return <p className="ui-muted ipo-small">The restated results table has not been read from the document.</p>;
+  const missing = ROWS.filter(([k]) => !fin?.[k]).map(([, label]) => label);
   const cols = Array.from(new Set(shown.flatMap(([k]) => Object.keys(fin?.[k]?.values ?? {}))));
   cols.sort((a, b) => (fy(a) === fy(b) ? (fy(a) ? a.localeCompare(b) : b.localeCompare(a)) : fy(a) ? -1 : 1));
   const vals = bars.map((p) => [num(rev[p]), num(pat[p])] as const);
@@ -739,10 +740,11 @@ export function Results({ fin }: { fin: NonNullable<Detail['analysis']>['facts']
       <div className="ipo-scroll">
         <table className="ipo-table" aria-label="Restated results">
           <thead><tr><th>₹ crore</th>{cols.map((c) => <th key={c}>{periodLabel(c)}</th>)}<th>Page</th></tr></thead>
-          <tbody>{ROWS.map(([k, label]) => <tr key={k}><td className="ipo-name">{label}</td>{cols.map((c) => <td key={c}>{fin?.[k] ? cell(k, c) : dash}</td>)}
+          <tbody>{shown.map(([k, label]) => <tr key={k}><td className="ipo-name">{label}</td>{cols.map((c) => <td key={c}>{cell(k, c)}</td>)}
             <td>{fin?.[k]?.page ?? dash}</td></tr>)}</tbody>
         </table>
       </div>
+      {missing.length > 0 && <p className="ui-muted ipo-small">Not shown because no figure passed the checks against the page: {missing.join(', ')}.</p>}
     </>
   );
 }
@@ -811,8 +813,26 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
             {d.timeline.length > 0 && <Timeline items={d.timeline} />}
           </div>
         </div>
-        <div className="ipo-cols">
+        <div className="ipo-dgrid">
+          <div className="ipo-dcol">
           <section className="ipo-sub" aria-label="Bids by category"><div className="ipo-sech"><h3>Bids by category</h3></div><CategoryBars sub={d.subscription} /></section>
+          <section className="ipo-sub" aria-label="Restated results">
+            <div className="ipo-sech"><h3>Restated results</h3><span className="ipo-cnt">₹ crore, as restated in the offer document</span></div>
+            {d.analysis ? <Results fin={d.analysis.facts.financials} /> : <p className="ui-muted ipo-small">Shown once the offer document is read.</p>}
+            {d.analysis && <dl className="ipo-facts">
+              <div><dt>Revenue growth a year</dt><dd>{pct(derived.revenue_cagr_pct as number | null)}</dd></div>
+              <div><dt>Profit margin (latest)</dt><dd>{pct(derived.pat_margin_pct as number | null)}</dd></div>
+              <div><dt>Return on net worth</dt><dd>{pct(derived.roe_pct as number | null)}</dd></div>
+              <div><dt>Debt to net worth</dt><dd>{derived.debt_to_net_worth == null ? dash : String(derived.debt_to_net_worth)}</dd></div>
+              <div><dt>Issue P/E</dt><dd>{derived.issue_pe == null ? dash : String(derived.issue_pe)}</dd></div>
+            </dl>}
+          </section>
+          <section className="ipo-sub" aria-label="Similar past issues">
+            <div className="ipo-sech"><h3>Similar past issues</h3><span className="ipo-cnt">{d.sector ? 'by sector, bids and size' : 'by bids and size'}</span></div>
+            <Similar d={d} />
+          </section>
+          </div>
+          <div className="ipo-dcol">
           <section className="ipo-sub" aria-label="Offer document">
             <div className="ipo-sech"><h3>Key points from the offer document</h3>{counts && <span className="ipo-cnt">{counts.red} red · {counts.amber} amber · {counts.good} good</span>}</div>
             <QualityBlock q={d.quality ?? d.verdict?.quality} full />
@@ -836,23 +856,7 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
             {d.documents.length > 0 && <ul className="ipo-docs">{d.documents.map((x) => <li key={x.url}><a href={x.url} target="_blank" rel="noreferrer noopener">{x.kind.toUpperCase()}</a>
               <span className="ui-muted"> {x.status}{x.pages ? ` · ${x.pages} pages` : ''}</span></li>)}</ul>}
           </section>
-        </div>
-        <div className="ipo-cols">
-          <section className="ipo-sub" aria-label="Restated results">
-            <div className="ipo-sech"><h3>Restated results</h3><span className="ipo-cnt">₹ crore, as restated in the offer document</span></div>
-            {d.analysis ? <Results fin={d.analysis.facts.financials} /> : <p className="ui-muted ipo-small">Shown once the offer document is read.</p>}
-            {d.analysis && <dl className="ipo-facts">
-              <div><dt>Revenue growth a year</dt><dd>{pct(derived.revenue_cagr_pct as number | null)}</dd></div>
-              <div><dt>Profit margin (latest)</dt><dd>{pct(derived.pat_margin_pct as number | null)}</dd></div>
-              <div><dt>Return on net worth</dt><dd>{pct(derived.roe_pct as number | null)}</dd></div>
-              <div><dt>Debt to net worth</dt><dd>{derived.debt_to_net_worth == null ? dash : String(derived.debt_to_net_worth)}</dd></div>
-              <div><dt>Issue P/E</dt><dd>{derived.issue_pe == null ? dash : String(derived.issue_pe)}</dd></div>
-            </dl>}
-          </section>
-          <section className="ipo-sub" aria-label="Similar past issues">
-            <div className="ipo-sech"><h3>Similar past issues</h3><span className="ipo-cnt">{d.sector ? 'by sector, bids and size' : 'by bids and size'}</span></div>
-            <Similar d={d} />
-          </section>
+          </div>
         </div>
         <p className="ipo-note">Grey market premium is not used: it has no official source. Retail allotment chance assumes one lot per PAN.</p>
         <p className="ui-muted ipo-disclaimer">{d.disclaimer}</p>

@@ -1388,3 +1388,32 @@ def test_document_summary_shows_the_latest_year_with_pages_and_peers():
     assert s["business"]["page"] == 140 and s["objects"] is None                # unverified answers are left out
     assert s["peer_pe_median"] == 45.0 and s["peers_with_pe"] == 2 and [p["name"] for p in s["peers"]] == ["Alpha Peer", "Beta Peer"]
     assert s["figures_checked"] == 4
+
+
+def test_extract_financials_drops_a_row_copied_into_the_wrong_columns():
+    from app.research.ipo import extract as EX
+    body = _fin_answer()
+    body["rows"][0]["values"] = [{"period": "p1", "printed": "6,123.40"}, {"period": "p2", "printed": "7,716.20"},      # TEST FIXTURE: Fiscal 2026 and
+                                 {"period": "p3", "printed": "10,937.10"}, {"period": "p4", "printed": "5,995.30"}]   # Fiscal 2025 swapped
+    body["rows"][1]["values"] = [{"period": "p1", "printed": "713.56"}, {"period": "p2", "printed": "713.56"},           # one figure in two columns
+                                 {"period": "p3", "printed": "424.42"}, {"period": "p4", "printed": "266.08"}]
+    out = EX.financials(EX_PAGES, EX_SECTIONS, call=lambda payload: _gem(body))
+    assert "revenue" not in out and "pat" not in out
+    assert out["borrowings"]["values"] == {"FY2026": "134.05", "FY2024": "99.83"}
+
+
+def test_extract_financials_leaves_out_two_columns_read_as_the_same_year():
+    from app.research.ipo import extract as EX
+    body = _fin_answer()
+    body["periods"][0] = {"key": "p1", "printed": "Six months ended September 30, 2026", "period_end": "2026-03-31", "months": None}   # TEST FIXTURE
+    out = EX.financials(EX_PAGES, EX_SECTIONS, call=lambda payload: _gem(body))
+    assert "FY2026" not in out["revenue"]["values"] and out["revenue"]["values"] == {"FY2025": "771.62", "FY2024": "599.53"}
+
+
+def test_extract_order_check():
+    from app.research.ipo import extract as EX
+    line = "Revenue from operations 6,123.40 10,937.10 7,716.20"
+    assert EX._in_printed_order(["6,123.40", "7,716.20"], line) is True
+    assert EX._in_printed_order(["7,716.20", "6,123.40"], line) is False
+    assert EX._in_printed_order(["6,123.40", "6,123.40"], line) is False
+    assert EX._in_printed_order(["6,123.40", "1.00"], line) is None

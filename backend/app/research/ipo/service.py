@@ -392,6 +392,12 @@ def _raw_dir() -> str:
     return settings.ipo_raw_dir
 
 
+def _text_dirs() -> list[str]:
+    """Where the page text of a document read may be kept: the API's own folder first, then the folders set in IPO_TEXT_DIRS (the history build keeps its own)."""
+    from app.config import settings
+    return [_raw_dir(), *[d.strip() for d in settings.ipo_text_dirs.split(",") if d.strip()]]
+
+
 def requeue_interrupted_reads(db: Session) -> int:
     """At start-up no read can be running yet, so a document still marked "reading" was cut off by the restart (a deploy): it goes back in the queue at once,
     instead of waiting for READ_STUCK_AFTER and then the retry delay."""
@@ -417,7 +423,7 @@ def document_text(db: Session, issue_id: UUID, kind: str, *, start: int = 1, end
     if doc is None:
         return None
     base = {"kind": doc.kind, "url": doc.url, "status": doc.status, "pages": doc.pages}
-    pages_ = pdftext.load_text(_raw_dir(), doc.sha256) if doc.sha256 else None
+    pages_ = next((t for d in _text_dirs() if (t := pdftext.load_text(d, doc.sha256)) is not None), None) if doc.sha256 else None
     if pages_ is None:
         kept = Path(_raw_dir()) / "docs" / (Path(doc.url.split("?")[0]).name)
         if not kept.exists():
@@ -584,7 +590,7 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
                    "by": (fin[k].get("period_source") or {}).get(latest) or fin[k].get("found_by") or "code",
                    "disagreement": (fin[k].get("gemini_disagreement") or {}).get(latest)}
                for k in SUMMARY_ROWS if k in fin and latest and fin[k]["values"].get(latest) is not None}
-    med, n = EX.peer_pe_median(facts.get("peer_table"))
+    med, n, pe_from = peer_pe_for(db, issue, an)
     checked = sum(len(r.get("values") or {}) for r in fin.values()) + sum(1 for p in facts.get("peer_table") or [] for k in ("pe", "eps_diluted", "ronw") if p.get(k))
     return {
         "kind": d_.kind, "pages": d_.pages, "built_at": an.built_at.isoformat(), "reader": an.reader_version, "rereading": d_.status == "reading",
@@ -592,7 +598,7 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
         "latest_year": latest, "figures": figures,
         "revenue_cagr_pct": der.get("revenue_cagr_pct"), "revenue_cagr_years": der.get("revenue_cagr_years"), "pat_margin_pct": der.get("pat_margin_pct"),
         "roe_pct": der.get("roe_pct"), "debt_to_net_worth": der.get("debt_to_net_worth"), "issue_pe": der.get("issue_pe"),
-        "peer_pe_median": round(med, 1) if med is not None else None, "peers_with_pe": n,
+        "peer_pe_median": round(med, 1) if med is not None else None, "peers_with_pe": n, "peer_pe_from": pe_from,
         "peers": [p for p in facts.get("peer_table") or [] if not p.get("is_company")][:6],
         "figures_checked": checked, "reading": reading_summary(answers, an.ai_model),
     }
@@ -711,16 +717,25 @@ def market_mood(db: Session, *, today: date, cfg: IpoConfig = DEFAULT) -> dict[s
     return {"listings": len(gains), "avg_gain_pct": round(sum(gains) / len(gains), 1) if gains else None}
 
 
+def peer_pe_for(db: Session | None, issue: IpoIssue | None, an: IpoDocumentAnalysis) -> tuple[float | None, int, str | None]:
+    """The median P/E of the listed peers the document names, and where it came from: 'stored' (the app's stored valuations of those peers) first, else
+    'document' (the P/E the document itself prints for each peer). One source for the score and the summary, so the two never disagree."""
+    if db is not None and issue is not None:
+        sector = SECT.issue_sector(db, issue.symbol, issue.status, an.answers, an.facts)
+        peers = (sector or {}).get("peers") or []
+        med, n = SECT.peer_pe(db, peers) if peers else (None, 0)
+        if med is not None:
+            return med, n, "stored"
+    med, n = EX.peer_pe_median((an.facts or {}).get("peer_table"))
+    return med, n, "document" if med is not None else None
+
+
 def quality_for(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentAnalysis] | None, cfg: IpoConfig = DEFAULT) -> dict[str, Any] | None:
     """The business quality score from the best offer document read (quality.py), with the listed peers' P/E from the app's stored valuations."""
     if a is None:
         return None
     d_, an = a
-    sector = SECT.issue_sector(db, issue.symbol, issue.status, an.answers, an.facts)
-    peers = (sector or {}).get("peers") or []
-    med, n = SECT.peer_pe(db, peers) if peers else (None, 0)
-    if med is None:
-        med, n = EX.peer_pe_median((an.facts or {}).get("peer_table"))     # the P/E the document itself prints for each listed peer
+    med, n, _ = peer_pe_for(db, issue, an)
     return QL.score(an.facts, an.answers, ofs_share_pct=_ofs_share(issue), peer_pe_median=med, peers_with_pe=n, kind=d_.kind, cfg=cfg)
 
 

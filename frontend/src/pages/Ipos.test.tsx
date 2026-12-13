@@ -261,14 +261,14 @@ describe('how the verdict is weighted', () => {
 });
 
 describe('restated results and reading line', () => {
-  it('shows every row read, part years labelled, and a dash where a row was not read', () => {
+  it('shows every row read, part years labelled, and names the rows that were not read instead of a row of dashes', () => {
     // TEST FIXTURE: made-up figures
     const fin = { revenue: { values: { stub: '912', FY2025: '1023', FY2026: '1456' }, page: 11 }, pat: { values: { stub: '81', FY2025: '-30', FY2026: '120' }, page: 11 } };
     render(<Results fin={fin} />);
     expect(screen.getByText('Part year')).toBeTruthy();
-    expect(screen.getByText('Net worth')).toBeTruthy();
-    expect(screen.getByText('Diluted EPS (₹)')).toBeTruthy();
-    expect(screen.getAllByText('—').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Net worth')).toBeNull();
+    expect(screen.getByText(/no figure passed the checks against the page: Total income, EBITDA, Net worth/)).toBeTruthy();
+    expect(screen.getByText('Profit after tax')).toBeTruthy();
     expect(periodLabel('stub_2')).toBe('Earlier part year');
   });
   it('explains how the questions came out', () => {

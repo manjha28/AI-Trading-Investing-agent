@@ -32,7 +32,9 @@ services:
     restart: always
     logging: *logging
     env_file: *app-env
-    volumes: ["/opt/nexus/var:/app/backend/app/services/var:ro"]
+    environment: { IPO_TEXT_DIRS: /data/ipo_history_raw }
+    # the IPO downloads and page text the API keeps survive a deploy; the history build's page text is readable too, so a reading can be checked on its page
+    volumes: ["/opt/nexus/var:/app/backend/app/services/var:ro", "/opt/nexus/ipo_api_raw:/app/backend/var/ipo_raw", "/opt/nexus/ipo_history/raw:/data/ipo_history_raw:ro"]
     expose: ["8080"]
     depends_on:
       postgres: { condition: service_healthy }

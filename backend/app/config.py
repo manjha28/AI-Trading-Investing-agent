@@ -226,6 +226,7 @@ class Settings(BaseSettings):
     ipo_nse_enabled: bool = False                                  # IPO analyser: NSE's public IPO pages (issue lists, category bids, offer documents). Off in code; the owner's .env turns it on, like the NSE results flag
     ipo_watch_enabled: bool = False                                # IPO analyser: the 30-minute snapshot of category bids while an issue is open, and the nightly calendar, document and listing-price refresh
     ipo_raw_dir: str = "var/ipo_raw"                               # every IPO page, JSON answer and PDF downloaded, kept with its download date
+    ipo_text_dirs: str = ""                                        # more folders (comma-separated, read only) where the page text of documents read elsewhere is kept, e.g. the history build's
     ipo_ai_reader_enabled: bool = True                             # IPO analyser: Gemini answers the fixed questions on each document section (only when AI_ENABLED and GEMINI_API_KEY are set; numbers stay code-computed)
     nse_filings_enabled: bool = False                              # Phase 6: governance/pledge/ASM-GSM adapter for NSE public filings. DISABLED; NSE's terms of use have NOT been read, so nothing may call NSE through it
     levels_v2_enabled: bool = False                               # Nexus v2 phase 1: level fixes (services/levels_v2.py). Off = v1 byte-identical
