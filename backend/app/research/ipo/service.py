@@ -303,7 +303,7 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
     if use_ai:
         pulled = EX.financials(pages, got["sections"], call=ai_call)      # Gemini copies the restated table; each figure checked on its page by code
         if pulled:
-            got["facts"]["financials"] = D._consistent({**got["facts"]["financials"], **pulled})
+            got["facts"]["financials"] = D._consistent(D.cross_check_financials(got["facts"]["financials"], pulled))
         peer_rows = EX.peers(pages, got["sections"], call=ai_call)
         if peer_rows:
             got["facts"]["peer_table"] = peer_rows
@@ -580,7 +580,9 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
         return {"text": x.get("summary"), "page": x.get("page")} if x.get("verified") and x.get("summary") else None
     years = sorted({k for r in fin.values() for k in (r.get("values") or {}) if k.startswith("FY")})
     latest = years[-1] if years else None
-    figures = {k: {"value": fin[k]["values"].get(latest), "page": fin[k].get("page"), "unit": fin[k].get("unit"), "by": fin[k].get("found_by") or "code"}
+    figures = {k: {"value": fin[k]["values"].get(latest), "page": fin[k].get("page"), "unit": fin[k].get("unit"),
+                   "by": (fin[k].get("period_source") or {}).get(latest) or fin[k].get("found_by") or "code",
+                   "disagreement": (fin[k].get("gemini_disagreement") or {}).get(latest)}
                for k in SUMMARY_ROWS if k in fin and latest and fin[k]["values"].get(latest) is not None}
     med, n = EX.peer_pe_median(facts.get("peer_table"))
     checked = sum(len(r.get("values") or {}) for r in fin.values()) + sum(1 for p in facts.get("peer_table") or [] for k in ("pe", "eps_diluted", "ronw") if p.get(k))

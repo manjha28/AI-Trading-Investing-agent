@@ -30,7 +30,7 @@ export type IpoCard = {
   bid_source?: string | null; document?: DocState | null; doc_summary?: DocSummary | null; sector?: { sector: string; industry?: string | null } | null;
 };
 type Said = { text: string; page: number | null } | null;
-type Figure = { value: string; page: number | null; unit?: string | null; by: 'gemini' | 'code' };
+type Figure = { value: string; page: number | null; unit?: string | null; by: 'gemini' | 'code' | 'both'; disagreement?: string | null };
 type Peer = { name: string; page?: number | null; pe?: string | null; eps_diluted?: string | null; ronw?: string | null };
 export type DocSummary = {
   kind: string; pages: number | null; built_at: string; reader: string; rereading: boolean;
@@ -453,8 +453,11 @@ export function DocumentSummary({ s, full = false }: { s: DocSummary | null | un
       <ul className="ipo-docsum-said">{said('What it does', s.business)}{full && said('Use of the money', s.objects)}{said('Risks put first', s.top_risks)}{full && said('Promoter holding', s.promoter_holding)}</ul>
       {rows.length > 0 ? (
         <dl className="ipo-docsum-figs" aria-label={`${s.latest_year ?? 'Latest year'} figures`}>
-          {rows.map(([k, label]) => <div key={k}><dt>{label} {s.latest_year}</dt><dd>{money(fig(k))}</dd>
-            <dd className="ipo-pg" title={fig(k).by === 'gemini' ? 'Copied from the table by Gemini, then found on this page by code' : 'Read from the table by code'}>p. {fig(k).page ?? dash} ✓</dd></div>)}
+          {rows.map(([k, label]) => { const f = fig(k);
+            const byTitle = f.by === 'both' ? 'Read by code and confirmed by Gemini’s own copy of the table' : f.by === 'gemini' ? 'Copied from the table by Gemini, then found on this page by code' : 'Read from the table by code';
+            return <div key={k}><dt>{label} {s.latest_year}</dt><dd>{money(f)}</dd>
+              <dd className={`ipo-pg${f.disagreement ? ' ipo-disagree' : ''}`} title={f.disagreement ? `Code read this; Gemini's own copy of the table read ${f.disagreement} here instead` : byTitle}>
+                p. {f.page ?? dash} {f.disagreement ? '⚠' : '✓'}</dd></div>; })}
           {s.revenue_cagr_pct != null && <div><dt>Revenue growth a year{s.revenue_cagr_years ? ` (${s.revenue_cagr_years} yrs)` : ''}</dt><dd className={gainTone(s.revenue_cagr_pct)}>{pct(s.revenue_cagr_pct, true)}</dd></div>}
           {s.pat_margin_pct != null && <div><dt>Profit margin</dt><dd className={gainTone(s.pat_margin_pct)}>{pct(s.pat_margin_pct)}</dd></div>}
           {s.roe_pct != null && <div><dt>Return on net worth</dt><dd>{pct(s.roe_pct)}</dd></div>}

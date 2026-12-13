@@ -1313,6 +1313,20 @@ def test_extract_peers_and_their_median_pe():
     assert EX.peer_pe_median(rows) == (48.5, 2)
 
 
+def test_cross_check_keeps_codes_value_on_disagreement_and_fills_gaps_from_gemini():
+    code_fin = {"revenue": {"values": {"FY2026": "100", "FY2025": "90"}, "page": 10, "unit": "crore"},
+                "net_worth": {"values": {"FY2026": "50"}, "page": 11, "unit": "crore"}}
+    gemini_fin = {"revenue": {"values": {"FY2026": "100.5", "FY2025": "40", "FY2024": "80"}, "page": 10, "unit": "crore", "found_by": "gemini"},
+                  "borrowings": {"values": {"FY2026": "20"}, "page": 12, "unit": "crore", "found_by": "gemini"}}
+    out = D.cross_check_financials(code_fin, gemini_fin)
+    rev = out["revenue"]
+    assert rev["values"] == {"FY2026": "100", "FY2025": "90", "FY2024": "80"}         # FY2026 agrees (0.5% apart); FY2025 disagrees: code's value kept
+    assert rev["period_source"] == {"FY2026": "both", "FY2025": "code", "FY2024": "gemini"}
+    assert rev["gemini_disagreement"] == {"FY2025": "40"}
+    assert "gemini_disagreement" not in out["net_worth"]                              # Gemini never read this row: untouched
+    assert out["borrowings"]["values"]["FY2026"] == "20" and out["borrowings"]["found_by"] == "gemini"  # a row only Gemini read is kept as is
+
+
 def test_extract_off_without_ai(monkeypatch):
     from app.research.ipo import extract as EX, reader
     monkeypatch.setattr(reader, "ai_available", lambda: False)
@@ -1370,7 +1384,7 @@ def test_document_summary_shows_the_latest_year_with_pages_and_peers():
                                                    {"name": "Issuer", "is_company": True, "pe": None}]})
     s = SV.document_summary(None, None, (doc, an))   # type: ignore[arg-type]
     assert s["rereading"] is True and s["latest_year"] == "FY2026"
-    assert s["figures"]["revenue"] == {"value": "500", "page": 2, "unit": "crore", "by": "gemini"}
+    assert s["figures"]["revenue"] == {"value": "500", "page": 2, "unit": "crore", "by": "gemini", "disagreement": None}
     assert s["business"]["page"] == 140 and s["objects"] is None                # unverified answers are left out
     assert s["peer_pe_median"] == 45.0 and s["peers_with_pe"] == 2 and [p["name"] for p in s["peers"]] == ["Alpha Peer", "Beta Peer"]
     assert s["figures_checked"] == 4

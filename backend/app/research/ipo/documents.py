@@ -14,7 +14,7 @@ from typing import Any
 
 from app.research.ipo import parse as P
 
-READER_VERSION = "ipo-reader-0.4.0"
+READER_VERSION = "ipo-reader-0.5.0"
 
 CHAPTERS: dict[str, tuple[str, ...]] = {
     "offer_summary": ("OFFER DOCUMENT SUMMARY", "SUMMARY OF THE OFFER DOCUMENT", "SUMMARY OF THE DRAFT RED HERRING PROSPECTUS", "SUMMARY OF THE RED HERRING PROSPECTUS",
@@ -514,6 +514,46 @@ def _consistent(out: dict[str, Any]) -> dict[str, Any]:
 def _consistent_pages(out: dict[str, Any]) -> set[int]:
     pages = [v["page"] for v in out.values()]
     return {p for p in pages if pages.count(p) >= 2}
+
+
+def _agrees(a: Decimal, b: Decimal) -> bool:
+    if a == b:
+        return True
+    big = max(abs(a), abs(b))
+    return big > 0 and abs(a - b) <= big * Decimal("0.02")
+
+
+def cross_check_financials(code_fin: dict[str, Any], gemini_fin: dict[str, Any]) -> dict[str, Any]:
+    """Reconciles the code reader's rows (restated_lines) with Gemini's copied rows (extract.financials), period by period: a period only one side read
+    fills the gap the other left; a period both read is kept from the code reader when the two disagree (its label and column-position match is
+    independently verified by regex, not just checked on the page), and the disagreement is recorded on the row rather than silently overwritten. A row
+    only Gemini read (one the code reader's labels never match) is kept as is."""
+    out: dict[str, Any] = {}
+    for key in set(code_fin) | set(gemini_fin):
+        code_row, gem_row = code_fin.get(key), gemini_fin.get(key)
+        if code_row is None:
+            out[key] = gem_row
+            continue
+        if gem_row is None:
+            out[key] = code_row
+            continue
+        values = dict(code_row["values"])
+        source = dict.fromkeys(values, "code")
+        disagree: dict[str, str] = {}
+        for period, gv in gem_row["values"].items():
+            if period not in values:
+                values[period] = gv                          # a period only Gemini read: fills the gap in the code reader's row
+                source[period] = "gemini"
+                continue
+            if _agrees(Decimal(values[period]), Decimal(gv)):
+                source[period] = "both"
+            else:
+                disagree[period] = gv                         # kept as the code reader's own value; the disagreement is recorded, not hidden
+        merged = {**code_row, "values": values, "period_source": source}
+        if disagree:
+            merged["gemini_disagreement"] = disagree
+        out[key] = merged
+    return out
 
 
 def _borrowings_from_indebtedness(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any]:
