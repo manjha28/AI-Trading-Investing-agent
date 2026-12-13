@@ -20,6 +20,7 @@ from app.research.multibagger_ml.config import DEFAULT, VERSION, MLConfig
 from app.research.multibagger_ml.history import History
 
 MODEL_PATH = Path(__file__).with_name("model.json")
+SERVER_MODEL_PATH = Path(__file__).parents[2] / "services" / "var" / "multibagger_ml_model.json"   # trained on the server (deploy/vm/build-multibagger-history.sh); wins over the file in the repo
 _CACHE: dict[str, Any] = {}
 _LOCK = threading.Lock()
 CACHE_SECONDS = 30 * 60
@@ -53,11 +54,13 @@ def save(doc: dict[str, Any], path: Path | None = None) -> None:
 
 
 def load(path: Path | None = None) -> dict[str, Any] | None:
-    try:
-        doc: dict[str, Any] = json.loads((path or MODEL_PATH).read_text())
-        return doc
-    except (OSError, ValueError):
-        return None
+    for p in ([path] if path else [SERVER_MODEL_PATH, MODEL_PATH]):
+        try:
+            doc: dict[str, Any] = json.loads(p.read_text())
+            return doc
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def _model(doc: dict[str, Any]) -> LogisticModel:

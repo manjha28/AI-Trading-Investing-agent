@@ -23,6 +23,7 @@ src.add_argument("--db", action="store_true", help="use the app's stored data")
 ap.add_argument("--horizon", type=int, default=DEFAULT.label.horizon_years)
 ap.add_argument("--multiple", type=float, default=DEFAULT.label.multiple)
 ap.add_argument("--write", action="store_true", help="save model.json for the app to read")
+ap.add_argument("--out", default="", help="with --write: save the model here instead (the server's var folder, which the app reads first)")
 a = ap.parse_args()
 
 cfg = replace(DEFAULT, label=replace(DEFAULT.label, horizon_years=a.horizon, multiple=a.multiple))
@@ -44,5 +45,7 @@ for c in doc["validation"]["cohorts"]:
           f"  wipeouts top/all={c['top_wipeout_rate']:.3f}/{c['all_wipeout_rate']:.3f}")
 print(json.dumps(s, indent=1))
 if a.write:
-    scanner.save(doc)
-    print("wrote", scanner.MODEL_PATH)
+    from pathlib import Path
+    target = Path(a.out) if a.out else scanner.MODEL_PATH
+    scanner.save(doc, target)
+    print("wrote", target)
