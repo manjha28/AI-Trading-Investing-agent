@@ -372,3 +372,5 @@
 - 2026-12-13: header "Market data" no longer says "Checking…" forever: after 20 seconds with no price it says "No prices loaded".
 - 2026-12-13: zone board: each build is stored (migration 0090, additive), so after a restart or on another worker the last board shows at once and is rebuilt in the background; warmed at startup.
 - 2026-12-13: Crypto watch shows the last table this browser loaded at once, labelled SAVED COPY with its time, until the feed answers; prices below 1 show five significant digits instead of eight decimals.
+- 2026-12-13: Model ranking: ranks on the composite scaled down by the share of lenses a stock was scored on (model ml-screener-0.2.0), so missing valuation or news no longer lifts a stock above fully scored ones.
+- 2026-12-13: banks, NBFCs and insurers: fundamentals now use return on assets and equity to assets; free-cash-flow growth is no longer scored or flagged for lenders; every stock page says plainly that governance checks (pledge, ASM/GSM, auditor) were not run while the NSE filings source is off.

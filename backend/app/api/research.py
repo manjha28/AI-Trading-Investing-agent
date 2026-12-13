@@ -1059,7 +1059,8 @@ def get_ml_screener(
         "methodology_note": "This ranks today's already-researched stocks against each other on the same lenses "
                              "used elsewhere in Research (fundamentals, technicals, financial trends, news, "
                              "valuation) - it does not predict returns and is not a buy signal. A high rank means "
-                             "'relatively stronger than peers today,' not 'will go up.'",
+                             "'relatively stronger than peers today,' not 'will go up.' A stock scored on fewer lenses has its "
+                             "score scaled down by the share it was scored on, so missing data never lifts a stock up the list.",
         "disclaimer": DISCLAIMER,
     }
 

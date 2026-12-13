@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 
 from app.research.ml_screener.data_variants import lens_columns_for
 from app.research.ml_screener.features import LENS_COLUMNS, collect_lens_scores
-from app.research.ml_screener.weights import composite_score, equal_weights, inverse_variance_weights, pc1_weights
+from app.research.ml_screener.weights import composite_score, coverage_adjusted, equal_weights, inverse_variance_weights, pc1_weights
 from app.research.ml_screener.zscore import cross_sectional_zscore
 
-MODEL_VERSION = "ml-screener-0.1.0"
+MODEL_VERSION = "ml-screener-0.2.0"   # 0.2.0: ranks on the coverage-adjusted composite
 
 
 def run_screen(
@@ -61,6 +61,7 @@ def run_screen(
             for j, lens in enumerate(active_lenses)
         }
         composite, coverage = composite_score(scores, zscores, weights)
+        composite = coverage_adjusted(composite, zscores, weights)   # missing lenses count as average for ranking: gaps never lift a stock
         lens_breakdown = {
             lens: {"raw_score": scores[lens], "zscore": zscores[lens], "weight_used": weights[lens]}
             for lens in active_lenses
@@ -81,7 +82,7 @@ def run_screen(
         "as_of": now.date().isoformat(),
         "model_version": MODEL_VERSION,
         "weighting": weighting,
-        "weighting_version": f"{weighting}-v1",
+        "weighting_version": f"{weighting}-v1",   # unchanged so stored history and the page keep reading; MODEL_VERSION marks the coverage adjustment
         "used_pc1": used_pc1,
         "data_variant": data_variant,
         "active_lenses": list(active_lenses),

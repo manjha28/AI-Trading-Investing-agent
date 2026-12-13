@@ -42,7 +42,7 @@ export function MlScreener() {
   const columns: Column<Item>[] = useMemo(() => [
     { key: 'rank', header: 'Rank', align: 'right', sortValue: (i) => i.rank, render: (i) => i.rank ?? '—' },
     { key: 'symbol', header: 'Stock', sticky: true, sortValue: (i) => i.symbol, render: (i) => <strong>{i.symbol}</strong> },
-    { key: 'composite', header: 'Composite score', align: 'right', firstSort: 'desc', title: 'Weighted sum of z-scored lenses - not a 0-100 score, and not a return forecast',
+    { key: 'composite', header: 'Composite score', align: 'right', firstSort: 'desc', title: 'Weighted sum of z-scored lenses, scaled down by the share of lenses scored (missing data never lifts a stock) - not a 0-100 score, and not a return forecast',
       sortValue: (i) => i.composite_score, render: (i) => (i.composite_score === null ? '—' : i.composite_score.toFixed(2)) },
     ...activeLenses.map((lens): Column<Item> => ({
       key: lens, header: LENS_LABEL[lens] ?? lens, title: LENS_LABEL[lens] ?? lens,

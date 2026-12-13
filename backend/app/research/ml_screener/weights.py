@@ -71,3 +71,16 @@ def composite_score(
         return None, 0.0
     composite = sum(weights[lens] * z for lens, z in available.items()) / total_weight
     return float(composite), len(available) / len(weights)
+
+
+def coverage_adjusted(composite: float | None, zscores: dict[str, float | None], weights: dict[str, float]) -> float | None:
+    """The score the screener RANKS on: the renormalized composite scaled by the share of weight the stock was actually scored on.
+    Equivalent to counting an unscored lens as average (z = 0) for ranking only, so a stock missing valuation and news can no longer
+    outrank a fully scored one on two strong lenses alone (feature review fix 12). The raw z-scores stay in lens_breakdown."""
+    if composite is None:
+        return None
+    total = sum(weights.values())
+    if total <= 0:
+        return None
+    share = sum(weights[lens] for lens, z in zscores.items() if z is not None) / total
+    return float(composite * share)

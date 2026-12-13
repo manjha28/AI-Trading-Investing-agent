@@ -126,6 +126,18 @@ def test_composite_score_renormalizes_over_available_lenses_never_zero_fills_mis
     assert coverage == pytest.approx(2.0 / 3.0)
 
 
+def test_ranking_score_scales_down_a_stock_scored_on_fewer_lenses():
+    from app.research.ml_screener.weights import coverage_adjusted
+    weights = equal_weights(("fundamental", "technical", "valuation", "news_sentiment", "financial_trends"))
+    partial = {"fundamental": 2.0, "technical": 2.0, "valuation": None, "news_sentiment": None, "financial_trends": 2.0}   # 60% coverage, strong
+    full = {"fundamental": 1.5, "technical": 1.5, "valuation": 1.5, "news_sentiment": 1.5, "financial_trends": 1.5}          # 100% coverage, a bit weaker
+    p, _ = composite_score(partial, partial, weights)
+    f, _ = composite_score(full, full, weights)
+    assert p > f                                                       # the renormalized average alone would rank the gappy stock first
+    assert coverage_adjusted(p, partial, weights) == pytest.approx(1.2) and coverage_adjusted(f, full, weights) == pytest.approx(1.5)
+    assert coverage_adjusted(None, partial, weights) is None
+
+
 def test_composite_score_is_none_when_nothing_is_scored():
     weights = equal_weights(("fundamental", "technical"))
     composite, coverage = composite_score({"fundamental": None, "technical": None}, {"fundamental": None, "technical": None}, weights)

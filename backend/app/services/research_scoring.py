@@ -245,10 +245,20 @@ def score_fundamental(fundamentals: dict[str, Any], sector: str | None, industry
             missing.append(f"Share dilution: share count changed {m:+.0f}% year-on-year, which is more likely a split/bonus/consolidation than dilution; excluded (verify against corporate actions).")
         else:
             metrics.append(_metric("share_change", "Share count change", m, "%", _lerp(m, [(-1, 100), (0, 85), (2, 60), (5, 30), (10, 0)]), "year-on-year shares outstanding"))
-    missing.append("Interest coverage: interest expense is not stored.")
+    if financial:   # lender-style ratios that ARE computable from stored statements (feature review fix 11); NIM, GNPA, CASA and CAR are not stored
+        if need("Return on assets", income is not None and assets is not None and assets > 0, "needs net income and total assets"):
+            m = float(income / assets * 100)  # type: ignore[operator]
+            metrics.append(_metric("roa", "Return on assets", m, "%", _lerp(m, [(0, 0), (0.5, 40), (1.0, 70), (1.5, 90), (2.0, 100)]), "net income / year-end total assets"))
+        if need("Equity to assets", equity is not None and assets is not None and assets > 0, "needs equity and total assets"):
+            m = float(equity / assets * 100)  # type: ignore[operator]
+            metrics.append(_metric("equity_to_assets", "Equity to assets", m, "%", _lerp(m, [(4, 0), (7, 40), (9, 70), (12, 100)]), "year-end equity / total assets (a capital cushion proxy, not the regulatory capital ratio)"))
+    if not financial:
+        missing.append("Interest coverage: interest expense is not stored.")
     flags.extend(_governance_flags(symbol))
+    if not _nse_filings_on():
+        notes.append("Governance checks (promoter pledge, ASM/GSM surveillance, auditor and regulatory events) were not run: the NSE filings source is switched off, so none of them is known to be clean.")
     if financial:
-        notes.append("Bank/NBFC/insurer: leverage, margin and cash-flow ratios are not comparable and are excluded; asset quality, NIM and capital adequacy are not stored, so confidence is capped at 50.")
+        notes.append("Bank/NBFC/insurer: margin, leverage and cash-flow ratios are not comparable and are excluded; return on assets and equity to assets are used instead. Net interest margin, bad loans (GNPA), CASA and capital adequacy are not stored, so confidence is capped at 50.")
     min_metrics = 2 if financial else 3
     coverage = len(metrics) / applicable if applicable else 0.0
     blockers = []
@@ -289,7 +299,15 @@ def _share_discontinuities(fund_periods: list[dict[str, Any]]) -> set[tuple[str,
     return result
 
 
-def score_financial_trends(trend: dict[str, Any], fundamentals: dict[str, Any]) -> dict[str, Any]:
+def _nse_filings_on() -> bool:
+    try:
+        from app.services.nse_filings_adapter import enabled
+        return bool(enabled())
+    except Exception:  # noqa: BLE001 - a missing adapter means the source is off
+        return False
+
+
+def score_financial_trends(trend: dict[str, Any], fundamentals: dict[str, Any], financial: bool = False) -> dict[str, Any]:
     key = "financial_trends"
     periods = trend.get("periods") or []
     if trend.get("status") != "available" or not periods:
@@ -302,7 +320,11 @@ def score_financial_trends(trend: dict[str, Any], fundamentals: dict[str, Any]) 
     conflicts: list[str] = []
     notes = ["Growth is year-on-year against a positive prior-period base only; growth from a zero or negative base (including loss-to-profit turnarounds) is undefined and excluded rather than scored."]
     share_jump = _share_discontinuities(fundamentals.get("periods") or [])
+    if financial:
+        notes.append("Bank/NBFC/insurer: free-cash-flow growth is not meaningful for a lender (loans and deposits run through operating cash flow) and is excluded.")
     for name, label in TREND_METRICS:
+        if financial and name == "free_cash_flow":
+            continue
         growth: dict[str, list[float]] = {"annual": [], "quarterly": []}
         for period in sorted(periods, key=lambda p: p["period_end"]):
             item = (period.get("values") or {}).get(name) or {}
@@ -560,7 +582,7 @@ def build_assessment(sections: dict[str, Any], *, instrument_id: str, now: datet
     components = {
         "fundamental": score_fundamental(fundamentals, sector, industry, symbol),
         "technical": score_technical(sections["technicals"]),
-        "financial_trends": score_financial_trends(sections["financials_trend"], fundamentals),
+        "financial_trends": score_financial_trends(sections["financials_trend"], fundamentals, is_financial_sector(sector, industry)),
         "news_sentiment": score_news_sentiment(sections.get("news_sentiment"), instrument_id, now),
         "valuation": score_valuation_component(sections.get("valuation"), sector, industry),
     }

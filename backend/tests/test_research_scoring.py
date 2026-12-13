@@ -105,6 +105,17 @@ def test_bank_excludes_leverage_and_caps_confidence():
     assert result["confidence"] <= 50
 
 
+def test_bank_uses_return_on_assets_and_equity_to_assets_and_skips_free_cash_flow_growth():
+    result = rs.score_fundamental(sections(sector="Financial Services")["fundamentals"], "Banks - Regional", None)
+    by_key = {m["key"]: m for m in result["factors"]}
+    assert round(by_key["roa"]["value"], 2) == 11.82 and round(by_key["equity_to_assets"]["value"], 2) == 54.55   # 130/1100, 600/1100
+    assert not any("Interest coverage" in m for m in result["missing"])
+    assert any("governance checks" in n.lower() for n in result["notes"])                                         # NSE source off: said plainly
+    bank_trend = rs.score_financial_trends(sections()["financials_trend"], sections()["fundamentals"], financial=True)
+    assert "free_cash_flow_growth" not in {m["key"] for m in bank_trend["factors"]} and any("free-cash-flow" in n for n in bank_trend["notes"])
+    assert "free_cash_flow_growth" in {m["key"] for m in rs.score_financial_trends(sections()["financials_trend"], sections()["fundamentals"])["factors"]}
+
+
 def test_negative_equity_raises_balance_sheet_flag():
     periods = healthy_periods()
     periods[1]["values"]["total_equity"] = fv(-10)
