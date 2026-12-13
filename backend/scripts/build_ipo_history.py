@@ -1,0 +1,76 @@
+"""Build the IPO analyser's history on the server, then train the apply-or-skip model.
+
+Run from backend/ (deploy/vm/build-ipo-history.sh runs it on the server in the background):
+    python scripts/build_ipo_history.py --out /out/ipo_model.json [--start-year 2012] [--end-year 2026] [--no-documents] [--train-only]
+    python scripts/build_ipo_history.py --probe [SYMBOL]          # one call to each NSE IPO endpoint; prints what each returned (use this first)
+
+What it does, per past mainboard issue in NSE's past-issues list: closing category bids (the NSE issue page, else the Basis of Allotment notice), the red herring
+prospectus read by code (no AI unless --ai), and the listing-day and day-30 prices from Dhan (the owner's Dhan connection, through the app's own history path).
+Polite to NSE (one request every 2.2 s or more, stops after 5 failures in a row) and every download is kept under IPO_RAW_DIR, so running it again carries on where it
+stopped. Needs IPO_NSE_ENABLED=true (the wrapper sets it for this one run). Writes the ipo_* tables and the model file; places no orders and applies for nothing."""
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+sys.path.insert(0, ".")
+from sqlalchemy import select  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+from app.config import settings  # noqa: E402
+from app.db import engine  # noqa: E402
+from app.models import User  # noqa: E402
+from app.research.ipo import history, model as M, service as SV, sources as S  # noqa: E402
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+ap = argparse.ArgumentParser()
+ap.add_argument("--out", default="", help="where to write the model file (the server reads /opt/nexus/var/ipo_model.json)")
+ap.add_argument("--start-year", type=int, default=2012)
+ap.add_argument("--end-year", type=int, default=0)
+ap.add_argument("--no-documents", action="store_true", help="skip reading offer documents (bids and outcomes only)")
+ap.add_argument("--ai", action="store_true", help="also ask the AI reader on past documents (uses the Gemini key; off by default for history)")
+ap.add_argument("--train-only", action="store_true", help="skip fetching; train on what is stored")
+ap.add_argument("--probe", nargs="?", const="", default=None, metavar="SYMBOL", help="report what each NSE IPO endpoint returns, then stop")
+args = ap.parse_args()
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+if args.probe is not None:
+    c = S.client(budget=20)
+    try:
+        print(json.dumps(S.probe(c, args.probe or None), indent=1))
+    finally:
+        c.close()
+    sys.exit(0)
+
+with Session(engine) as db:
+    owner = db.scalar(select(User.id).where(User.email_verified.is_(True)).order_by(User.created_at).limit(1))
+    if not args.train_only:
+        if not settings.ipo_nse_enabled:
+            sys.exit("IPO_NSE_ENABLED is off; run through deploy/vm/build-ipo-history.sh, which turns it on for this run only.")
+        c = S.client()
+        try:
+            log("== drafts: " + json.dumps(history.refresh_drafts(db, c)))
+            log("== calendar: " + json.dumps(SV.refresh_calendar(db, c)))
+            stats = history.build(db, c, owner, start_year=args.start_year, end_year=args.end_year or None, read_documents=not args.no_documents, log=log)
+            log("== history: " + json.dumps(stats))
+            if args.ai:
+                n = SV.read_pending_documents(db, c, limit=50)
+                log("== documents read with the AI reader: " + json.dumps(n))
+        finally:
+            c.close()
+        if owner is None:
+            log("No verified user, so no listing prices were fetched from Dhan.")
+    df = SV.dataset(db)
+    log(f"== training on {len(df)} listed issues with closing bids and a listing price")
+    doc = M.train(df)
+    log(json.dumps({k: doc.get(k) for k in ("state", "reason", "rows", "listed_higher", "data_range")}, default=str))
+    for y in (doc.get("validation") or {}).get("years", []):
+        log("   " + json.dumps(y, default=str))
+    if args.out:
+        M.save(doc, Path(args.out))
+        log(f"model saved to {args.out}")

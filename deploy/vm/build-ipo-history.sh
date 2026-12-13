@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run ON THE SERVER, from anywhere:   bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh [options for the builder, e.g. --start-year 2015]
+#   first, to see what NSE returns:   bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --probe [SYMBOL]
+# (or from the Codespace: ssh -i ~/.ssh/nexus_vm user@address 'bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh')
+#
+# Builds the IPO analyser's history (past mainboard issues, their closing category bids, offer documents read by code, listing prices from Dhan) into the database,
+# trains the apply-or-skip model and saves it to /opt/nexus/var/ipo_model.json (which the app reads first), then restarts the API.
+# Runs in the background and logs to /opt/nexus/ipo_history/build.log. Polite to NSE (one request every 2.2 s or more, stops after 5 failures in a row). Every download is kept
+# in /opt/nexus/ipo_history/raw, so running this again carries on where it left off. IPO_NSE_ENABLED is set for this one run only. Places no orders, applies for nothing.
+set -euo pipefail
+work=/opt/nexus/ipo_history
+mkdir -p "$work"
+cd /opt/nexus/repo
+c() { docker compose --env-file /opt/nexus/compose.env -f deploy/vm/docker-compose.yml "$@"; }
+if [ "${1:-}" = "--probe" ]; then
+  c run --rm -T -e IPO_NSE_ENABLED=true -e IPO_RAW_DIR=/work/raw -v $work:/work api python scripts/build_ipo_history.py "$@"
+  exit 0
+fi
+if pgrep -f build_ipo_history.py >/dev/null; then
+  echo "A build is already running. Follow it with: tail -f $work/build.log"; exit 0
+fi
+extra=""; if [ $# -gt 0 ]; then extra=$(printf " %q" "$@"); fi
+nohup bash -c "
+set -uo pipefail
+cd /opt/nexus/repo
+c() { docker compose --env-file /opt/nexus/compose.env -f deploy/vm/docker-compose.yml \"\$@\"; }
+echo \"== build started \$(date -u +%FT%TZ)\"
+c run --rm -T -e IPO_NSE_ENABLED=true -e IPO_RAW_DIR=/work/raw -v $work:/work -v /opt/nexus/var:/out api python scripts/build_ipo_history.py --out /out/ipo_model.json$extra
+rc=\$?
+if [ \$rc -ne 0 ]; then echo \"== build stopped (exit \$rc): run this script again later to carry on\"; exit \$rc; fi
+c restart api
+echo \"== done \$(date -u +%FT%TZ): model saved to /opt/nexus/var/ipo_model.json and the API restarted\"
+" >>"$work/build.log" 2>&1 &
+echo "Started in the background. Follow it with: tail -f $work/build.log"

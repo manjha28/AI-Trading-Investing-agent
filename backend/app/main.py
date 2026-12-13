@@ -16,6 +16,7 @@ from app.api.delta_scanner import router as delta_scanner_router
 from app.api.zone_board import router as zone_board_router
 from app.api.market_watch_stats import router as market_watch_stats_router
 from app.api.multibagger_ml import router as multibagger_ml_router
+from app.api.ipo import router as ipo_router
 from app.api.crypto_zone_board import router as crypto_zone_board_router
 from app.api.delta_research import router as delta_research_router
 from app.api.execution import router as execution_router
@@ -190,6 +191,9 @@ async def lifespan(_app: FastAPI):
     if settings.daily_close_refresh_enabled and run_background:
         from app.daily_close_refresh import daily_close_refresh_loop
         _leader(daily_close_refresh_loop, 'daily_closes')
+    if settings.ipo_watch_enabled and run_background:
+        from app.research.ipo.watch import ipo_watch_loop
+        _leader(ipo_watch_loop, 'ipo_watch')                     # IPO analyser: 30-minute bid readings while an issue is open, and the evening refresh (needs IPO_NSE_ENABLED too)
     if settings.delta_book_recorder_enabled and run_background:
         from pathlib import Path as _P
 
@@ -409,6 +413,7 @@ app.include_router(delta_scanner_router, prefix="/api/v1")
 app.include_router(zone_board_router, prefix="/api/v1")
 app.include_router(market_watch_stats_router, prefix="/api/v1")
 app.include_router(multibagger_ml_router, prefix="/api/v1")
+app.include_router(ipo_router, prefix="/api/v1")
 app.include_router(crypto_zone_board_router, prefix="/api/v1")
 app.include_router(execution_router, prefix="/api/v1")
 app.include_router(forward_tests_router, prefix="/api/v1")

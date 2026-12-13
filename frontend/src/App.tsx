@@ -1,4 +1,4 @@
-import { Activity, Bitcoin, TrendingUp, BookOpen, CircleAlert, Landmark, Layers, LogOut, PanelLeftClose, PanelLeftOpen, ShieldCheck, Target, Wallet } from 'lucide-react';
+import { Activity, Bitcoin, TrendingUp, BookOpen, CircleAlert, Landmark, Layers, LogOut, PanelLeftClose, PanelLeftOpen, Rocket, ShieldCheck, Target, Wallet } from 'lucide-react';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GettingStarted } from './components/OverviewToday';
@@ -28,6 +28,7 @@ import { PortfolioSetupPage } from './pages/PortfolioSetup';
 const Research = lazy(() => import('./pages/Research').then((m) => ({ default: m.Research })));
 const ZoneBoardPage = lazy(() => import('./pages/ZoneBoard').then((m) => ({ default: m.ZoneBoardPage })));
 import type { ZoneBoardState } from './pages/ZoneBoard';
+const IposPage = lazy(() => import('./pages/Ipos').then((m) => ({ default: m.IposPage })));
 const ForwardRecordPage = lazy(() => import('./pages/ForwardRecord').then((m) => ({ default: m.ForwardRecordPage })));
 
 export default function App() {
@@ -216,6 +217,8 @@ export default function App() {
                     ? 'Signals'
                     : activeView === 'zone-board'
                       ? 'Zone board'
+                    : activeView === 'ipos'
+                      ? 'IPOs'
                     : activeView === 'crypto-delta'
                       ? 'Crypto · Delta'
                       : activeView === 'market-watch'
@@ -245,6 +248,7 @@ export default function App() {
           <button className={activeView === 'research' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('research')}><BookOpen size={17} /><span>Research</span></button>
           <button className={activeView === 'signals' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('signals')}><Target size={17} /><span>Signals</span></button>
           <button className={activeView === 'zone-board' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('zone-board')}><Layers size={17} /><span>Zone board</span></button>
+          <button className={activeView === 'ipos' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('ipos')}><Rocket size={17} /><span>IPOs</span></button>
           <button className={activeView === 'crypto-delta' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveView('crypto-delta')}><Bitcoin size={17} /><span>Crypto · Delta</span></button>
         </nav>
         <div className="sidebar-foot">
@@ -323,6 +327,8 @@ export default function App() {
               setResearchFocus((cur) => ({ instrumentId: id, nonce: (cur?.nonce ?? 0) + 1 }));
               setActiveView('research');
             }} />
+        ) : activeView === 'ipos' ? (
+          <IposPage />
         ) : activeView === 'crypto-delta' ? (
           <CryptoDeltaPage />
         ) : activeView === 'market-watch' ? (

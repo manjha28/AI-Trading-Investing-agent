@@ -1,0 +1,73 @@
+"""The IPO watch loop (IPO_WATCH_ENABLED and IPO_NSE_ENABLED): a reading of the category bids every 30 minutes from 9:30 to 17:45 IST on bidding days, and once each
+evening (after 20:00 IST) the calendar, new drafts, documents, closing bids and listing outcomes. Leader-only (one replica), polite to NSE, and it never stops the app."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time as _time
+from datetime import datetime, time, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.db import engine
+from app.models import User
+from app.research.ipo import history, service as SV, sources as S
+from app.services.nse_data import NseBlocked
+
+logger = logging.getLogger(__name__)
+_state: dict[str, Any] = {"last_snapshot": 0.0, "last_calendar": 0.0, "evening_done": None}
+
+
+def _owner_id(db: Any) -> Any:
+    return db.scalar(select(User.id).where(User.email_verified.is_(True)).order_by(User.created_at).limit(1))
+
+
+def tick(now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(timezone.utc)
+    local = SV.now_ist(now)
+    out: dict[str, Any] = {}
+    weekday = local.weekday() < 5
+    with Session(engine) as db:
+        c = S.client(budget=200)
+        try:
+            if weekday and time(9, 30) <= local.time() <= time(17, 45) and _time.monotonic() - _state["last_snapshot"] >= 29 * 60:
+                if _time.monotonic() - _state["last_calendar"] >= 2 * 3600:
+                    out["calendar"] = SV.refresh_calendar(db, c, now=now)
+                    _state["last_calendar"] = _time.monotonic()
+                out["bids"] = SV.snapshot_open(db, c, now=now)
+                _state["last_snapshot"] = _time.monotonic()
+            if local.time() >= time(20, 0) and _state["evening_done"] != local.date():
+                out["calendar"] = SV.refresh_calendar(db, c, now=now)
+                out["drafts"] = history.refresh_drafts(db, c, now=now)
+                out["listed"] = SV.mark_listed(db, now=now)
+                out["closing_bids"] = SV.snapshot_open(db, c, now=now)
+                from app.models.ipo import IpoIssue
+                for issue in db.scalars(select(IpoIssue).where(IpoIssue.board == "mainboard", IpoIssue.status.in_(("upcoming", "open", "closed")), IpoIssue.symbol.is_not(None))):
+                    SV.find_documents(db, c, issue)
+                db.commit()
+                out["documents"] = SV.read_pending_documents(db, c, limit=4, now=now)
+                owner = _owner_id(db)
+                if owner is not None:
+                    out["outcomes"] = SV.record_outcomes(db, owner, now=now)
+                _state["evening_done"] = local.date()
+        except NseBlocked as exc:
+            out["stopped"] = str(exc)[:160]
+        finally:
+            c.close()
+    return out
+
+
+async def ipo_watch_loop() -> None:
+    await asyncio.sleep(90)
+    while True:
+        if settings.ipo_nse_enabled:
+            try:
+                summary = await asyncio.to_thread(tick)
+                if summary:
+                    logger.info("ipo_watch %s", summary)
+            except Exception as exc:  # noqa: BLE001 - the loop must survive any single failure
+                logger.warning("ipo_watch_failed error_class=%s", type(exc).__name__)
+        await asyncio.sleep(300)
