@@ -26,14 +26,28 @@ Decision support, not investment advice. Mainboard issues on NSE only; SME issue
 
 ## Verdict (layers)
 The verdict adds up points from separate layers, all computed by code (settings in `config.py`, `Layers`):
-- **Demand (category bids):** +2 when QIB is at least 10x and total at least 5x; +1 when QIB at least 3x and total at least 2x; 0 otherwise; when QIB or the total is below 1x, -1 before the final reading and -2 with a skip on the final one.
-- **Offer document:** -2 for two or more red flags, -1 for one, +1 for no red flag and at least two good ones, 0 otherwise. Not counted when no document has been read.
+- **Demand (category bids):** on the closing numbers (from 3 PM IST on the last bidding day, or the final reading): +2 when QIB is at least 10x and total at least 5x; +1 when QIB at least 3x and total at least 2x; 0 otherwise; -2 with a skip when QIB or the total is below 1x. Earlier readings are weighted by bidding day (below) and never count against an issue.
+- **Offer document:** from the business quality score (below) when it can be scored: +1 from 70, 0 from 45, -1 from 30, -2 below. Otherwise from the flags: -2 for two or more red flags, -1 for one, +1 for no red flag and at least two good ones, 0 otherwise. Not counted when no document has been read. A red flag still caps the verdict at Apply small.
 - **The issue:** -1 when at least 70% of the issue is shares sold by existing holders.
 - **Market mood:** +1 when the last 10 mainboard listings checked on NSE's prices closed at least +15% on average (with at least 5 of them), -1 when they averaged below 0% or NIFTY 50 fell 5% or more in the 30 days before opening.
 - **Trained model:** one more layer. In learning mode its chance is shown and not counted; once it passes its yearly tests it adds +1 at 65% or more and -1 below 45%.
 - Total range is -7 to +5. Apply: +3 or more with no red flag. Apply small: +3 or more with a red flag, or +1 to +2. Skip: below +1. No verdict without bids.
 - Retail allotment chance = min(1, 1 / retail times subscribed). Expected value (allotment chance × expected gain × lot value) is shown only once the model has passed.
 - Held with a reason when bids are missing, or when bidding is running and the latest reading is more than 90 minutes old. A reading before 3 PM IST on the last day is marked early.
+
+- **Aim:** for Apply and Apply small, "to hold" when business quality is 60 or more, otherwise "for listing gain".
+
+## Bids by bidding day (`bidphase.py`, settings `DayWise`)
+- A bidding day is a weekday from the opening date to the closing date (exchange holidays are not known, so a holiday counts as a day). The label reads "Day k of n"; from 3 PM IST on the last day, or on a final reading, it reads "Closing numbers".
+- History: for each closed or listed mainboard issue with stored closing numbers, the latest reading of each bidding day before 5 PM IST (outside the closing window) is kept, from NSE readings and from Chittorgarh articles that passed the check below.
+- Projection: for an early reading, the 10 past issues closest at the same number of bidding days left (distance on log(1 + times) over QIB, NII, retail and total) give the median and 20th to 80th percentile of their closing numbers. It needs at least 15 past issues at that point and 5 neighbours, otherwise it says how many there are.
+- Points: the projected median is judged like closing numbers, but an early reading can add at most +1 and never goes below 0.
+
+## Business quality score (`quality.py`, settings `Quality`)
+Seven parts from the offer document, out of 100: growth 20 (revenue growth a year, a fall in the last year costs points), profit 20 (losses, margin), debt 15 (debt to net worth), returns 15 (return on equity), price 15 (issue P/E against the median P/E of listed peers the document names, from stored valuations), money use 5 (share sold by existing holders, loan repayment), governance 10 (deductions for verified red answers: criminal cases, auditor remarks, negative operating cash flow, pledged promoter shares, large related-party dealings, customer concentration, shares issued well below the offer price, pending approvals). A part that could not be read shows "—" and is left out; the score is points earned over the points of the parts read. It needs at least 50 known points and both growth and profit. Bands: strong from 70, fair from 50, weak below.
+
+## Chittorgarh articles (training history only)
+`build-ipo-history.sh --chittorgarh 2023-2026` reads Chittorgarh's free subscription news articles for past mainboard issues (3 s between pages, pages cached). Figures are taken from the article body only. An issue's articles are kept only when its final-day article agrees with NSE's stored closing numbers on QIB and total (within 5%, or 0.05x), and each kept article must add up (total within its QIB, NII and retail). Kept articles are stored as non-final readings with source `chittorgarh_news`; live bids always come from NSE. Run `--chittorgarh-probe YEAR` first to see how many issues it finds. Chittorgarh's day-wise category table needs an IPOMatrix login and is not used.
 
 ## Track record and last 10 listings
 Only listings checked against NSE's daily file (`dhan_nse`) or withdrawn issues count in the track record, the market-mood layer and training. Others show "—" with a note until `build-ipo-history.sh --listings` checks them.

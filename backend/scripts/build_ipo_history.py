@@ -6,6 +6,9 @@ Run from backend/ (deploy/vm/build-ipo-history.sh runs it on the server in the b
     python scripts/build_ipo_history.py --refresh-open            # open and upcoming issues now: issue pages (lot, size, documents, latest bids) and their offer documents
     python scripts/build_ipo_history.py --listings                # listing prices of every stored listed issue again, as traded (NSE's daily file), then retrain
     python scripts/build_ipo_history.py --read-drafts 100         # NSE's offer-document list again, then read up to 100 unread drafts (DRHPs), newest filing first
+    python scripts/build_ipo_history.py --chittorgarh-probe 2025  # what Chittorgarh's free pages give from this server (IPO pages found, articles as read); use this first
+    python scripts/build_ipo_history.py --chittorgarh 2023-2026   # day-wise bids of past issues from Chittorgarh's free subscription articles (kept only where the
+                                                                  # final-day article matches NSE's closing numbers), for the day weighting; no sign-in
 
 What it does, per past mainboard issue in NSE's past-issues list: closing category bids (the NSE issue page, else the Basis of Allotment notice), the red herring
 prospectus read by code (no AI unless --ai), and the listing-day and day-30 prices: the trading days from Dhan (the owner's Dhan connection, through the app's
@@ -40,6 +43,8 @@ ap.add_argument("--refresh-open", action="store_true", help="only the open and u
 ap.add_argument("--listings", action="store_true", help="only the listing prices of stored listed issues, as traded (NSE's daily file), then train")
 ap.add_argument("--read-drafts", type=int, default=0, metavar="N",
                 help="only drafts: NSE's offer-document list, then read up to N unread DRHPs, newest filing first (the AI reader too when AI is on), then stop")
+ap.add_argument("--chittorgarh", default="", metavar="YEARS", help="e.g. 2023-2026: day-wise bids from Chittorgarh's free articles for issues that closed in those years, then stop")
+ap.add_argument("--chittorgarh-probe", type=int, default=0, metavar="YEAR", help="report what Chittorgarh's free pages give for one year, then stop")
 args = ap.parse_args()
 
 
@@ -53,6 +58,21 @@ if args.probe is not None:
         print(json.dumps(S.probe(c, args.probe or None), indent=1))
     finally:
         c.close()
+    sys.exit(0)
+
+if args.chittorgarh_probe or args.chittorgarh:
+    from app.research.ipo import chittorgarh as CH
+    ch = CH.Polite(settings.ipo_raw_dir)
+    try:
+        if args.chittorgarh_probe:
+            CH.probe(ch, args.chittorgarh_probe, log=log)
+        else:
+            a, _, b = args.chittorgarh.partition("-")
+            years = list(range(int(a), int(b or a) + 1))
+            with Session(engine) as db:
+                log("== Chittorgarh day-wise bids: " + json.dumps(CH.run(db, ch, years=years, log=log)))
+    finally:
+        ch.close()
     sys.exit(0)
 
 if args.refresh_open:

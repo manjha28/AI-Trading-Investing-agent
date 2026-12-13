@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.research.ipo.config import DEFAULT, IpoConfig
+from app.research.ipo.quality import doc_points
 
 LAYER_ORDER = ("demand", "document", "issue", "market", "model")
 LABELS = {"demand": "Demand (category bids)", "document": "Offer document", "issue": "The issue", "market": "Market mood", "model": "Trained model"}
@@ -21,8 +22,21 @@ def _layer(key: str, points: int | None, text: str, *, counted: bool = True) -> 
             "text": text}
 
 
-def demand(cats: dict[str, Any] | None, *, final: bool, cfg: IpoConfig = DEFAULT) -> tuple[dict[str, Any], bool]:
-    """The demand layer and whether it is a hard Skip (weak final bids)."""
+def _judge(qib: float | None, total: float | None, L: Any) -> int:
+    if (qib is not None and qib < L.weak_times) or (total is not None and total < L.weak_times):
+        return -2
+    if qib is not None and total is not None and qib >= L.strong_qib and total >= L.strong_total:
+        return 2
+    if qib is not None and total is not None and qib >= L.fair_qib and total >= L.fair_total:
+        return 1
+    return 0
+
+
+def demand(cats: dict[str, Any] | None, *, final: bool, cfg: IpoConfig = DEFAULT, phase: dict[str, Any] | None = None,
+           projection: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
+    """The demand layer and whether it is a hard Skip (weak closing bids). ``final``: the reading is in the closing window (the last bidding day from 3 PM, or
+    the closing numbers) and counts in full. Before that the reading never takes points away: with a projection (bidphase.project) it is judged on the
+    projected closing numbers and adds at most DayWise.early_max_points; without one it adds nothing."""
     L = cfg.layers
 
     def t(k: str) -> float | None:
@@ -32,20 +46,40 @@ def demand(cats: dict[str, Any] | None, *, final: bool, cfg: IpoConfig = DEFAULT
     if qib is None and total is None:
         return _layer("demand", None, "No category bids stored yet."), False
     seen = f"QIB {_x(qib)}, NII {_x(nii)}, retail {_x(retail)}, total {_x(total)}"
-    weak = (qib is not None and qib < L.weak_times) or (total is not None and total < L.weak_times)
-    if weak:
-        if final:
+    if final:
+        pts = _judge(qib, total, L)
+        if pts == -2:
             return _layer("demand", -2, f"Weak demand: {seen}."), True
-        return _layer("demand", -1, f"Weak so far: {seen}. Big institutions usually bid on the last day, so this is an early reading."), False
-    if qib is not None and total is not None and qib >= L.strong_qib and total >= L.strong_total:
-        return _layer("demand", 2, f"Strong demand: {seen} (strong is QIB at least {L.strong_qib:g}x and total at least {L.strong_total:g}x)."), False
-    if qib is not None and total is not None and qib >= L.fair_qib and total >= L.fair_total:
-        return _layer("demand", 1, f"Fair demand: {seen}."), False
-    return _layer("demand", 0, f"Middling demand: {seen}."), False
+        if pts == 2:
+            return _layer("demand", 2, f"Strong demand: {seen} (strong is QIB at least {L.strong_qib:g}x and total at least {L.strong_total:g}x)."), False
+        if pts == 1:
+            return _layer("demand", 1, f"Fair demand: {seen}."), False
+        return _layer("demand", 0, f"Middling demand: {seen}."), False
+    when = (phase or {}).get("label") or "Early reading"
+    left = (phase or {}).get("days_left")
+    if projection and projection.get("available"):
+        f = projection["final"]
+        q, tt = (f.get("qib") or {}), (f.get("total") or {})
+        pts = _judge(q.get("median"), tt.get("median"), L)
+        cap = cfg.daywise.early_max_points
+        pts = max(0, min(cap, pts))
+        days = "the last day" if left == 0 else f"{left} bidding day{'s' if left != 1 else ''} left"
+        proj = []
+        if q:
+            proj.append(f"QIB near {_x(q['median'])} ({_x(q['low'])} to {_x(q['high'])})")
+        if tt:
+            proj.append(f"total near {_x(tt['median'])} ({_x(tt['low'])} to {_x(tt['high'])})")
+        text = (f"{when}: {seen} so far. The {projection['neighbours']} past issues that stood nearest to this with {days} closed at " + " and ".join(proj)
+                + f". Early reading: it can add up to +{cap} and does not count against the issue until 3 PM on the last day.")
+        return _layer("demand", pts, text), False
+    why = f" {projection['reason']}" if projection and projection.get("reason") else ""
+    return _layer("demand", 0, f"{when}: {seen} so far. Early reading: big institutions mostly bid on the last day, so it does not count for or against the issue "
+                              f"until 3 PM on the last day.{why}"), False
 
 
-def document(flags: list[dict[str, Any]] | None, kind: str | None, cfg: IpoConfig = DEFAULT) -> tuple[dict[str, Any], int]:
-    """The offer-document layer and the number of red flags."""
+def document(flags: list[dict[str, Any]] | None, kind: str | None, cfg: IpoConfig = DEFAULT, *, quality: dict[str, Any] | None = None) -> tuple[dict[str, Any], int]:
+    """The offer-document layer and the number of red flags. With a business quality score (quality.py) the points come from the score; without one, from
+    the flags."""
     if flags is None:
         return _layer("document", None, "The offer document has not been read yet."), 0
     reds = [f for f in flags if f.get("level") == "red"]
@@ -53,6 +87,11 @@ def document(flags: list[dict[str, Any]] | None, kind: str | None, cfg: IpoConfi
     ambers = [f for f in flags if f.get("level") == "amber"]
     name = {"rhp": "red herring prospectus", "prospectus": "prospectus", "drhp": "draft (DRHP)"}.get(kind or "", "offer document")
     counts = f"{len(reds)} red, {len(ambers)} amber, {len(goods)} good in the {name}"
+    if quality and quality.get("score") is not None:
+        pts = doc_points(quality, cfg)
+        Q = cfg.quality
+        return _layer("document", pts, f"Business quality {quality['score']}/100 ({quality['band']}) from the {name}; {counts}. Counts +1 from {Q.doc_plus}, "
+                                       f"0 from {Q.doc_zero}, -1 from {Q.doc_minus}, -2 below."), len(reds)
     if len(reds) >= 2:
         return _layer("document", -2, f"{counts}: " + "; ".join(str(f.get("text", "")).rstrip(".") for f in reds[:2]) + "."), len(reds)
     if reds:
@@ -129,6 +168,18 @@ def combine(layers: list[dict[str, Any]], *, hard_skip: bool, red_flags: int, cf
     if by.get("document", {}).get("points") is None:
         out["reasons"].append("The offer document is not read yet, so the verdict rests on the other layers.")
     return out
+
+
+def aim(verdict: str | None, quality: dict[str, Any] | None, cfg: IpoConfig = DEFAULT) -> dict[str, Any] | None:
+    """For an Apply or Apply small: whether to hold after listing (business quality at least Quality.hold) or apply for the listing gain only."""
+    if verdict not in {"apply", "apply_small"}:
+        return None
+    s = (quality or {}).get("score")
+    if s is not None and s >= cfg.quality.hold:
+        return {"key": "hold", "text": f"Apply to hold: business quality {s}/100 (holding needs {cfg.quality.hold} or more)."}
+    if s is None:
+        return {"key": "listing_gain", "text": "Apply for the listing gain: the business quality score is not known yet, so holding is not suggested."}
+    return {"key": "listing_gain", "text": f"Apply for the listing gain: business quality {s}/100 is below {cfg.quality.hold}, so holding is not suggested."}
 
 
 def score_range() -> tuple[int, int]:

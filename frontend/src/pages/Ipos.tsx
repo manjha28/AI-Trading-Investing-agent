@@ -8,12 +8,18 @@ import './ipos.css';
 type Cat = { times?: number | null; offered?: number | null; bid?: number | null; applications?: number | null };
 type Subscription = { taken_at: string; source: string; is_final: boolean; categories: Record<string, Cat> } | null;
 type Flag = { level: 'red' | 'amber' | 'good'; code: string; text: string; page: number | null };
-type Decision = { verdict: 'apply' | 'apply_small' | 'skip' | null; allotment_chance: number | null; expected_value: string | null; reasons: string[] };
+type Decision = { verdict: 'apply' | 'apply_small' | 'skip' | null; allotment_chance: number | null; expected_value: string | null; reasons: string[];
+  aim?: { key: 'hold' | 'listing_gain'; text: string } | null };
+type BidPhase = { day: number; days: number; days_left: number; closing: boolean; label: string } | null;
+type Range = { median: number; low: number; high: number };
+type Projection = { available: boolean; days_left: number; pool: number; neighbours?: number; final?: Record<string, Range>; reason?: string } | null;
+type QualityPart = { key: string; label: string; points: number | null; max: number; text: string; page: number | null };
+export type Quality = { score: number | null; band: 'strong' | 'fair' | 'weak' | null; parts: QualityPart[]; known_points: number; document_kind: string | null; reason: string | null } | null;
 type Layer = { key: string; label: string; points: number | null; counted: boolean; text: string };
 type Verdict = {
   model_state: string; as_of: string | null; early: boolean | null; held_reason: string | null; p_higher: number | null; expected_gain_pct: number | null;
   rule: { passes: boolean; text: string } | null; decision: Decision | null; lot_value?: string | null;
-  layers?: Layer[]; score?: number | null; score_range?: [number, number];
+  layers?: Layer[]; score?: number | null; score_range?: [number, number]; bid_phase?: BidPhase; projection?: Projection; quality?: Quality;
 };
 type Outcome = { gain_open_pct: number | null; gain_close_pct: number | null; withdrawn: boolean; day30_close: string | null; listing_close: string | null;
   listing_open?: string | null; checked?: boolean; note?: string | null } | null;
@@ -41,6 +47,7 @@ type Detail = IpoCard & {
   similar: { symbol: string | null; company_name: string; listing_date: string | null; qib: number | null; total: number | null; gain_close_pct: number | null;
     sector?: string | null; industry?: string | null; match?: 'sector_and_demand' | 'demand' }[];
   sector?: { sector: string; industry: string | null; basis: 'listed' | 'peers'; peers: string[] } | null;
+  quality?: Quality;
   disclaimer: string;
 };
 
@@ -237,7 +244,8 @@ export function VerdictBlock({ v, big = false }: { v: Verdict | null; big?: bool
       <div className="ipo-verdict-top">
         <div className="ipo-chips">
           {meta ? <Chip tone={meta.tone}>{meta.label}</Chip> : <Chip tone="neutral">No verdict</Chip>}
-          {v.early && <Chip tone="info" title="Final bids arrive after 3 PM IST on the last day">Early reading</Chip>}
+          {d?.aim && <Chip tone={d.aim.key === 'hold' ? 'positive' : 'info'} title={d.aim.text}>{d.aim.key === 'hold' ? 'to hold' : 'for listing gain'}</Chip>}
+          {v.early && <Chip tone="info" title="Readings before 3 PM IST on the last day never count against an issue">{v.bid_phase ? `${v.bid_phase.label} · early` : 'Early reading'}</Chip>}
         </div>
         {big && <Ring v={v} tone={tone} size="lg" />}
       </div>
@@ -248,9 +256,44 @@ export function VerdictBlock({ v, big = false }: { v: Verdict | null; big?: bool
         <li><small>Expected value per lot</small><b className={gainTone(num(d?.expected_value))}>{rupees(d?.expected_value)}</b></li>
         {big && <li><small>Money blocked per lot</small><b>{rupees(v.lot_value)}</b></li>}
       </ul>
-      {d && d.reasons.length > 0 && <ul className="ipo-reasons">{d.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
+      {v.early && <ProjectionLine p={v.projection ?? null} />}
+      {d && (d.reasons.length > 0 || d.aim) && <ul className="ipo-reasons">{d.reasons.map((r) => <li key={r}>{r}</li>)}{d.aim && <li>{d.aim.text}</li>}</ul>}
       {layers.length > 0 && <Layers layers={layers} />}
       {v.rule && <p className={`ipo-small ${v.rule.passes ? 'ipo-up' : 'ui-muted'}`}>{v.rule.text}</p>}
+    </div>
+  );
+}
+
+/** Where an early reading is likely to close, from past issues that stood the same way with the same number of bidding days left. */
+export function ProjectionLine({ p }: { p: Projection }) {
+  if (!p) return null;
+  if (!p.available || !p.final) return <p className="ui-muted ipo-small" aria-label="Projected close">Projected close: not yet. {p.reason}</p>;
+  const f = p.final;
+  const part = (k: string, label: string) => (f[k] ? `${label} near ${times(f[k].median)} (${times(f[k].low)} to ${times(f[k].high)})` : null);
+  const bits = [part('qib', 'QIB'), part('nii', 'NII'), part('retail', 'retail'), part('total', 'total')].filter(Boolean);
+  return <p className="ipo-small ipo-projection" aria-label="Projected close">Projected close, from the {p.neighbours} nearest past issues with {p.days_left === 0 ? 'the last day to go' : `${p.days_left} bidding day${p.days_left === 1 ? '' : 's'} left`}: {bits.join(', ')}.</p>;
+}
+
+const QBAND: Record<string, 'positive' | 'caution' | 'negative'> = { strong: 'positive', fair: 'caution', weak: 'negative' };
+
+/** The business quality score from the offer document: one line on a card, every part in the full analysis. */
+export function QualityBlock({ q, full = false }: { q: Quality | undefined; full?: boolean }) {
+  if (!q) return full ? <p className="ui-muted ipo-small">Business quality is scored once the offer document is read.</p> : null;
+  const head = q.score === null
+    ? <span className="ui-muted">Business quality: not scored{full && q.reason ? `. ${q.reason}` : ''}</span>
+    : <span>Business quality <b>{q.score}/100</b> {q.band && <Chip tone={QBAND[q.band]}>{q.band}</Chip>}</span>;
+  if (!full) return <p className="ipo-small ipo-quality-line">{head}</p>;
+  return (
+    <div className="ipo-quality">
+      <p className="ipo-quality-head">{head}</p>
+      <ul className="ipo-layers" aria-label="How the business quality score is built">
+        {q.parts.map((p) => (
+          <li key={p.key} className={p.points === null ? 'ipo-layer-unknown' : p.points >= p.max * 0.7 ? 'ipo-layer-plus' : p.points < p.max * 0.35 ? 'ipo-layer-minus' : ''}>
+            <b>{p.points === null ? dash : `${p.points}/${p.max}`}</b><span><strong>{p.label}</strong> {p.text}{p.page ? ` (page ${p.page})` : ''}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="ui-muted ipo-small">Scored from the {q.document_kind ? q.document_kind.toUpperCase() : 'offer document'} over the parts that could be read ({q.known_points} of 100 points). A part with a dash was not read and is left out.</p>
     </div>
   );
 }
@@ -291,6 +334,7 @@ function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: bo
         <div><dt>Anchor</dt><dd>{crore(i.anchor_cr)}</dd></div>
       </dl>
       <VerdictBlock v={i.verdict} />
+      <QualityBlock q={i.verdict?.quality} />
       <CategoryBars sub={i.subscription} />
       <div className="ipo-chips"><FlagChips counts={i.flag_counts} doc={i.document} /></div>
       {i.top_flags.length > 0 && <ul className="ipo-flags">{i.top_flags.map((f) => <FlagRow key={f.code} f={f} />)}</ul>}
@@ -538,6 +582,7 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
           <section className="ipo-sub" aria-label="Bids by category"><div className="ipo-sech"><h3>Bids by category</h3></div><CategoryBars sub={d.subscription} /></section>
           <section className="ipo-sub" aria-label="Offer document">
             <div className="ipo-sech"><h3>Key points from the offer document</h3>{counts && <span className="ipo-cnt">{counts.red} red · {counts.amber} amber · {counts.good} good</span>}</div>
+            <QualityBlock q={d.quality ?? d.verdict?.quality} full />
             {d.analysis ? (
               <>
                 <p className="ui-muted ipo-small">Read from the {d.analysis.document_kind.toUpperCase()} on {formatIST(d.analysis.built_at)}{d.analysis.ai_model ? `; answers checked against the page they quote (${d.analysis.ai_model})` : '; numbers read by code only'}.</p>

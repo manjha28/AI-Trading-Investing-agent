@@ -67,6 +67,28 @@ class Layers:
 
 
 @dataclass(frozen=True)
+class DayWise:
+    """Bids by bidding day (bidphase.py). Before the closing window (the last bidding day from Decision.verdict_hour_ist) a reading is compared with past issues
+    at the same number of bidding days left; it can add at most early_max_points and never takes points away."""
+    min_history: int = 15               # past issues with a reading at the same number of days left, before any projection is made
+    neighbours: int = 10                # the nearest this many past issues give the projected closing numbers (median, 20th to 80th percentile)
+    min_neighbours: int = 5
+    early_max_points: int = 1
+
+
+@dataclass(frozen=True)
+class Quality:
+    """The business quality score, 0 to 100, from the offer document (quality.py). Fixed in advance; see docs/ipo-analyser-methodology.md."""
+    min_known_points: int = 50          # parts worth at least this many points must be known (growth and profit among them), or no score
+    strong: int = 70                    # strong at or above; fair from `fair`; weak below
+    fair: int = 50
+    hold: int = 60                      # an Apply with a score at or above this reads "Apply to hold"; below it (or unknown) "Apply for listing gain"
+    doc_plus: int = 70                  # the offer-document layer of the verdict: +1 at or above, 0 from doc_zero, -1 from doc_minus, -2 below
+    doc_zero: int = 45
+    doc_minus: int = 30
+
+
+@dataclass(frozen=True)
 class ModelSettings:
     l2: float = 3.0                      # ridge penalty of the logistic model, fixed in advance
     gain_l2: float = 10.0                # ridge penalty of the expected-gain model
@@ -80,6 +102,8 @@ class IpoConfig:
     rule: Rule = field(default_factory=Rule)
     decision: Decision = field(default_factory=Decision)
     layers: Layers = field(default_factory=Layers)
+    daywise: DayWise = field(default_factory=DayWise)
+    quality: Quality = field(default_factory=Quality)
     model: ModelSettings = field(default_factory=ModelSettings)
 
     def as_dict(self) -> dict[str, Any]:

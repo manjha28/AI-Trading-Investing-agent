@@ -17,7 +17,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, defer
 
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
-from app.research.ipo import DISCLAIMER, allotment, documents as D, model as M, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
+from app.research.ipo import DISCLAIMER, allotment, bidphase as BP, documents as D, quality as QL, model as M, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
 from app.research.ipo.config import DEFAULT, IpoConfig
 from app.services.nse_data import NseBlocked, NseDocumentUnavailable, PoliteNse
 
@@ -542,10 +542,23 @@ def market_mood(db: Session, *, today: date, cfg: IpoConfig = DEFAULT) -> dict[s
     return {"listings": len(gains), "avg_gain_pct": round(sum(gains) / len(gains), 1) if gains else None}
 
 
+def quality_for(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentAnalysis] | None, cfg: IpoConfig = DEFAULT) -> dict[str, Any] | None:
+    """The business quality score from the best offer document read (quality.py), with the listed peers' P/E from the app's stored valuations."""
+    if a is None:
+        return None
+    d_, an = a
+    sector = SECT.issue_sector(db, issue.symbol, issue.status, an.answers)
+    peers = (sector or {}).get("peers") or []
+    med, n = SECT.peer_pe(db, peers) if peers else (None, 0)
+    return QL.score(an.facts, an.answers, ofs_share_pct=_ofs_share(issue), peer_pe_median=med, peers_with_pe=n, kind=d_.kind, cfg=cfg)
+
+
 def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now: datetime | None = None, cfg: IpoConfig = DEFAULT,
                 snap: IpoSubscriptionSnapshot | None | bool = False, nifty: dict[Any, float | None] | None = None,
-                mood: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The verdict panel, built from layers (see verdict.py): demand from the category bids, the offer document's flags, the issue's make-up, the market mood and
+                mood: dict[str, Any] | None = None, pool: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``pool``: a cache dict shared across calls in one page, holding the past day-wise readings (bidphase.history) once read.
+
+    The verdict panel, built from layers (see verdict.py): demand from the category bids, the offer document's flags, the issue's make-up, the market mood and
     the trained model, which is one layer and counts only once it has passed its yearly tests. The verdict is held back with a reason when bids are missing or
     stale; the layers that can be judged without bids are still returned."""
     now = now or datetime.now(timezone.utc)
@@ -556,7 +569,8 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
     state = (doc or {}).get("state", "not_trained")
     lo, hi = V.score_range()
     out: dict[str, Any] = {"model_state": state, "as_of": store.utc(snap.taken_at).isoformat() if snap else None, "early": None, "held_reason": None,
-                           "p_higher": None, "expected_gain_pct": None, "rule": None, "decision": None, "layers": [], "score": None, "score_range": [lo, hi]}
+                           "p_higher": None, "expected_gain_pct": None, "rule": None, "decision": None, "layers": [], "score": None, "score_range": [lo, hi],
+                           "bid_phase": None, "projection": None, "quality": None}
     if issue.board != "mainboard":
         out["held_reason"] = "SME issues are not analysed."
         return out
@@ -573,7 +587,19 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
                                   "minutes ago; the verdict waits for a fresh reading.")
         taken_local = store.utc(snap.taken_at).astimezone(IST)
         out["early"] = bool(not snap.is_final and issue.close_date is not None and (taken_local.date() < issue.close_date or taken_local.hour < cfg.decision.verdict_hour_ist))
+        ph = BP.phase(issue.open_date, issue.close_date, store.utc(snap.taken_at), is_final=snap.is_final, cfg=cfg)
+        out["bid_phase"] = ph
+        if ph is not None:
+            out["early"] = not ph["closing"]
+        if out["early"] and ph is not None and not stale:
+            if pool is None:
+                pool = {}
+            if "points" not in pool:
+                pool["points"] = BP.history(db, cfg=cfg)
+            out["projection"] = BP.project(snap.categories, ph["days_left"], [p for p in pool["points"] if p.issue_id != issue.id], cfg)
     a = best_analysis(db, issue.id)
+    quality = quality_for(db, issue, a, cfg)
+    out["quality"] = quality
     flags = list(a[1].flags) if a else None
     analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
     if nifty is None:
@@ -584,8 +610,8 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
     if stale:
         dem, hard = {"key": "demand", "label": V.LABELS["demand"], "points": None, "counted": False, "text": "The last bid reading is too old to judge."}, False
     else:
-        dem, hard = V.demand(snap.categories if snap else None, final=not out["early"], cfg=cfg)
-    doc_layer, reds = V.document(flags, a[0].kind if a else None, cfg)
+        dem, hard = V.demand(snap.categories if snap else None, final=not out["early"], cfg=cfg, phase=out["bid_phase"], projection=out["projection"])
+    doc_layer, reds = V.document(flags, a[0].kind if a else None, cfg, quality=quality)
     layers = [dem, doc_layer, V.issue_layer(_ofs_share(issue), cfg), V.market(mood["avg_gain_pct"], mood["listings"], nifty[issue.open_date], cfg)]
     sc = None
     if snap is not None:
@@ -609,7 +635,7 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
     base = M.decide(p_higher=out["p_higher"], expected_gain_pct=out["expected_gain_pct"] if state == "passed" else None, retail_times=retail,
                     lot_value=lot_value, red_flags=reds, cfg=cfg)
     out["decision"] = {"verdict": combined["verdict"], "allotment_chance": base["allotment_chance"], "expected_value": base["expected_value"],
-                       "reasons": combined["reasons"]}
+                       "reasons": combined["reasons"], "aim": V.aim(combined["verdict"], quality, cfg)}
     return out
 
 
@@ -674,10 +700,11 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     outs = {o.issue_id: o for o in db.scalars(select(IpoOutcome).where(IpoOutcome.issue_id.in_(listed_ids)))} if listed_ids else {}
     nifty: dict[Any, float | None] = {}
     mood = market_mood(db, today=today)
+    pool: dict[str, Any] = {}
     groups: dict[str, list[dict[str, Any]]] = {}
     for g, issues in lists.items():
         groups[g] = [_card(i, snap=snaps.get(i.id), flags=flags.get(i.id), outcome=outs.get(i.id),
-                           verdict=verdict_for(db, i, doc, now=now, snap=snaps.get(i.id), nifty=nifty, mood=mood) if g in {"open", "upcoming"} else None)
+                           verdict=verdict_for(db, i, doc, now=now, snap=snaps.get(i.id), nifty=nifty, mood=mood, pool=pool) if g in {"open", "upcoming"} else None)
                      for i in issues]
     for card, i in zip(groups["listed"], lists["listed"], strict=True):
         snap = snaps.get(i.id)
@@ -826,6 +853,7 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
                 card["analysis"]["changes_from_draft"] = D.compare({"facts": old.facts, "answers": old.answers}, {"facts": an.facts, "answers": an.answers})
     else:
         card["analysis"] = None
+    card["quality"] = (card.get("verdict") or {}).get("quality") if card.get("verdict") else quality_for(db, issue, a)
     fsnap = store.latest_snapshot(db, issue.id, final_only=True) or snap
     analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
     card["sector"] = SECT.issue_sector(db, issue.symbol, issue.status, a[1].answers if a else None)

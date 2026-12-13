@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearIposCache, IposPage, times, rupees } from './Ipos';
+import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock } from './Ipos';
 
 const mockApi = vi.hoisted(() => vi.fn());
 vi.mock('../api', () => ({ apiRequest: mockApi }));
@@ -165,5 +165,44 @@ describe('IPOs page', () => {
     render(<IposPage />);
     expect(await screen.findByText('No mainboard issue is open for bidding right now.')).toBeTruthy();
     expect(screen.getByText('Model not trained')).toBeTruthy();
+  });
+});
+
+// TEST DATA: hand-made quality scores, projections and an early verdict; every number is made up.
+describe('day weighting and business quality', () => {
+  it('shows the business quality parts, with a dash for a part that was not read', () => {
+    const q = { score: 74, band: 'strong' as const, known_points: 85, document_kind: 'rhp', reason: null,
+      parts: [{ key: 'growth', label: 'Growth', points: 18, max: 20, text: 'Revenue grew 24% a year.', page: 41 },
+        { key: 'governance', label: 'Governance', points: null, max: 10, text: 'Not read yet.', page: null }] };
+    render(<QualityBlock q={q} full />);
+    expect(screen.getByText('74/100')).toBeTruthy();
+    const parts = screen.getByLabelText('How the business quality score is built');
+    expect(within(parts).getByText('18/20')).toBeTruthy();
+    expect(within(parts).getByText('—')).toBeTruthy();
+    expect(screen.getByText(/85 of 100 points/)).toBeTruthy();
+  });
+
+  it('says why a quality score is missing instead of showing a number', () => {
+    render(<QualityBlock q={{ score: null, band: null, parts: [], known_points: 20, document_kind: 'drhp', reason: 'Growth and profit are both needed.' }} full />);
+    expect(screen.getByText(/not scored\. Growth and profit are both needed\./)).toBeTruthy();
+  });
+
+  it('shows the projected close for an early reading, or why there is none', () => {
+    const { rerender } = render(<ProjectionLine p={{ available: true, days_left: 2, pool: 40, neighbours: 10,
+      final: { qib: { median: 60, low: 20, high: 120 }, total: { median: 25, low: 9, high: 48 } } }} />);
+    expect(screen.getByLabelText('Projected close').textContent).toContain('QIB near 60.00x (20.00x to 120x)');
+    expect(screen.getByLabelText('Projected close').textContent).toContain('2 bidding days left');
+    rerender(<ProjectionLine p={{ available: false, days_left: 2, pool: 3, reason: '3 past issues have a stored reading with 2 bidding days left; the projection needs 15.' }} />);
+    expect(screen.getByLabelText('Projected close').textContent).toContain('Projected close: not yet. 3 past issues');
+  });
+
+  it('marks an early verdict with its bidding day and the aim', () => {
+    const v = { model_state: 'learning', as_of: subscription.taken_at, early: true, held_reason: null, p_higher: null, expected_gain_pct: null, rule: null,
+      decision: { verdict: 'apply', allotment_chance: null, expected_value: null, reasons: [], aim: { key: 'hold' as const, text: 'Quality 74/100: worth holding after listing.' } },
+      lot_value: null, score: 3, score_range: [-7, 5], layers: [], bid_phase: { day: 1, days: 3, days_left: 2, closing: false, label: 'Day 1 of 3' }, projection: null };
+    render(<VerdictBlock v={v as unknown as Parameters<typeof VerdictBlock>[0]["v"]} />);
+    expect(screen.getByText('Day 1 of 3 · early')).toBeTruthy();
+    expect(screen.getByText('to hold')).toBeTruthy();
+    expect(screen.getByText('Quality 74/100: worth holding after listing.')).toBeTruthy();
   });
 });

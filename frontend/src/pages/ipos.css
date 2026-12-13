@@ -154,3 +154,7 @@ i.ipo-weak { background: var(--negative); } i.ipo-mid { background: var(--cautio
 .ipo-layer-unknown span { color: var(--text-muted); }
 .ipo-table-wide { min-width: 1280px; }
 .ipo-ring small { font-size: 10px; margin-left: 1px; }
+
+.ipo-quality { display: grid; gap: 6px; margin: 6px 0 10px; }
+.ipo-quality-head, .ipo-quality-line { margin: 0; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ipo-projection { margin: 4px 0 0; }

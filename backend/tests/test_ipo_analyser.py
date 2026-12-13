@@ -653,7 +653,7 @@ def test_verdict_layers_ml_is_one_layer_and_counts_only_once_it_has_passed():
     weak, hard = V.demand({"qib": {"times": 0.6}, "total": {"times": 0.9}}, final=True)
     assert weak["points"] == -2 and hard
     early, hard = V.demand({"qib": {"times": 0.2}, "total": {"times": 1.4}}, final=False)
-    assert early["points"] == -1 and not hard and "early reading" in early["text"]
+    assert early["points"] == 0 and not hard and "Early reading" in early["text"] and "does not count for or against" in early["text"]
     doc, reds = V.document([{"level": "good", "text": "Low debt."}, {"level": "good", "text": "High return."}], "rhp")
     assert doc["points"] == 1 and reds == 0
     red_doc, reds = V.document([{"level": "red", "text": "Loss in the latest full year."}], "rhp")
@@ -773,3 +773,124 @@ def test_offer_documents_are_read_open_first_then_closed_then_upcoming_and_a_fai
         db.commit()
         assert SV.release_stuck_reads(db, now=now) == 1
         assert db.get(IpoDocument, stuck.id).status == "failed" and "did not finish" in db.get(IpoDocument, stuck.id).error
+
+
+# --- bids by bidding day, business quality, Chittorgarh articles (TEST FIXTURES: every name and number below is made up) -----------------------------------
+
+def test_bidding_day_phase_and_the_closing_window():
+    from app.research.ipo import bidphase as BP
+    o, c = date(2026, 12, 9), date(2026, 12, 11)          # Wed to Fri: three bidding days
+    ist = BP.IST
+    p1 = BP.phase(o, c, datetime(2026, 12, 9, 17, 0, tzinfo=ist), is_final=False)
+    assert p1 == {"day": 1, "days": 3, "days_left": 2, "closing": False, "label": "Day 1 of 3"}
+    assert BP.phase(o, c, datetime(2026, 12, 11, 14, 0, tzinfo=ist), is_final=False)["closing"] is False
+    assert BP.phase(o, c, datetime(2026, 12, 11, 15, 30, tzinfo=ist), is_final=False)["closing"] is True
+    assert BP.phase(o, c, datetime(2026, 12, 11, 18, 0, tzinfo=ist), is_final=True)["label"] == "Closing numbers"
+    assert BP.bidding_days(date(2026, 12, 11), date(2026, 12, 15)) == [date(2026, 12, 11), date(2026, 12, 14), date(2026, 12, 15)]   # the weekend is skipped
+    assert BP.phase(None, c, datetime(2026, 12, 9, tzinfo=ist), is_final=False) is None
+
+
+def test_an_early_reading_is_projected_from_past_issues_at_the_same_point_and_never_counts_against(test_engine):  # noqa: F811
+    from app.research.ipo import bidphase as BP, verdict as V
+    now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+    ids = set()
+    with Session(test_engine) as db:
+        for n in range(16):
+            o = date(2025, 1, 6) + timedelta(days=7 * n)          # Mondays; bidding Mon to Wed
+            i = store.upsert_issue(db, {"symbol": f"DAYFIX{n}", "company_name": f"Dayfix {n} Ltd", "status": "listed", "open_date": o,
+                                        "close_date": o + timedelta(days=2)}, source="t", now=now)
+            ids.add(i.id)
+            day1 = {"qib": {"times": 0.1 + n * 0.01}, "nii": {"times": 0.5}, "retail": {"times": 1.0}, "total": {"times": 0.6}}
+            final = {"qib": {"times": 40.0 + n}, "nii": {"times": 20.0}, "retail": {"times": 6.0}, "total": {"times": 22.0 + n}}
+            store.record_snapshot(db, i, day1, source="nse_live" if n % 2 else "chittorgarh_news", taken_at=datetime.combine(o, datetime.min.time()).replace(hour=16, tzinfo=BP.IST),
+                                  is_final=False, raw={}, now=now)
+            store.record_snapshot(db, i, final, source="nse_detail", taken_at=datetime.combine(o + timedelta(days=2), datetime.min.time()).replace(hour=19, tzinfo=BP.IST),
+                                  is_final=True, raw={}, now=now)
+        db.commit()
+        pool = [p for p in BP.history(db) if p.issue_id in ids]
+        assert len(pool) == 16 and all(p.days_left == 2 for p in pool)
+        now_cats = {"qib": {"times": 0.12}, "nii": {"times": 0.5}, "retail": {"times": 1.0}, "total": {"times": 0.6}}
+        proj = BP.project(now_cats, 2, pool)
+        assert proj["available"] and proj["neighbours"] == 10 and proj["final"]["qib"]["low"] <= proj["final"]["qib"]["median"] <= proj["final"]["qib"]["high"]
+        assert BP.project(now_cats, 1, pool) == {"available": False, "days_left": 1, "pool": 0,
+                                                 "reason": "0 past issues have a stored reading with 1 bidding day left; the projection needs 15."}
+        ph = {"day": 1, "days": 3, "days_left": 2, "closing": False, "label": "Day 1 of 3"}
+        dem, hard = V.demand(now_cats, final=False, phase=ph, projection=proj)
+        assert dem["points"] == 1 and not hard and "Day 1 of 3" in dem["text"] and "closed at QIB near" in dem["text"]   # strong projection, capped at +1
+        weak_proj = {"available": True, "neighbours": 10, "final": {"qib": {"median": 0.4, "low": 0.2, "high": 0.9}, "total": {"median": 0.7, "low": 0.5, "high": 1.1}}}
+        dem, hard = V.demand(now_cats, final=False, phase=ph, projection=weak_proj)
+        assert dem["points"] == 0 and not hard                 # a weak projection never counts against an early reading
+
+
+def test_business_quality_score_from_the_document_with_parts_left_out_when_unread():
+    from app.research.ipo import quality as Q, verdict as V
+    facts = {"derived": {"revenue_cagr_pct": 28.0, "revenue_cagr_years": "FY2023-FY2025", "revenue_fell_last_year": False, "loss_in_any_year": False,
+                         "loss_latest_year": False, "pat_margin_pct": 12.0, "debt_to_net_worth": 0.3, "roe_pct": 22.0, "issue_pe": 30.0},
+             "financials": {"revenue": {"page": 41}, "pat": {"page": 41}, "borrowings": {"page": 42}}, "offer": {}}
+    answers = {k: {"answer": "no", "verified": True} for k in Q.GOVERNANCE}
+    answers["promoter_pledge"] = {"answer": "yes", "verified": True, "page": 77}
+    q = Q.score(facts, answers, ofs_share_pct=30.0, peer_pe_median=40.0, peers_with_pe=3, kind="rhp")
+    parts = {p["key"]: p for p in q["parts"]}
+    assert parts["growth"]["points"] == 20 and parts["growth"]["page"] == 41
+    assert parts["profit"]["points"] == 16 and parts["debt"]["points"] == 11 and parts["returns"]["points"] == 11
+    assert parts["price"]["points"] == 15 and "3 listed peers" in parts["price"]["text"]
+    assert parts["money_use"]["points"] == 5 and parts["governance"]["points"] == 7 and "pledged promoter shares" in parts["governance"]["text"]
+    assert q["known_points"] == 100 and q["score"] == 85 and q["band"] == "strong"
+    assert Q.doc_points(q) == 1
+    assert V.aim("apply", q)["key"] == "hold" and V.aim("skip", q) is None
+    thin = Q.score({"derived": {"debt_to_net_worth": 0.1}, "financials": {}, "offer": {}}, {}, kind="drhp")
+    assert thin["score"] is None and "growth and profit are both needed" in thin["reason"]
+    assert all(p["points"] is None for p in thin["parts"] if p["key"] in {"growth", "profit", "price", "governance"})
+    assert V.aim("apply", thin)["key"] == "listing_gain"
+    lossy = Q.score({"derived": {"revenue_cagr_pct": 5.0, "loss_in_any_year": True, "loss_latest_year": True, "debt_to_net_worth": 2.5, "roe_pct": -4.0},
+                     "financials": {}, "offer": {"ofs_only": {"value": True}}}, {})
+    assert lossy["score"] is not None and lossy["score"] < 30 and Q.doc_points(lossy) == -2
+    doc, _reds = V.document([], "rhp", quality=q)
+    assert doc["points"] == 1 and "85/100" in doc["text"]
+
+
+_ARTICLE = """<html><nav>QIB 99 times, retail 50x</nav><h1>Fixtech Labs IPO Subscribed 0.20x on Day 1</h1>
+<div>Published: Mar 9, 2026, 12:00 PM IST</div><div>Updated: Mar 9, 2026, 5:10 PM IST</div>
+<p>As of 5 PM on Day 1, the IPO has been subscribed 0.83 times. The Qualified Institutional Buyers (QIBs) segment subscribed 1.00 times, Non-Institutional
+Investors (NIIs) at 0.73 times, with big NIIs applying above Rs 10 Lakhs subscribed 0.70 times and small NIIs bidding up to Rs 10 Lakhs subscribed 0.80 times.
+Retail Investors at 0.77 times and the Employee category at 2.12 times.</p><h3>Related News</h3><p>Other IPO subscribed 70 times; QIB 186 times</p></html>"""
+_FINAL = """<html><h1>Fixtech Labs IPO Subscribed 30.10 times on Final Day</h1><div>Updated: Mar 11, 2026, 6:05 PM IST</div>
+<p>On the final day the issue was subscribed 30.10 times. QIBs at 61.00 times, NIIs at 25.00 times and retail investors at 9.00 times.</p></html>"""
+_IPO_PAGE = """<html><h1>Fixtech Labs IPO</h1><table><tr><td>NSE Symbol</td><td>FIXTECH</td></tr></table>
+<a href="https://www.chittorgarh.com/news-detail/ipo/ipo-subscription/fixtech-labs-ipo/101/">Day 1</a>
+<a href="https://www.chittorgarh.com/news-detail/ipo/closed-ipo/fixtech-labs-ipo/102/">Final Day</a></html>"""
+
+
+def test_chittorgarh_articles_are_read_from_the_article_body_only():
+    from app.research.ipo import chittorgarh as CH
+    body = CH.article_body(_ARTICLE)
+    fig = CH.article_figures(body)
+    assert fig == {"total": 0.83, "qib": 1.0, "nii": 0.73, "bnii": 0.7, "snii": 0.8, "retail": 0.77, "employee": 2.12}   # the headline's 0.20x and the side lists are not read
+    assert CH.consistent(fig) and not CH.consistent({"total": 5.0, "qib": 1.0, "nii": 0.7, "retail": 0.8})
+    assert CH.article_time(body) == datetime(2026, 3, 9, 17, 10, tzinfo=CH.IST)
+    assert CH.agrees(61.2, 61.0) and not CH.agrees(70.27, 49.35) and CH.agrees(0.04, 0.0)
+
+
+def test_chittorgarh_day_wise_readings_are_kept_only_when_the_final_day_matches_nse(test_engine, tmp_path):  # noqa: F811
+    from app.research.ipo import chittorgarh as CH
+    now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+    pages = {"https://www.chittorgarh.com/news-detail/ipo/ipo-subscription/fixtech-labs-ipo/101/": _ARTICLE,
+             "https://www.chittorgarh.com/news-detail/ipo/closed-ipo/fixtech-labs-ipo/102/": _FINAL}
+    with Session(test_engine) as db:
+        i = store.upsert_issue(db, {"symbol": "FIXTECH", "company_name": "Fixtech Labs Ltd", "status": "listed", "open_date": date(2026, 3, 9),
+                                    "close_date": date(2026, 3, 11)}, source="t", now=now)
+        c = CH.Polite(tmp_path, get=lambda u: pages[u])
+        res = CH.import_issue(db, c, i, "p", _IPO_PAGE)
+        assert res.kept == 0 and res.reason == "NSE's closing numbers are not stored for this issue"
+        store.record_snapshot(db, i, {"qib": {"times": 40.0}, "total": {"times": 20.0}}, source="nse_detail", taken_at=datetime(2026, 3, 11, 19, 0, tzinfo=CH.IST),
+                              is_final=True, raw={}, now=now)
+        res = CH.import_issue(db, c, i, "p", _IPO_PAGE)
+        assert res.kept == 0 and "does not match NSE" in res.reason
+        snap = store.latest_snapshot(db, i.id, final_only=True)
+        snap.categories = {"qib": {"times": 61.0}, "total": {"times": 30.1}}
+        db.flush()
+        res = CH.import_issue(db, c, i, "p", _IPO_PAGE)
+        assert res.kept == 1
+        kept = db.query(IpoSubscriptionSnapshot).filter_by(issue_id=i.id, source="chittorgarh_news").one()
+        assert kept.is_final is False and kept.categories["qib"]["times"] == 1.0
+        assert CH.match_issue(db, CH.text_of(_IPO_PAGE), "fixtech-labs-ipo").id == i.id

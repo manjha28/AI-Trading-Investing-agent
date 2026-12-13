@@ -91,3 +91,29 @@ def issue_sector(db: Session, symbol: str | None, status: str, answers: dict[str
     industries = Counter(v["industry"] for v in known.values() if v.get("sector") == sector and v.get("industry"))
     return {"sector": sector, "industry": industries.most_common(1)[0][0] if industries else None, "basis": "peers",
             "peers": [p for p in peers if (known.get(p) or {}).get("sector") == sector]}
+
+
+def peer_pe(db: Session, symbols: list[str]) -> tuple[float | None, int]:
+    """Median trailing P/E of the given listed peers from the app's stored valuations (Dhan first, then Screener, then Yahoo), and how many had one. Loss-makers
+    (no positive P/E) are left out."""
+    syms = {s.upper() for s in symbols if s}
+    if not syms:
+        return None, 0
+    insts = {i.id: i.symbol.upper() for i in db.scalars(select(Instrument).where(func.upper(Instrument.symbol).in_(syms), Instrument.venue == "NSE",
+                                                                                Instrument.asset_class == "equity", Instrument.is_synthetic.is_(False)))}
+    if not insts:
+        return None, 0
+    best: dict[str, tuple[int, float]] = {}
+    for row in db.scalars(select(ValuationProviderInput).where(ValuationProviderInput.instrument_id.in_(insts), ValuationProviderInput.metric == "pe")):
+        if row.value is None or row.value <= 0:
+            continue
+        rank = PROVIDER_ORDER.index(row.provider) if row.provider in PROVIDER_ORDER else len(PROVIDER_ORDER)
+        sym = insts[row.instrument_id]
+        if sym not in best or rank < best[sym][0]:
+            best[sym] = (rank, float(row.value))
+    vals = sorted(v for _r, v in best.values())
+    if not vals:
+        return None, 0
+    n = len(vals)
+    med = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2
+    return med, n
