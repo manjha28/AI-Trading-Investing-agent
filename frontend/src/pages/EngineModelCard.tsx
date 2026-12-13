@@ -16,6 +16,24 @@ export function trainingNote(m: Pick<EngineModel, 'built_at' | 'sample'>): strin
 
 const HZ: Record<string, string> = { swing: 'Swing', positional: 'Positional', long_term: 'Long-term' };
 
+/** One line for the Daily report: whether either trained model counts in today's scores, and its best test score against the mark. */
+export function modelStatusLine(m: Pick<EngineModel, 'min_auc' | 'horizons' | 'wide'>): string {
+  const all = [...Object.entries(m.wide?.horizons ?? {}), ...Object.entries(m.horizons ?? {})];
+  const used = [...new Set(all.filter(([, z]) => z.validation?.passed).map(([h]) => HZ[h] ?? h))];
+  if (used.length) return `Trained model: used in today's scores for ${used.join(', ')}.`;
+  const aucs = all.map(([, z]) => z.validation?.auc).filter((a): a is number => typeof a === 'number');
+  if (!aucs.length) return 'Trained model: not tested yet, so today\'s scores come from the rules only.';
+  return `Trained model: learning, not used in today's scores yet. Best test score ${Math.max(...aucs).toFixed(2)}, needs ${m.min_auc}.`;
+}
+
+/** The Daily report's one line on the trained models, with a way to the full card. */
+export function EngineModelStatus({ onOpen }: { onOpen: () => void }) {
+  const [m, setM] = useState<EngineModel | null>(null);
+  useEffect(() => { void apiRequest<EngineModel>('/research/engine-model').then(setM).catch(() => undefined); }, []);
+  if (!m) return null;
+  return <p className="rt-note">{modelStatusLine(m)} <button type="button" className="rt-link" onClick={onOpen}>See the model</button></p>;
+}
+
 /** How the one confidence score is built, and whether the trained model has earned a place in it yet. */
 export function EngineModelCard() {
   const [m, setM] = useState<EngineModel | null>(null);
