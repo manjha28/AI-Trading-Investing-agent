@@ -7,6 +7,8 @@ import {
   basisForFreshnessStatus,
   basisLabel,
   deriveMarketDataStatus,
+  marketStatusLabel,
+  settleMarketDataStatus,
 } from './priceStates';
 
 describe('deriveMarketDataStatus', () => {
@@ -66,5 +68,14 @@ describe('basisLabel', () => {
   it('labels a missing basis as Unavailable rather than a number', () => {
     expect(basisLabel(null)).toBe('Unavailable');
     expect(basisLabel(BASIS_SESSION_CLOSE)).toBe('Session close');
+  });
+});
+
+describe('settleMarketDataStatus', () => {
+  it('stops saying Checking once the wait is over, and leaves real states alone', () => {
+    expect(settleMarketDataStatus('unknown', false)).toBe('unknown');
+    expect(settleMarketDataStatus('unknown', true)).toBe('no_prices');
+    expect(marketStatusLabel(settleMarketDataStatus('unknown', true))).toBe('No prices loaded');
+    expect(settleMarketDataStatus('live', true)).toBe('live');
   });
 });

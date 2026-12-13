@@ -1082,6 +1082,7 @@ tbody tr:last-child td { border-bottom:0; }
 .sidebar-user { margin: 0 0 8px; overflow: hidden; color:var(--text-subtle); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
 .market-status-session_close { color:var(--positive-mid); border-color:var(--positive-line); background:var(--positive-soft); text-transform: none; }
 .market-status-unknown { text-transform: none; }
+.market-status-no_prices { color:var(--caution); border-color:var(--caution-line); background:var(--caution-soft); text-transform: none; }
 .status-dot.session_close { background:var(--positive); }
 .status-dot.delayed { background:var(--caution); }
 .status-dot.unknown { background:#98a39b; }

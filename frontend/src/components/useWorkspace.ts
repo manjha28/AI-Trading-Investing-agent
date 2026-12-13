@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { viewFromHash } from '../lib/viewRoute';
 import { ApiRequestError, apiRequest, downloadCsv, isAbortError } from '../api';
-import { BASIS_SESSION_CLOSE, FRESHNESS_PRIOR_CLOSE, basisForFreshnessStatus, deriveMarketDataStatus, resolveMarketPrice, type PriceStateRow, type ValuationBasis } from '../lib/priceStates';
+import { BASIS_SESSION_CLOSE, FRESHNESS_PRIOR_CLOSE, basisForFreshnessStatus, MARKET_STATUS_TIMEOUT_MS, deriveMarketDataStatus, resolveMarketPrice, settleMarketDataStatus, type PriceStateRow, type ValuationBasis } from '../lib/priceStates';
 
 type User = {
   id: string;
@@ -1469,7 +1469,14 @@ export function useWorkspace() {
           };
         })()]
         : null;
-  const marketDataStatus = deriveMarketDataStatus(pricedRows);
+  const rawMarketStatus = deriveMarketDataStatus(pricedRows);
+  const [marketStatusWaitOver, setMarketStatusWaitOver] = useState(false);
+  useEffect(() => {
+    if (rawMarketStatus !== 'unknown') { setMarketStatusWaitOver(false); return undefined; }
+    const timer = window.setTimeout(() => setMarketStatusWaitOver(true), MARKET_STATUS_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [rawMarketStatus]);
+  const marketDataStatus = settleMarketDataStatus(rawMarketStatus, marketStatusWaitOver);
   return {
     user,
     setUser,

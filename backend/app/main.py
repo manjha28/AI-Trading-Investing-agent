@@ -220,6 +220,9 @@ async def lifespan(_app: FastAPI):
     if run_background:
         from app.zone_live_refresh import zone_live_refresh_loop
         _leader(zone_live_refresh_loop, 'zone_live')                 # session hours: newest completed 1-minute candles for the zone board's stocks, once a minute
+        import threading as _threading
+        from app.services.zone_board import warm as _warm_zone_board
+        _threading.Thread(target=_warm_zone_board, name="zone-board-warm", daemon=True).start()   # every worker: the stored board in memory before the first visitor
     if settings.master_bar_refresh_enabled and run_background:
         from app.minute_bar_completion import minute_bar_completion_loop
         _leader(minute_bar_completion_loop, 'minute_completion')      # after the close: every stock's full 1-minute candles for the last few days

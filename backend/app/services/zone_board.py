@@ -14,6 +14,7 @@ Hypothetical, never real P&L. Decision support, not investment advice.
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time as _time
@@ -29,7 +30,7 @@ import pandas as pd
 from sqlalchemy import Float, cast, func, select
 from sqlalchemy.orm import Session
 
-from app.models import Instrument, InstrumentSnapshot, MarketBar
+from app.models import ComputedBoard, Instrument, InstrumentSnapshot, MarketBar
 from app.services import transaction_costs
 from app.services.bar_quality import DEFAULT_REFUSE_MISSING_PCT, clean_and_validate
 from app.services.intraday_runner import freshness_view
@@ -527,29 +528,86 @@ def _params(cfg: ZoneConfig) -> dict[str, Any]:
             "max_distance_pct": cfg.max_distance_pct, "thin_zero_share": cfg.thin_zero_share, "stale_minutes": cfg.stale_minutes, "candle": "5m", "ranking_rule": RANKING_RULE}
 
 
+STORED_KIND = "zone_board"
+
+
+def _json_default(x: Any) -> Any:
+    if isinstance(x, np.generic):
+        return x.item()
+    if isinstance(x, (datetime, date)):
+        return x.isoformat()
+    if isinstance(x, (Decimal, UUID)):
+        return str(x)
+    if isinstance(x, (set, tuple)):
+        return list(x)
+    raise TypeError(f"not storable: {type(x).__name__}")
+
+
+def _store(db: Session, board: dict[str, Any], seconds: float) -> None:
+    """Keep the last built board in the database, so a restart or another web worker serves it at once. A failed save is logged; the board still serves from memory."""
+    try:
+        payload = json.loads(json.dumps(board, default=_json_default))
+        with Session(bind=db.get_bind()) as s:
+            row = s.get(ComputedBoard, STORED_KIND) or ComputedBoard(kind=STORED_KIND)
+            row.built_at, row.build_seconds, row.payload = datetime.now(timezone.utc), round(seconds, 3), payload
+            s.add(row)
+            s.commit()
+    except Exception:
+        logging.getLogger(__name__).warning("zone board could not be stored", exc_info=True)
+
+
+def _load_stored(db: Session) -> dict[str, Any] | None:
+    try:
+        with Session(bind=db.get_bind()) as s:
+            row = s.get(ComputedBoard, STORED_KIND)
+            return row.payload if row is not None else None
+    except Exception:
+        logging.getLogger(__name__).warning("stored zone board could not be read", exc_info=True)
+        return None
+
+
 def get_board(db: Session, now: datetime | None = None) -> dict[str, Any]:
     """The computed board. Fresh for ``CACHE_SECONDS``; after that the OLD board is returned at once while one background thread rebuilds it (stale-while-revalidate),
-    so no request waits for the build and the web threads are not tied up. Only the very first call (nothing cached) waits. ``built_at`` on the board says how old it is."""
+    so no request waits for the build and the web threads are not tied up. With nothing in memory (a restart, another worker) the last STORED board is returned at once
+    and rebuilt in the background; only a first-ever call with nothing stored waits. ``built_at`` on the board says how old it is."""
     with _lock:
         board, age = _cache["board"], _time.monotonic() - _cache["at"]
         if board is not None and age < CACHE_SECONDS:
             return board
+        if board is None:
+            board = _load_stored(db)
+            if board is not None:
+                _cache.update(at=0.0, board=board)          # served now, counted as stale so it is rebuilt straight away
         if board is not None:
             if not _cache.get("building"):
                 _cache["building"] = True
                 threading.Thread(target=_rebuild, args=(now,), name="zone-board-rebuild", daemon=True).start()
             return board
+        started = _time.monotonic()
         board = build_board(db, now)
         _cache.update(at=_time.monotonic(), board=board)
-        return board
+    _store(db, board, _time.monotonic() - started)
+    return board
 
 
 def refresh_now(db: Session, now: datetime | None = None) -> dict[str, Any]:
-    """Build a new board and swap it in; readers keep getting the previous board until the swap, so nobody waits for the build."""
+    """Build a new board, store it and swap it in; readers keep getting the previous board until the swap, so nobody waits for the build."""
+    started = _time.monotonic()
     board = build_board(db, now)
     with _lock:
         _cache.update(at=_time.monotonic(), board=board)
+    _store(db, board, _time.monotonic() - started)
     return board
+
+
+def warm(now: datetime | None = None) -> None:
+    """At startup: put the stored (or, if none, a freshly built) board in memory before the first visitor asks. Errors are logged, never raised."""
+    from app.db import engine
+    try:
+        with Session(engine) as db:
+            get_board(db, now)
+    except Exception:
+        logging.getLogger(__name__).warning("zone board warm-up failed", exc_info=True)
 
 
 def _rebuild(now: datetime | None) -> None:

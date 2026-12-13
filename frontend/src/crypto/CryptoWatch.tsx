@@ -13,7 +13,23 @@ const istTime = (d: Date) => d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kol
 const STALE_AFTER_S = 90;
 
 export const num = (value: string | null | undefined): number | null => { if (value === null || value === undefined || value === '') return null; const n = Number(value); return Number.isFinite(n) ? n : null; };
-const price = (value: string | null | undefined): string => { const n = num(value); return n === null ? '—' : n.toLocaleString('en-US', { maximumFractionDigits: n >= 100 ? 2 : n >= 1 ? 4 : 8 }); };
+/** Display only: 2 decimals from 100 up, 4 from 1 up, and five significant digits below 1 (0.72744772 shows 0.72745, a tiny coin 0.000012345 keeps its digits). */
+export const price = (value: string | null | undefined): string => {
+  const n = num(value);
+  if (n === null) return '—';
+  if (Math.abs(n) >= 1) return n.toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) >= 100 ? 2 : 4 });
+  return n.toLocaleString('en-US', { maximumSignificantDigits: 5 });
+};
+
+/** The last table this browser loaded, shown at once on the next visit (clearly labelled) instead of an empty CONNECTING table. Per viewer, display only. */
+export const SAVED_KEY = 'crypto.markets.saved';
+const SAVE_EVERY_MS = 30_000;
+export function readSaved(): { savedAt: string; items: Market[] } | null {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(SAVED_KEY) ?? 'null') as { savedAt?: string; items?: Market[] } | null;
+    return raw && typeof raw.savedAt === 'string' && Array.isArray(raw.items) && raw.items.length ? { savedAt: raw.savedAt, items: raw.items } : null;
+  } catch { return null; }
+}
 const compact = (value: number | null): string => (value === null ? '—' : value >= 1e9 ? `${(value / 1e9).toFixed(2)}B` : value >= 1e6 ? `${(value / 1e6).toFixed(2)}M` : value >= 1e3 ? `${(value / 1e3).toFixed(1)}K` : value.toFixed(2));
 const signed = (value: number | null, suffix = '', digits = 2): string => (value === null ? '—' : `${value > 0 ? '▲ +' : value < 0 ? '▼ ' : ''}${value.toFixed(digits)}${suffix}`);
 const tone = (value: number | null): string => (value === null || value === 0 ? '' : value > 0 ? 'positive' : 'negative');
@@ -68,7 +84,10 @@ const Row = memo(function Row({ m, selected, starred, live, onSelect, onStar }: 
 
 /** The Crypto watch: the same strip, toolbar, flashing prices and range bars as the equity Market watch, over Delta's public ticker. Unknown values show —, never zero. */
 export function CryptoWatch({ symbol, setSymbol, onSelect }: { symbol: string; setSymbol?: (symbol: string) => void; onSelect?: (m: Market) => void }) {
-  const [markets, setMarkets] = useState<Market[]>([]);
+  const [saved] = useState(readSaved);
+  const [markets, setMarkets] = useState<Market[]>(() => saved?.items ?? []);
+  const [fromSaved, setFromSaved] = useState(!!saved);  // true until the first answer from the server replaces the saved copy
+  const lastSave = useRef(0);
   const [loading, setLoading] = useState(true);       // never say "no contracts" while the first request is in flight
   const [error, setError] = useState<{ since: Date; message: string } | null>(null);
   const lastGood = useRef<Date | null>(null);
@@ -89,12 +108,18 @@ export function CryptoWatch({ symbol, setSymbol, onSelect }: { symbol: string; s
       const items = Array.isArray(result?.items) ? result.items : [];
       for (const m of items) if (m.quote_time && m.quote_time > newest.current) newest.current = m.quote_time;
       setMarkets((cur) => {
-        if (!since) return items;
-        if (items.length === 0) return cur;
-        const byId = new Map(cur.map((m) => [m.product_id, m]));
-        for (const m of items) byId.set(m.product_id, m);
-        return [...byId.values()];
+        const next = !since ? items : items.length === 0 ? cur : (() => {
+          const byId = new Map(cur.map((m) => [m.product_id, m]));
+          for (const m of items) byId.set(m.product_id, m);
+          return [...byId.values()];
+        })();
+        if (next.length && Date.now() - lastSave.current > SAVE_EVERY_MS) {
+          lastSave.current = Date.now();
+          try { window.localStorage.setItem(SAVED_KEY, JSON.stringify({ savedAt: new Date().toISOString(), items: next })); } catch { /* storage full or blocked: no saved copy */ }
+        }
+        return next;
       });
+      if (!since) setFromSaved(false);
       failures.current = 0; lastGood.current = new Date();
       setError(null);
     } catch (e) {
@@ -168,14 +193,15 @@ export function CryptoWatch({ symbol, setSymbol, onSelect }: { symbol: string; s
   const newestQuote = live.reduce((latest, m) => (m.quote_time && m.quote_time > latest ? m.quote_time : latest), '');
   const age = newestQuote ? Math.max(0, Math.round((Date.now() - new Date(newestQuote).getTime()) / 1000)) : null;
   const status = !wanted ? 'paused' : age === null ? 'connecting' : age > STALE_AFTER_S ? 'stale' : 'active';
-  const label = status === 'active' ? 'LIVE' : status === 'paused' ? 'FEED PAUSED' : status === 'stale' ? 'STALE' : 'CONNECTING';
+  const label = fromSaved ? 'SAVED COPY' : status === 'active' ? 'LIVE' : status === 'paused' ? 'FEED PAUSED' : status === 'stale' ? 'STALE' : 'CONNECTING';
   const sortBy = (key: SortKey) => setSort((s) => (s.key === key ? { key, dir: (s.dir * -1) as 1 | -1 } : { key, dir: key === 'symbol' ? 1 : -1 }));
   const arrow = (key: SortKey) => (sort.key === key ? (sort.dir === 1 ? ' ▲' : ' ▼') : '');
 
   return (
     <div className="watch-page">
       <div className="watch-strip" role="status">
-        <span className={`watch-status watch-status-${status === 'paused' ? 'market_closed' : status}`}>● {label}</span>
+        <span className={`watch-status watch-status-${fromSaved ? 'stale' : status === 'paused' ? 'market_closed' : status}`}>● {label}</span>
+        {fromSaved && saved && <span className="watch-missing">prices saved {istTime(new Date(saved.savedAt))} IST, updating as the feed answers</span>}
         <span><b>{rows.length}</b> contracts{rows.length < live.length ? ` of ${live.length}` : ''}</span>
         <span><b>{stats.ticking}</b> live</span>
         <span className="positive">▲ <b>{stats.up}</b></span>

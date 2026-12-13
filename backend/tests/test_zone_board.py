@@ -423,6 +423,29 @@ def test_the_board_finds_the_zone_and_hides_stocks_that_fail_the_data_checks_wit
     assert d["zones"][0]["zone_index"] == 30 and d["zones"][0]["impulse_index"] == 31
 
 
+def test_a_stored_board_is_served_at_once_after_a_restart_and_rebuilt_in_the_background(engine, monkeypatch):
+    import json
+    import time as _t
+    with Session(engine) as db:
+        good = add_instrument(db, "GOODCO")
+        add_bars(db, good, session_rows(TUE, quiet(18), first_minute=14 * 60) + session_rows(WED, today_candles()))
+        built = zb.refresh_now(db, NOW)                                                       # a build is also stored
+    zb.clear_cache()                                                                            # a restart / another worker: nothing in memory
+    rebuilds = []
+    monkeypatch.setattr(zb, "_rebuild", lambda now: rebuilds.append(now))
+    monkeypatch.setattr(zb, "build_board", lambda *a, **k: pytest.fail("the request must not build the board"))
+    try:
+        with Session(engine) as db:
+            b = zb.get_board(db)
+        assert b == json.loads(json.dumps(built, default=zb._json_default))
+        assert b["stocks"]["GOODCO"]["zones"]["bullish"]["lo"] == "99.00"
+        _t.sleep(0.05)
+        assert len(rebuilds) == 1                                                               # refreshed behind the stored copy
+    finally:
+        zb.clear_cache()
+        zb._cache["building"] = False
+
+
 def test_nothing_is_invented_when_no_bars_are_stored(engine):
     with Session(engine) as db:
         b = zb.build_board(db, NOW)

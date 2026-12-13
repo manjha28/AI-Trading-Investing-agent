@@ -17,7 +17,15 @@ export type ValuationBasis =
   | typeof BASIS_BROKER_SNAPSHOT
   | typeof BASIS_UNAVAILABLE;
 
-export type MarketDataStatus = 'live' | 'delayed' | 'session_close' | 'partial' | 'unavailable' | 'synthetic' | 'unknown';
+export type MarketDataStatus = 'live' | 'delayed' | 'session_close' | 'partial' | 'unavailable' | 'synthetic' | 'unknown' | 'no_prices';
+
+/** How long the header may say "Checking…" before it admits no price has loaded (feature review fix 8). */
+export const MARKET_STATUS_TIMEOUT_MS = 20_000;
+
+/** 'unknown' only while prices may still be on their way; after the timeout it becomes 'no_prices', never an endless "Checking…". */
+export function settleMarketDataStatus(status: MarketDataStatus, waitOver: boolean): MarketDataStatus {
+  return status === 'unknown' && waitOver ? 'no_prices' : status;
+}
 
 // Freshness and basis are related but not identical. `live`, `delayed`, `session_close` and
 // `prior_close` freshness each label a valuation basis; `historical` and the rest have none.
@@ -150,6 +158,8 @@ export function marketStatusLabel(status: MarketDataStatus): string {
       return 'Partial coverage';
     case 'unknown':
       return 'Checking…';
+    case 'no_prices':
+      return 'No prices loaded';
     default:
       return 'Unavailable';
   }

@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CryptoMarkets } from './CryptoMarkets';
 import { CryptoWatch } from './CryptoWatch';
@@ -137,5 +138,28 @@ describe('Crypto watch outage', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(screen.queryByRole('alert')).toBeNull();                               // cleared when data returns
     vi.useRealTimers();
+  });
+});
+
+describe('saved copy and price digits', () => {
+  it('shows the last saved table at once, labelled, until the server answers', async () => {
+    window.localStorage.setItem('crypto.markets.saved', JSON.stringify({ savedAt: '2026-12-12T10:00:00Z', items: [markets.items[0]] }));
+    let answer: (v: unknown) => void = () => undefined;
+    apiRequest.mockImplementation((path: string) => (path.includes('/delta-research/markets') ? new Promise((r) => { answer = r; }) : Promise.resolve({ available: true, wanted: true, state: 'connected', connected: true, last_event_at: null })));
+    render(<CryptoWatch symbol="AAAUSD" />);
+    expect(screen.getByText('AAAUSD')).toBeInTheDocument();                 // no empty CONNECTING table
+    expect(screen.getByText(/SAVED COPY/)).toBeInTheDocument();
+    expect(screen.getByText(/prices saved 15:30 IST/)).toBeInTheDocument();
+    answer(markets);
+    await screen.findByText('BBBUSD');
+    expect(screen.queryByText(/SAVED COPY/)).toBeNull();
+  });
+
+  it('prices below 1 show five significant digits, not eight decimals', async () => {
+    const { price } = await import('./CryptoWatch');
+    expect(price('0.72744772')).toBe('0.72745');
+    expect(price('0.000012345678')).toBe('0.000012346');
+    expect(price('1234.5678')).toBe('1,234.57');
+    expect(price(null)).toBe('—');
   });
 });
