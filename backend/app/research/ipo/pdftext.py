@@ -73,6 +73,35 @@ def pages_isolated(content: bytes, *, timeout: float = ISOLATED_TIMEOUT_S) -> li
         return [str(x) for x in out]
 
 
+TEXT_DIR = "text"          # under the IPO raw folder: the page text of each offer document read, keyed by the PDF's SHA-256, so it can be looked at again
+
+
+def text_path(raw_dir: str | os.PathLike[str], sha256: str) -> str:
+    return os.path.join(str(raw_dir), TEXT_DIR, f"{sha256}.json")
+
+
+def save_text(raw_dir: str | os.PathLike[str], sha256: str, pages_: list[str]) -> None:
+    """Keeps the page text of a document read (best effort: a failure here never stops the reading)."""
+    try:
+        path = text_path(raw_dir, sha256)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(pages_, fh)
+        os.replace(tmp, path)
+    except OSError:
+        logger.info("pdf_text_not_saved")
+
+
+def load_text(raw_dir: str | os.PathLike[str], sha256: str) -> list[str] | None:
+    try:
+        with open(text_path(raw_dir, sha256), encoding="utf-8") as fh:
+            out = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return [str(x) for x in out] if isinstance(out, list) else None
+
+
 if __name__ == "__main__":     # the separate process of pages_isolated: reads the file named and prints its pages as JSON
     with open(sys.argv[1], "rb") as fh:
         data = fh.read()

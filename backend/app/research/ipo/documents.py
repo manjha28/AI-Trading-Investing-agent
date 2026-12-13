@@ -14,7 +14,7 @@ from typing import Any
 
 from app.research.ipo import parse as P
 
-READER_VERSION = "ipo-reader-0.3.0"
+READER_VERSION = "ipo-reader-0.4.0"
 
 CHAPTERS: dict[str, tuple[str, ...]] = {
     "offer_summary": ("OFFER DOCUMENT SUMMARY", "SUMMARY OF THE OFFER DOCUMENT", "SUMMARY OF THE DRAFT RED HERRING PROSPECTUS", "SUMMARY OF THE RED HERRING PROSPECTUS",

@@ -20,7 +20,7 @@ from app.research.ipo import history, service as SV, sources as S
 from app.services.nse_data import NseBlocked
 
 logger = logging.getLogger(__name__)
-_state: dict[str, Any] = {"last_snapshot": 0.0, "last_calendar": 0.0, "last_details": None, "evening_done": None, "drafts_day": None}
+_state: dict[str, Any] = {"started": False, "last_snapshot": 0.0, "last_calendar": 0.0, "last_details": None, "evening_done": None, "drafts_day": None}
 DETAILS_EVERY = 3 * 3600          # the issue pages of open and upcoming issues (lot, size, offer documents, latest bids), on any day and right after a restart
 LIVE_DOCS_EACH_CHECK = 6          # offer documents of open, then just-closed, then upcoming issues, read at each check before any draft
 DRAFTS_EACH_CHECK = 2             # unread drafts (DRHPs) read at each 3-hourly check, newest filing first, after the open issues' documents
@@ -37,6 +37,9 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     weekday = local.weekday() < 5
     with Session(engine) as db:
+        if not _state["started"]:
+            out["requeued"] = SV.requeue_interrupted_reads(db)     # reads cut off by a restart go back in the queue at once
+            _state["started"] = True
         c = S.client(budget=200)
         try:
             if weekday and time(9, 30) <= local.time() <= time(17, 45) and _time.monotonic() - _state["last_snapshot"] >= 29 * 60:
@@ -46,9 +49,13 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
                 out["bids"] = SV.snapshot_open(db, c, now=now)
                 _state["last_snapshot"] = _time.monotonic()
             if _state["last_details"] is None or _time.monotonic() - _state["last_details"] >= DETAILS_EVERY:
-                if "calendar" not in out:
-                    out["calendar"] = SV.refresh_calendar(db, c, now=now)
-                out["details"] = SV.refresh_open_details(db, c, now=now)
+                try:                                                  # NSE turning the pages away never stops the reading of documents already kept
+                    if "calendar" not in out:
+                        out["calendar"] = SV.refresh_calendar(db, c, now=now)
+                    out["details"] = SV.refresh_open_details(db, c, now=now)
+                except NseBlocked as exc:
+                    db.rollback()
+                    out["details_stopped"] = str(exc)[:160]
                 out["documents"] = SV.read_pending_documents(db, c, limit=LIVE_DOCS_EACH_CHECK, now=now, open_only=True)
                 if _state.get("drafts_day") != local.date():          # once a day (and right after a restart): NSE's offer-document list
                     out["drafts"] = history.refresh_drafts(db, c, now=now)

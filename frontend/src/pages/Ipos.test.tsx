@@ -223,3 +223,34 @@ describe('restated results and reading line', () => {
     expect(screen.getByText(/9 of 22 questions answered and checked on the page; 10 not stated in the document; 2 left out/)).toBeTruthy();
   });
 });
+
+describe('DocumentSummary', () => {
+  // TEST DATA: a made-up reading of a made-up company.
+  const s = {
+    kind: 'rhp', pages: 412, built_at: '2026-12-13T12:00:00+00:00', reader: 'ipo-reader-0.4.0', rereading: false,
+    business: { text: 'Makes fixture widgets for test customers.', page: 140 }, objects: { text: 'Repay ₹200 crore of loans.', page: 95 },
+    top_risks: { text: 'Depends on ten customers.', page: 31 }, promoter_holding: null,
+    latest_year: 'FY2026', figures: { revenue: { value: '1093.71', page: 22, unit: 'crore', by: 'gemini' as const }, pat: { value: '71.36', page: 22, unit: 'crore', by: 'gemini' as const } },
+    revenue_cagr_pct: 35.1, revenue_cagr_years: 2, pat_margin_pct: 6.5, roe_pct: 19.3, debt_to_net_worth: 0.36, issue_pe: 36.2,
+    peer_pe_median: 48.5, peers_with_pe: 2, peers: [{ name: 'Alpha Peer Fixture', pe: '41.2', page: 120 }, { name: 'Beta Peer Fixture', pe: '55.8', page: 120 }],
+    figures_checked: 14,
+  };
+  it('shows what the document says, each figure with its page, and the peers', async () => {
+    const { DocumentSummary } = await import('./Ipos');
+    render(<DocumentSummary s={s} full />);
+    const box = screen.getByRole('region', { name: 'From the offer document' });
+    expect(within(box).getByText('From the red herring prospectus')).toBeTruthy();
+    expect(within(box).getByText(/412 pages read .* 14 figures checked on their page/)).toBeTruthy();
+    expect(within(box).getByText('Makes fixture widgets for test customers.')).toBeTruthy();
+    expect(within(box).getByText('₹1,094 cr')).toBeTruthy();
+    expect(within(box).getAllByText('p. 22 ✓').length).toBe(2);
+    expect(within(box).getByText(/Issue P\/E 36.2 against a median of 48.5 for 2 listed peers .*priced below its peers/)).toBeTruthy();
+    expect(within(box).getByRole('table', { name: 'Listed peers in the offer document' })).toBeTruthy();
+  });
+  it('says when the document is being read again', async () => {
+    const { DocumentSummary } = await import('./Ipos');
+    render(<DocumentSummary s={{ ...s, rereading: true, figures: {} }} />);
+    expect(screen.getByRole('status').textContent).toContain('Being read again');
+    expect(screen.getByText('The results table was not read from this document yet.')).toBeTruthy();
+  });
+});

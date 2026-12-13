@@ -1,6 +1,7 @@
 """IPO analyser. TEST FIXTURES ONLY: every company, symbol, number and document line written below is made up for these tests and never reaches a runtime path
 (no file here is read by the app; the fake NSE client exists only inside the tests). fixtures/ipo/nse_ipo_answers_2026_12_13.json holds NSE's own answers, copied
 and trimmed, only to test that the parsers read the real shapes."""
+import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -1099,3 +1100,144 @@ def test_pdf_pages_are_read_in_a_separate_process():
     assert pdftext.pages_isolated(out.encode()) == ["Revenue from operations 1,234.56", "page two"]
     with pytest.raises(pdftext.PdfUnreadable):
         pdftext.pages_isolated(b"not a pdf")
+
+
+# --- reader 0.4: Gemini copies the restated table and the peers table, code checks each figure on its page (TEST FIXTURES: every name and number made up) -----
+
+def _gem(body: dict[str, Any]) -> dict[str, Any]:
+    return {"candidates": [{"content": {"parts": [{"text": json.dumps(body)}]}}]}
+
+
+EX_PAGES = [   # TEST FIXTURE: a made-up 6-page offer document
+    "RISK FACTORS\nOur revenue from operations for a segment was ₹ 81.89 million in Fiscal 2024 and ₹ 12.42 million in Fiscal 2025.",
+    "SUMMARY OF FINANCIAL INFORMATION\n(₹ in million, unless otherwise stated)\nParticulars Six months ended September 30, 2026 Fiscal 2026 Fiscal 2025 Fiscal 2024\n"
+    "Revenue from operations 6,123.40 10,937.10 7,716.20 5,995.30\nTotal income 6,201.10 10,979.54 7,734.51 6,004.40\n"
+    "Restated profit for the period/year 402.10 713.56 424.42 266.08\nNet worth 4,102.00 3,700.20 2,980.10 2,555.70\n"
+    "Total borrowings 1,210.00 1,340.50 1,122.00 998.30\nDiluted EPS (in ₹) 3.27 5.80 3.99 2.64",
+    "BASIS FOR OFFER PRICE\nComparison with listed industry peers\nName of company P/E Diluted EPS RoNW (%)\nTest Issuer Limited NA 5.80 19.28\n"
+    "Alpha Peer Industries Limited 41.20 22.10 14.30\nBeta Peer Works Limited 55.80 9.60 11.10\nGamma Peer Systems Limited 38.40 15.00 16.00",
+    "CAPITAL STRUCTURE\nNothing here.", "OBJECTS OF THE OFFER\nNothing here.", "LITIGATION\nNothing here.",
+]
+EX_SECTIONS = {"summary_financials": {"from_page": 2, "to_page": 2}, "basis_price": {"from_page": 3, "to_page": 3}}
+
+
+def _fin_answer(**over: Any) -> dict[str, Any]:
+    body = {"unit_line": "(₹ in million, unless otherwise stated)", "unit_page": 2,
+            "periods": [{"key": "p1", "printed": "Six months ended September 30, 2026", "period_end": "2026-09-30", "months": 6},
+                        {"key": "p2", "printed": "Fiscal 2026", "period_end": "2026-03-31", "months": 12},
+                        {"key": "p3", "printed": "Fiscal 2025", "period_end": "2025-03-31", "months": 12},
+                        {"key": "p4", "printed": "Fiscal 2024", "period_end": "2024-03-31", "months": 12}],
+            "rows": [{"id": "revenue", "label": "Revenue from operations", "page": 2, "values": [
+                         {"period": "p1", "printed": "6,123.40"}, {"period": "p2", "printed": "10,937.10"}, {"period": "p3", "printed": "7,716.20"},
+                         {"period": "p4", "printed": "5,995.30"}]},
+                     {"id": "pat", "label": "Restated profit for the period/year", "page": 2, "values": [
+                         {"period": "p2", "printed": "713.56"}, {"period": "p3", "printed": "424.42"}, {"period": "p4", "printed": "266.08"}]},
+                     {"id": "borrowings", "label": "Total borrowings", "page": 2, "values": [   # one figure not printed on the page: that one is dropped
+                         {"period": "p2", "printed": "1,340.50"}, {"period": "p3", "printed": "1,999.99"}, {"period": "p4", "printed": "998.30"}]},
+                     {"id": "eps_diluted", "label": "Diluted EPS (in ₹)", "page": 2, "values": [
+                         {"period": "p2", "printed": "5.80"}, {"period": "p3", "printed": "3.99"}]},
+                     {"id": "net_worth", "label": "Net worth", "page": 7, "values": [{"period": "p2", "printed": "3,700.20"}]}]}
+    body.update(over)
+    return body
+
+
+def test_extract_financials_keeps_only_figures_printed_on_their_page():
+    from app.research.ipo import extract as EX
+    out = EX.financials(EX_PAGES, EX_SECTIONS, call=lambda payload: _gem(_fin_answer()))
+    assert out["revenue"]["values"] == {"stub": "612.34", "FY2026": "1093.71", "FY2025": "771.62", "FY2024": "599.53"}
+    assert out["revenue"]["page"] == 2 and out["revenue"]["found_by"] == "gemini" and out["revenue"]["source_unit"] == "million"
+    assert out["pat"]["values"]["FY2026"] == "71.356"
+    assert out["borrowings"]["values"] == {"FY2026": "134.05", "FY2024": "99.83"}       # 1,999.99 is not on page 2
+    assert out["eps_diluted"]["values"] == {"FY2026": "5.8", "FY2025": "3.99"} and out["eps_diluted"]["unit"] == "rupees"
+    assert "net_worth" not in out                                                         # page 7 does not exist
+
+
+def test_extract_financials_needs_the_unit_line_on_its_page():
+    from app.research.ipo import extract as EX
+    out = EX.financials(EX_PAGES, EX_SECTIONS, call=lambda payload: _gem(_fin_answer(unit_line="(₹ in crore)")))
+    assert set(out) == {"eps_diluted"}            # money rows need a unit that is printed; EPS is in rupees
+
+
+def test_extract_figure_checks():
+    from app.research.ipo import extract as EX
+    assert EX.on_page("10,937.10", "Revenue 6,123.40 10,937.10")
+    assert not EX.on_page("10,937.1", "Revenue 6,123.40 10,937.10")
+    assert EX.on_page("(12.50)", "Loss (12.50) 3.10")
+    assert EX._value("(12.50)") == Decimal("-12.50") and EX._value("NA") is None
+    assert EX._period_key("2026-03-31", 12) == "FY2026" and EX._period_key("2026-09-30", 6) == "stub" and EX._period_key("bad", 12) is None
+
+
+def test_extract_peers_and_their_median_pe():
+    from app.research.ipo import extract as EX
+    body = {"peers": [{"name": "Test Issuer Limited", "page": 3, "is_company": True, "pe": "", "eps_diluted": "5.80", "ronw": "19.28", "revenue": ""},
+                      {"name": "Alpha Peer Industries Limited", "page": 3, "is_company": False, "pe": "41.20", "eps_diluted": "22.10", "ronw": "14.30", "revenue": ""},
+                      {"name": "Beta Peer Works Limited", "page": 3, "is_company": False, "pe": "55.80", "eps_diluted": "9.60", "ronw": "11.10", "revenue": ""},
+                      {"name": "Gamma Peer Systems Limited", "page": 3, "is_company": False, "pe": "99.90", "eps_diluted": "15.00", "ronw": "16.00", "revenue": ""},
+                      {"name": "Made Up Not On Page Limited", "page": 3, "is_company": False, "pe": "20.00", "eps_diluted": "", "ronw": "", "revenue": ""}]}
+    rows = EX.peers(EX_PAGES, EX_SECTIONS, call=lambda payload: _gem(body))
+    assert [r["name"] for r in rows] == ["Test Issuer Limited", "Alpha Peer Industries Limited", "Beta Peer Works Limited", "Gamma Peer Systems Limited"]
+    assert rows[3]["pe"] is None                  # 99.90 is not printed on page 3
+    assert EX.peer_pe_median(rows) == (48.5, 2)
+
+
+def test_extract_off_without_ai(monkeypatch):
+    from app.research.ipo import extract as EX, reader
+    monkeypatch.setattr(reader, "ai_available", lambda: False)
+    assert EX.financials(EX_PAGES, EX_SECTIONS) == {} and EX.peers(EX_PAGES, EX_SECTIONS) == []
+
+
+def test_page_text_is_kept_and_read_back(tmp_path):
+    from app.research.ipo import pdftext
+    pdftext.save_text(tmp_path, "abc123", ["page one", "page two"])
+    assert pdftext.load_text(tmp_path, "abc123") == ["page one", "page two"]
+    assert pdftext.load_text(tmp_path, "missing") is None
+
+
+def test_reads_cut_off_by_a_restart_go_back_in_the_queue(test_engine):  # noqa: F811
+    from app.models.ipo import IpoDocument
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        i = store.upsert_issue(db, {"symbol": "REQUEUEFIX", "company_name": "Requeue Fixture Limited", "status": "open"}, source="t", now=now)
+        doc = IpoDocument(issue_id=i.id, kind="rhp", url="https://nsearchives.nseindia.com/content/ipo/REQUEUEFIX.zip", status="reading", error="old")
+        db.add(doc)
+        db.commit()
+        assert SV.requeue_interrupted_reads(db) >= 1
+        db.refresh(doc)
+        assert doc.status == "pending" and doc.error is None
+
+
+def test_document_text_returns_the_pages_the_reader_saw(test_engine, tmp_path, monkeypatch):  # noqa: F811
+    from app.models.ipo import IpoDocument
+    from app.research.ipo import pdftext
+    monkeypatch.setattr(settings, "ipo_raw_dir", str(tmp_path))
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        i = store.upsert_issue(db, {"symbol": "TEXTFIX", "company_name": "Text Fixture Limited", "status": "open"}, source="t", now=now)
+        kept = IpoDocument(issue_id=i.id, kind="rhp", url="https://nsearchives.nseindia.com/content/ipo/TEXTFIX.zip", status="read", sha256="feedbeef", pages=3)
+        db.add(kept)
+        db.commit()
+        pdftext.save_text(str(tmp_path), "feedbeef", ["Cover", "Revenue from operations 1,234.50", "Revenue again"])   # TEST FIXTURE text
+        got = SV.document_text(db, i.id, "rhp", start=2, end=3, find="revenue")
+        assert got["state"] == "ready" and got["find"]["pages"] == [2, 3] and [p["page"] for p in got["text_pages"]] == [2, 3]
+        kept.sha256 = "notcached"
+        db.commit()
+        assert SV.document_text(db, i.id, "rhp")["state"] == "not_kept"           # nothing on disk, nothing downloaded
+        assert SV.document_text(db, i.id, "drhp") is None
+
+
+def test_document_summary_shows_the_latest_year_with_pages_and_peers():
+    from app.models.ipo import IpoDocument
+    doc = IpoDocument(kind="rhp", url="u", status="reading", pages=540)
+    an = IpoDocumentAnalysis(reader_version=D.READER_VERSION, built_at=datetime(2026, 12, 13, tzinfo=timezone.utc), ai_model="m", flags=[], sections={},
+                             answers={"business_summary": {"summary": "Makes fixture widgets.", "page": 140, "verified": True},
+                                      "objects_summary": {"summary": "Not checked.", "page": 95, "verified": False}},
+                             facts={"financials": {"revenue": {"values": {"FY2025": "400", "FY2026": "500"}, "page": 2, "unit": "crore", "found_by": "gemini"}},
+                                    "derived": {"revenue_cagr_pct": 25.0, "issue_pe": 30.0},
+                                    "peer_table": [{"name": "Alpha Peer", "is_company": False, "pe": "40"}, {"name": "Beta Peer", "is_company": False, "pe": "50"},
+                                                   {"name": "Issuer", "is_company": True, "pe": None}]})
+    s = SV.document_summary(None, None, (doc, an))   # type: ignore[arg-type]
+    assert s["rereading"] is True and s["latest_year"] == "FY2026"
+    assert s["figures"]["revenue"] == {"value": "500", "page": 2, "unit": "crore", "by": "gemini"}
+    assert s["business"]["page"] == 140 and s["objects"] is None                # unverified answers are left out
+    assert s["peer_pe_median"] == 45.0 and s["peers_with_pe"] == 2 and [p["name"] for p in s["peers"]] == ["Alpha Peer", "Beta Peer"]
+    assert s["figures_checked"] == 4

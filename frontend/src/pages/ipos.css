@@ -145,7 +145,7 @@ i.ipo-weak { background: var(--negative); } i.ipo-mid { background: var(--cautio
 .ipo-tile-link:hover { border-color: var(--border-strong); transform: translateY(-1px); }
 .ipo-tile-link:focus-visible { outline: 2px solid var(--focus-ring, var(--border-strong)); outline-offset: 2px; }
 .ipo-layers { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.ipo-layers li { display: grid; grid-template-columns: 76px 1fr; gap: 8px; align-items: baseline; font-size: var(--fs-1); line-height: 1.35; }
+.ipo-layers li { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; align-items: baseline; font-size: var(--fs-1); line-height: 1.35; }
 .ipo-layers li > b { font-variant-numeric: tabular-nums; text-align: right; padding: 1px 6px; border-radius: 999px; background: var(--surface-1); border: 1px solid var(--border); font-weight: 600; white-space: nowrap; }
 .ipo-layers li strong { font-weight: 600; margin-right: 4px; }
 .ipo-layer-plus > b { background: var(--positive-soft); border-color: var(--positive-line); }
@@ -158,3 +158,19 @@ i.ipo-weak { background: var(--negative); } i.ipo-mid { background: var(--cautio
 .ipo-quality { display: grid; gap: 6px; margin: 6px 0 10px; }
 .ipo-quality-head, .ipo-quality-line { margin: 0; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .ipo-projection { margin: 4px 0 0; }
+
+/* Nothing in a card may push it wider than its column (long words in a reason or layer used to overflow the verdict box). */
+.ipo-card > *, .ipo-verdict > *, .ipo-sub > * { min-width: 0; }
+.ipo-layers span, .ipo-reasons li, .ipo-verdict span, .ipo-docsum li { overflow-wrap: anywhere; }
+
+.ipo-docsum { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--surface-2); }
+.ipo-docsum-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; align-items: baseline; }
+.ipo-docsum-note { margin: 0; color: var(--caution); }
+.ipo-docsum-said { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-1); line-height: 1.45; }
+.ipo-docsum-said li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+.ipo-docsum-said li strong { grid-column: 1 / -1; font-size: 11px; color: var(--text-muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.ipo-docsum-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 0; }
+.ipo-docsum-figs div { display: grid; gap: 1px; }
+.ipo-docsum-figs dt { font-size: 11px; color: var(--text-muted); }
+.ipo-docsum-figs dd { margin: 0; font: 600 14px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
+.ipo-docsum-figs dd.ipo-pg { font: 400 11px/1.2 var(--font-sans, inherit); color: var(--text-muted); }

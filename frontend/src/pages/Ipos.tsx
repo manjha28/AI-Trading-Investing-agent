@@ -27,7 +27,18 @@ export type IpoCard = {
   id: string; symbol: string | null; company_name: string; status: string; board: string; open_date: string | null; close_date: string | null; listing_date: string | null;
   price_low: string | null; price_high: string | null; issue_price: string | null; lot_size: number | null; size_cr: string | null; anchor_cr: string | null;
   subscription: Subscription; flag_counts: Record<'red' | 'amber' | 'good', number> | null; top_flags: Flag[]; verdict: Verdict | null; outcome: Outcome;
-  bid_source?: string | null; document?: DocState | null;
+  bid_source?: string | null; document?: DocState | null; doc_summary?: DocSummary | null;
+};
+type Said = { text: string; page: number | null } | null;
+type Figure = { value: string; page: number | null; unit?: string | null; by: 'gemini' | 'code' };
+type Peer = { name: string; page?: number | null; pe?: string | null; eps_diluted?: string | null; ronw?: string | null };
+export type DocSummary = {
+  kind: string; pages: number | null; built_at: string; reader: string; rereading: boolean;
+  business: Said; objects: Said; top_risks: Said; promoter_holding: Said;
+  latest_year: string | null; figures: Record<string, Figure>;
+  revenue_cagr_pct: number | null; revenue_cagr_years: number | null; pat_margin_pct: number | null; roe_pct: number | null;
+  debt_to_net_worth: number | null; issue_pe: number | null; peer_pe_median: number | null; peers_with_pe: number; peers: Peer[];
+  figures_checked: number; reading?: Reading;
 };
 type DocState = { state: 'none' | 'queued' | 'reading' | 'failed' | 'unavailable' | 'read_no_flags'; kind?: string; place?: number; reason?: string | null; retry_after?: string };
 type YearTest = { year: number; status: string; train_rows: number; test_rows: number; auc?: number; rule_auc?: number; base_rate?: number; apply_picks?: number;
@@ -49,6 +60,7 @@ type Detail = IpoCard & {
     sector?: string | null; industry?: string | null; match?: 'sector_and_demand' | 'demand' }[];
   sector?: { sector: string; industry: string | null; basis: 'listed' | 'peers'; peers: string[] } | null;
   quality?: Quality;
+  doc_summary?: DocSummary | null;
   disclaimer: string;
 };
 
@@ -320,6 +332,49 @@ export function CategoryBars({ sub, compact = false }: { sub: Subscription; comp
   );
 }
 
+const DOC_NAME: Record<string, string> = { rhp: 'red herring prospectus', prospectus: 'prospectus', drhp: 'draft offer document' };
+const SUM_ROWS: [string, string][] = [['revenue', 'Revenue'], ['pat', 'Profit after tax'], ['ebitda', 'EBITDA'], ['net_worth', 'Net worth'], ['borrowings', 'Borrowings'], ['cfo', 'Cash from operations']];
+
+/** What the offer document says, in brief: what the company does, the latest full year's figures with the page each was read on, growth, margin,
+ * the issue's P/E against its listed peers, the use of the money and the risks the document puts first. Every figure was checked on its page. */
+export function DocumentSummary({ s, full = false }: { s: DocSummary | null | undefined; full?: boolean }) {
+  if (!s) return null;
+  const docName = DOC_NAME[s.kind] ?? 'offer document';
+  const fig = (k: string) => s.figures[k];
+  const rows = SUM_ROWS.filter(([k]) => fig(k));
+  const money = (f: Figure) => { const v = num(f.value); return v == null ? dash : `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 0 })} cr`; };
+  const peers = s.peers.filter((p) => p.pe);
+  const pe = s.issue_pe != null && s.peer_pe_median != null
+    ? `Issue P/E ${s.issue_pe.toFixed(1)} against a median of ${s.peer_pe_median.toFixed(1)} for ${s.peers_with_pe} listed peer${s.peers_with_pe === 1 ? '' : 's'} named in the document${s.issue_pe > s.peer_pe_median * 1.2 ? ': priced above its peers' : s.issue_pe < s.peer_pe_median * 0.8 ? ': priced below its peers' : ': priced in line with its peers'}.`
+    : s.issue_pe != null ? `Issue P/E ${s.issue_pe.toFixed(1)}; the peers' P/E was not read from the document.` : null;
+  const said = (label: string, x: Said) => x ? <li><strong>{label}</strong> <span>{x.text}</span>{x.page ? <span className="ipo-pg">p. {x.page}</span> : null}</li> : null;
+  return (
+    <section className="ipo-docsum" aria-label="From the offer document">
+      <div className="ipo-docsum-head"><strong>From the {docName}</strong>
+        <span className="ui-muted ipo-small">{s.pages ? `${s.pages} pages read` : 'read'} on {formatIST(s.built_at)}{s.figures_checked ? ` · ${s.figures_checked} figures checked on their page` : ''}</span></div>
+      {s.rereading && <p className="ipo-small ipo-docsum-note" role="status">Being read again with the newer reader; these are the earlier reading's figures until it finishes.</p>}
+      <ul className="ipo-docsum-said">{said('What it does', s.business)}{full && said('Use of the money', s.objects)}{said('Risks put first', s.top_risks)}{full && said('Promoter holding', s.promoter_holding)}</ul>
+      {rows.length > 0 ? (
+        <dl className="ipo-docsum-figs" aria-label={`${s.latest_year ?? 'Latest year'} figures`}>
+          {rows.map(([k, label]) => <div key={k}><dt>{label} {s.latest_year}</dt><dd>{money(fig(k))}</dd>
+            <dd className="ipo-pg" title={fig(k).by === 'gemini' ? 'Copied from the table by Gemini, then found on this page by code' : 'Read from the table by code'}>p. {fig(k).page ?? dash} ✓</dd></div>)}
+          {s.revenue_cagr_pct != null && <div><dt>Revenue growth a year{s.revenue_cagr_years ? ` (${s.revenue_cagr_years} yrs)` : ''}</dt><dd className={gainTone(s.revenue_cagr_pct)}>{pct(s.revenue_cagr_pct, true)}</dd></div>}
+          {s.pat_margin_pct != null && <div><dt>Profit margin</dt><dd className={gainTone(s.pat_margin_pct)}>{pct(s.pat_margin_pct)}</dd></div>}
+          {s.roe_pct != null && <div><dt>Return on net worth</dt><dd>{pct(s.roe_pct)}</dd></div>}
+          {s.debt_to_net_worth != null && <div><dt>Debt to net worth</dt><dd>{s.debt_to_net_worth.toFixed(2)}</dd></div>}
+        </dl>
+      ) : <p className="ui-muted ipo-small">The results table was not read from this document yet.</p>}
+      {pe && <p className="ipo-small">{pe}</p>}
+      {full && peers.length > 0 && (
+        <div className="ipo-scroll"><table className="ipo-table" aria-label="Listed peers in the offer document">
+          <thead><tr><th>Peer named in the document</th><th>P/E</th><th>Diluted EPS (₹)</th><th>RoNW %</th><th>Page</th></tr></thead>
+          <tbody>{peers.map((p) => <tr key={p.name}><td className="ipo-name">{p.name}</td><td>{p.pe ?? dash}</td><td>{p.eps_diluted ?? dash}</td><td>{p.ronw ?? dash}</td><td>{p.page ?? dash}</td></tr>)}</tbody>
+        </table></div>
+      )}
+    </section>
+  );
+}
+
 function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: boolean; onOpen: () => void }) {
   const tone = toneOfVerdict(i.verdict);
   return (
@@ -336,6 +391,7 @@ function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: bo
       </dl>
       <VerdictBlock v={i.verdict} />
       <QualityBlock q={i.verdict?.quality} />
+      <DocumentSummary s={i.doc_summary} />
       <CategoryBars sub={i.subscription} />
       <div className="ipo-chips"><FlagChips counts={i.flag_counts} doc={i.document} /></div>
       {i.top_flags.length > 0 && <ul className="ipo-flags">{i.top_flags.map((f) => <FlagRow key={f.code} f={f} />)}</ul>}
@@ -511,8 +567,8 @@ function Timeline({ items }: { items: Detail['timeline'] }) {
   return <div className="ipo-time">{items.map((t) => <div key={t.what} className={t.date < today ? 'done' : t.date === today ? 'now' : ''}>{t.what}<b>{day(t.date)}</b></div>)}</div>;
 }
 
-const ROWS: [string, string][] = [['revenue', 'Revenue'], ['total_income', 'Total income'], ['pat', 'Profit after tax'], ['net_worth', 'Net worth'],
-  ['borrowings', 'Borrowings'], ['eps_diluted', 'Diluted EPS (₹)']];
+const ROWS: [string, string][] = [['revenue', 'Revenue'], ['total_income', 'Total income'], ['ebitda', 'EBITDA'], ['pat', 'Profit after tax'], ['net_worth', 'Net worth'],
+  ['borrowings', 'Borrowings'], ['cfo', 'Cash from operations'], ['eps_diluted', 'Diluted EPS (₹)']];
 
 /** A period key as read from the document: FY2026, or stub / stub_2 for part-year columns (newest first). */
 export function periodLabel(p: string): string {
@@ -622,6 +678,7 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
           <section className="ipo-sub" aria-label="Offer document">
             <div className="ipo-sech"><h3>Key points from the offer document</h3>{counts && <span className="ipo-cnt">{counts.red} red · {counts.amber} amber · {counts.good} good</span>}</div>
             <QualityBlock q={d.quality ?? d.verdict?.quality} full />
+            <DocumentSummary s={d.doc_summary} full />
             {d.analysis ? (
               <>
                 <p className="ui-muted ipo-small">Read from the {d.analysis.document_kind.toUpperCase()} on {formatIST(d.analysis.built_at)}{d.analysis.ai_model ? `; answers checked against the page they quote (${d.analysis.ai_model})` : '; numbers read by code only'}.</p>

@@ -17,7 +17,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, defer
 
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
-from app.research.ipo import DISCLAIMER, allotment, bidphase as BP, documents as D, quality as QL, model as M, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
+from app.research.ipo import DISCLAIMER, allotment, bidphase as BP, documents as D, extract as EX, quality as QL, model as M, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
 from app.research.ipo.config import DEFAULT, IpoConfig
 from app.services.nse_data import NseBlocked, NseDocumentUnavailable, PoliteNse
 
@@ -280,6 +280,7 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         db.commit()
         return doc.status
     doc.pages = len(pages)
+    pdftext.save_text(_raw_dir(), doc.sha256, pages)
     if doc.kind == "allotment_notice":
         try:
             parsed = allotment.parse_notice(pages)
@@ -299,12 +300,19 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         return doc.status
     got = D.read(pages, price_high=issue.price_high if issue else None)
     answers, ai_model = reader.ask(pages, got["sections"], call=ai_call) if use_ai else ({}, None)
+    if use_ai:
+        pulled = EX.financials(pages, got["sections"], call=ai_call)      # Gemini copies the restated table; each figure checked on its page by code
+        if pulled:
+            got["facts"]["financials"] = D._consistent({**got["facts"]["financials"], **pulled})
+        peer_rows = EX.peers(pages, got["sections"], call=ai_call)
+        if peer_rows:
+            got["facts"]["peer_table"] = peer_rows
     missing = [k for k in reader.FIN_ROWS if k not in got["facts"]["financials"]]
     if use_ai and missing:
         extra = reader.ask_financials(pages, got["sections"], missing, call=ai_call)
         if extra:
             got["facts"]["financials"].update(extra)
-            got["facts"]["derived"] = D.derived(got["facts"], price_high=issue.price_high if issue else None)
+    got["facts"]["derived"] = D.derived(got["facts"], price_high=issue.price_high if issue else None)
     issue_ctx = {"ofs_share_pct": _ofs_share(issue)} if issue else None
     flags = D.flags(got["facts"], answers, issue=issue_ctx)
     row = db.scalar(select(IpoDocumentAnalysis).where(IpoDocumentAnalysis.document_id == doc.id, IpoDocumentAnalysis.reader_version == D.READER_VERSION))
@@ -377,6 +385,71 @@ def _ofs_share(issue: IpoIssue | None) -> float | None:
 
 
 KIND_ORDER = {"prospectus": 0, "rhp": 1, "drhp": 2}
+
+
+def _raw_dir() -> str:
+    from app.config import settings
+    return settings.ipo_raw_dir
+
+
+def requeue_interrupted_reads(db: Session) -> int:
+    """At start-up no read can be running yet, so a document still marked "reading" was cut off by the restart (a deploy): it goes back in the queue at once,
+    instead of waiting for READ_STUCK_AFTER and then the retry delay."""
+    n = 0
+    for doc in db.scalars(select(IpoDocument).where(IpoDocument.status == "reading")):
+        doc.status, doc.error = "pending", None
+        n += 1
+    if n:
+        db.commit()
+    return n
+
+
+TEXT_PAGES_MAX = 15           # pages of text one call returns
+TEXT_PAGE_CHARS = 15_000      # characters of one page returned
+TEXT_FIND_MAX = 60            # pages listed for a search
+_text_building: set[str] = set()
+
+
+def document_text(db: Session, issue_id: UUID, kind: str, *, start: int = 1, end: int | None = None, find: str | None = None) -> dict[str, Any] | None:
+    """The page text of an issue's kept offer document, as the reader saw it, so a reading can be checked against the document itself. Only the kept file is used
+    (nothing is downloaded). The text is kept after a reading; for a document read before that, it is prepared in the background and the answer says so."""
+    doc = db.scalar(select(IpoDocument).where(IpoDocument.issue_id == issue_id, IpoDocument.kind == kind).order_by(IpoDocument.fetched_at.desc().nulls_last()).limit(1))
+    if doc is None:
+        return None
+    base = {"kind": doc.kind, "url": doc.url, "status": doc.status, "pages": doc.pages}
+    pages_ = pdftext.load_text(_raw_dir(), doc.sha256) if doc.sha256 else None
+    if pages_ is None:
+        kept = Path(_raw_dir()) / "docs" / (Path(doc.url.split("?")[0]).name)
+        if not kept.exists():
+            return {**base, "state": "not_kept", "text": "The file is not kept on the server yet; it is downloaded when the document is read."}
+        key = str(doc.id)
+        if key not in _text_building:
+            _text_building.add(key)
+            import threading
+
+            def build() -> None:
+                try:
+                    content = kept.read_bytes()
+                    if content[:4] == b"PK\x03\x04":
+                        content = S.pdf_from_zip(content)
+                    pdftext.save_text(_raw_dir(), hashlib.sha256(content).hexdigest(), pdftext.pages_isolated(content))
+                except Exception as exc:  # noqa: BLE001 - recorded in the log; the next call tries again
+                    logger.info("ipo_document_text_failed error_class=%s", type(exc).__name__)
+                finally:
+                    _text_building.discard(key)
+            threading.Thread(target=build, name="ipo-doc-text", daemon=True).start()
+            if doc.sha256 is None:
+                return {**base, "state": "preparing", "text": "The page text is being prepared; ask again in a few minutes."}
+        return {**base, "state": "preparing", "text": "The page text is being prepared; ask again in a few minutes."}
+    out: dict[str, Any] = {**base, "state": "ready", "pages": len(pages_)}
+    if find:
+        needle = find.lower()
+        hits = [i + 1 for i, t in enumerate(pages_) if needle in t.lower()]
+        out["find"] = {"text": find, "pages": hits[:TEXT_FIND_MAX], "count": len(hits)}
+    start = max(1, start)
+    end = min(len(pages_), end if end is not None else start, start + TEXT_PAGES_MAX - 1)
+    out["text_pages"] = [{"page": p, "text": pages_[p - 1][:TEXT_PAGE_CHARS]} for p in range(start, end + 1)] if start <= len(pages_) else []
+    return out
 
 
 def release_stuck_reads(db: Session, *, now: datetime | None = None) -> int:
@@ -487,6 +560,40 @@ def best_analysis(db: Session, issue_id: UUID) -> tuple[IpoDocument, IpoDocument
         return None
     rows = sorted(rows, key=lambda r: (DOC_PREFERENCE.index(r[0].kind), -store.utc(r[1].built_at).timestamp()))
     return rows[0][0], rows[0][1]
+
+
+SUMMARY_ROWS = ("revenue", "total_income", "ebitda", "pat", "net_worth", "borrowings", "eps_diluted", "cfo")
+
+
+def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentAnalysis] | None) -> dict[str, Any] | None:
+    """What the offer document said, in brief, for the card: the business, the latest full year's figures (each with its page), growth and ratios computed by code,
+    the use of the money, the risks put first, the peers' P/E from the document's own table, and how much of it was read and checked. Only verified answers are
+    used. ``rereading`` is True while a newer reader is going through the document again (the figures shown are from the earlier reading until it ends)."""
+    if a is None:
+        return None
+    d_, an = a
+    facts, answers = an.facts or {}, an.answers or {}
+    fin, der = facts.get("financials") or {}, facts.get("derived") or {}
+
+    def said(qid: str) -> dict[str, Any] | None:
+        x = answers.get(qid) or {}
+        return {"text": x.get("summary"), "page": x.get("page")} if x.get("verified") and x.get("summary") else None
+    years = sorted({k for r in fin.values() for k in (r.get("values") or {}) if k.startswith("FY")})
+    latest = years[-1] if years else None
+    figures = {k: {"value": fin[k]["values"].get(latest), "page": fin[k].get("page"), "unit": fin[k].get("unit"), "by": fin[k].get("found_by") or "code"}
+               for k in SUMMARY_ROWS if k in fin and latest and fin[k]["values"].get(latest) is not None}
+    med, n = EX.peer_pe_median(facts.get("peer_table"))
+    checked = sum(len(r.get("values") or {}) for r in fin.values()) + sum(1 for p in facts.get("peer_table") or [] for k in ("pe", "eps_diluted", "ronw") if p.get(k))
+    return {
+        "kind": d_.kind, "pages": d_.pages, "built_at": an.built_at.isoformat(), "reader": an.reader_version, "rereading": d_.status == "reading",
+        "business": said("business_summary"), "objects": said("objects_summary"), "top_risks": said("top_risks"), "promoter_holding": said("promoter_holding"),
+        "latest_year": latest, "figures": figures,
+        "revenue_cagr_pct": der.get("revenue_cagr_pct"), "revenue_cagr_years": der.get("revenue_cagr_years"), "pat_margin_pct": der.get("pat_margin_pct"),
+        "roe_pct": der.get("roe_pct"), "debt_to_net_worth": der.get("debt_to_net_worth"), "issue_pe": der.get("issue_pe"),
+        "peer_pe_median": round(med, 1) if med is not None else None, "peers_with_pe": n,
+        "peers": [p for p in facts.get("peer_table") or [] if not p.get("is_company")][:6],
+        "figures_checked": checked, "reading": reading_summary(answers, an.ai_model),
+    }
 
 
 def flags_by_issue(db: Session, issue_ids: list[UUID]) -> dict[UUID, list[dict[str, Any]]]:
@@ -609,6 +716,8 @@ def quality_for(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentA
     sector = SECT.issue_sector(db, issue.symbol, issue.status, an.answers, an.facts)
     peers = (sector or {}).get("peers") or []
     med, n = SECT.peer_pe(db, peers) if peers else (None, 0)
+    if med is None:
+        med, n = EX.peer_pe_median((an.facts or {}).get("peer_table"))     # the P/E the document itself prints for each listed peer
     return QL.score(an.facts, an.answers, ofs_share_pct=_ofs_share(issue), peer_pe_median=med, peers_with_pe=n, kind=d_.kind, cfg=cfg)
 
 
@@ -772,6 +881,8 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     for g in ("open", "upcoming"):
         for card, i in zip(groups[g], lists[g], strict=True):
             card["document"] = states.get(i.id) if i.id not in flags else None
+            if i.id in flags:
+                card["doc_summary"] = document_summary(db, i, best_analysis(db, i.id))
     last = db.scalar(select(IpoSubscriptionSnapshot.fetched_at).order_by(IpoSubscriptionSnapshot.fetched_at.desc()).limit(1))
     counts = {g: n for g, n in db.execute(select(IpoIssue.status, func.count()).where(IpoIssue.board == "mainboard").group_by(IpoIssue.status))}
     later = db.scalar(select(func.count()).select_from(IpoIssue).where(IpoIssue.status == "upcoming", IpoIssue.open_date > soon)) or 0
@@ -916,6 +1027,7 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
     else:
         card["analysis"] = None
     card["quality"] = (card.get("verdict") or {}).get("quality") if card.get("verdict") else quality_for(db, issue, a)
+    card["doc_summary"] = document_summary(db, issue, a)
     fsnap = store.latest_snapshot(db, issue.id, final_only=True) or snap
     analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
     card["sector"] = SECT.issue_sector(db, issue.symbol, issue.status, a[1].answers if a else None, a[1].facts if a else None)
