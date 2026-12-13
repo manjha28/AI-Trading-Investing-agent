@@ -109,13 +109,22 @@ class PoliteNse:
         now = now or datetime.now(timezone.utc)
         name = Path(url.split("?")[0]).name or hashlib.sha1(url.encode()).hexdigest()
         path = self.raw_dir / "docs" / name
+        is_zip = name.lower().endswith(".zip")
         if path.exists():
-            self.cache_hits += 1
-            return path.read_bytes()
+            cached = path.read_bytes()
+            # a zip is kept as the zip itself (the caller picks the PDF inside); older copies held only the zip's first file, which may not be the offer document
+            if not is_zip or cached[:4] == b"PK\x03\x04":
+                self.cache_hits += 1
+                return cached
 
         def get() -> bytes:
-            p = self._api().download_document(url)
-            return Path(p).read_bytes()
+            api = self._api()
+            transport = getattr(api, "_transport", None)
+            if is_zip and transport is not None and hasattr(transport, "download"):
+                import tempfile
+                with tempfile.TemporaryDirectory() as tmp:      # the zip as served, not unpacked (the library would unpack only its first file)
+                    return Path(transport.download(url, Path(tmp))).read_bytes()
+            return Path(api.download_document(url)).read_bytes()
         content = self._guarded(get)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)

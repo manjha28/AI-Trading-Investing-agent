@@ -120,7 +120,7 @@ def build(db: Session, c: PoliteNse, user_id: UUID | None, *, start_year: int, e
     end_year = end_year or now.year
     stats = {"issues": 0, "sme_skipped": 0, "bids_found": 0, "bids_missing": 0, "documents_read": 0, "outcomes": 0, "stopped": None}
     try:
-        for year in range(start_year, end_year + 1):
+        for year in range(end_year, start_year - 1, -1):          # newest year first, so recent listings arrive first
             rows = equity_rows(S.past(c, date(year, 1, 1), min(date(year, 12, 31), now.date())))
             log(f"{year}: {len(rows)} issues in NSE's past-issues list")
             for row in rows:

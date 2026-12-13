@@ -702,3 +702,74 @@ def test_market_mood_uses_only_listings_checked_on_nses_prices(test_engine):  # 
             db.add(IpoOutcome(issue_id=i.id, listing_date=i.listing_date, gain_close_pct=gain, withdrawn=False, source=source, recorded_at=now))
         db.commit()
         assert SV.market_mood(db, today=now.date()) == {"listings": 2, "avg_gain_pct": 20.0}
+
+
+class _ZipTransport:
+    """TEST FIXTURE: serves one made-up zip whose FIRST file is not the offer document."""
+    def __init__(self, data: bytes) -> None:
+        self.data, self.downloads = data, 0
+
+    def download(self, url: str, folder: Any) -> Any:
+        from pathlib import Path
+        self.downloads += 1
+        p = Path(folder) / url.rsplit("/", 1)[-1]
+        p.write_bytes(self.data)
+        return p
+
+
+def test_a_zipped_offer_document_is_kept_whole_so_the_pdf_inside_is_found_not_its_first_file(tmp_path):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Cover_letter.txt", b"not the document")
+        zf.writestr("RHP_TESTCO.pdf", b"%PDF-1.4 " + b"x" * 5000)
+    t = _ZipTransport(buf.getvalue())
+    c = PoliteNse(tmp_path, sleep=lambda _s: None, nse=SimpleNamespace(_transport=t))
+    url = "https://nsearchives.nseindia.com/content/ipo/RHP_TESTCO.zip"
+    assert S.pdf(c, url).startswith(b"%PDF-1.4 xxx")
+    (tmp_path / "docs" / "RHP_TESTCO.zip").write_bytes(b"not the document")     # an older cached copy that held only the zip's first file
+    assert S.pdf(c, url).startswith(b"%PDF-1.4 xxx") and t.downloads == 2
+
+
+def test_offer_documents_are_read_open_first_then_closed_then_upcoming_and_a_failure_is_recorded_and_tried_again(test_engine, tmp_path, monkeypatch):  # noqa: F811
+    from app.models.ipo import IpoDocument
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    nse = "https://nsearchives.nseindia.com/content/ipo/"
+    with Session(test_engine) as db:
+        def issue(sym: str, status: str, opens: date, closes: date) -> IpoIssue:
+            return store.upsert_issue(db, {"symbol": sym, "company_name": f"{sym} Fixture Limited", "status": status, "open_date": opens, "close_date": closes},
+                                      source="t", now=now)
+        up = issue("UPFIX", "upcoming", date(2026, 12, 16), date(2026, 12, 18))
+        far = issue("FARFIX", "upcoming", date(2027, 1, 20), date(2027, 1, 22))
+        shut = issue("SHUTFIX", "closed", date(2026, 12, 8), date(2026, 12, 10))
+        live = issue("OPENFIX", "open", date(2026, 12, 11), date(2026, 12, 15))
+        draft = store.upsert_issue(db, {"company_name": "Draftonly Fixture Limited", "issue_key": "draftonly-fixture", "status": "drhp_filed"}, source="t", now=now)
+        for i, kind in ((up, "rhp"), (far, "rhp"), (shut, "rhp"), (live, "drhp"), (live, "rhp"), (draft, "drhp")):
+            db.add(IpoDocument(issue_id=i.id, kind=kind, url=f"{nse}{i.symbol or 'DRAFT'}_{kind}.zip", status="pending"))
+        db.commit()
+        order = [(db.get(IpoIssue, d.issue_id).symbol, d.kind) for d in SV.live_document_queue(db, now=now)]
+        assert order == [("OPENFIX", "rhp"), ("SHUTFIX", "rhp"), ("UPFIX", "rhp")]   # the open issue's draft is skipped (it has its RHP); far-off and drafts wait
+
+        page = SV.page(db, now=now)
+        card = next(c for c in page["groups"]["open"] if c["symbol"] == "OPENFIX")
+        assert card["document"] == {"state": "queued", "kind": "rhp", "place": 1}
+
+        def boom(*_a: Any, **_k: Any) -> Any:
+            raise TimeoutError("read timed out")
+        monkeypatch.setattr(S, "pdf", boom)
+        got = SV.read_pending_documents(db, None, limit=2, now=now, open_only=True)  # type: ignore[arg-type]
+        assert got["failed"] == 2
+        failed = db.query(IpoDocument).filter_by(issue_id=live.id, kind="rhp").one()
+        assert failed.status == "failed" and failed.error == "TimeoutError: read timed out"
+        assert [db.get(IpoIssue, d.issue_id).symbol for d in SV.live_document_queue(db, now=now)] == ["UPFIX"]           # failed ones wait 12 hours
+        later = now + timedelta(hours=13)
+        assert [db.get(IpoIssue, d.issue_id).symbol for d in SV.live_document_queue(db, now=later)][:2] == ["OPENFIX", "SHUTFIX"]
+        state = SV.document_states(db, [live.id], now=now)[live.id]
+        assert state["state"] == "failed" and state["reason"] == "TimeoutError: read timed out" and state["retry_after"].startswith("2026-12-14T00:00")
+
+        stuck = db.query(IpoDocument).filter_by(issue_id=up.id).one()
+        stuck.status, stuck.fetched_at = "reading", now - timedelta(hours=3)
+        db.commit()
+        assert SV.release_stuck_reads(db, now=now) == 1
+        assert db.get(IpoDocument, stuck.id).status == "failed" and "did not finish" in db.get(IpoDocument, stuck.id).error

@@ -21,8 +21,9 @@ export type IpoCard = {
   id: string; symbol: string | null; company_name: string; status: string; board: string; open_date: string | null; close_date: string | null; listing_date: string | null;
   price_low: string | null; price_high: string | null; issue_price: string | null; lot_size: number | null; size_cr: string | null; anchor_cr: string | null;
   subscription: Subscription; flag_counts: Record<'red' | 'amber' | 'good', number> | null; top_flags: Flag[]; verdict: Verdict | null; outcome: Outcome;
-  bid_source?: string | null;
+  bid_source?: string | null; document?: DocState | null;
 };
+type DocState = { state: 'none' | 'queued' | 'reading' | 'failed' | 'unavailable' | 'read_no_flags'; kind?: string; place?: number; reason?: string | null; retry_after?: string };
 type YearTest = { year: number; status: string; train_rows: number; test_rows: number; auc?: number; rule_auc?: number; base_rate?: number; apply_picks?: number;
   apply_hit_rate?: number | null; apply_mean_gain_pct?: number | null; all_mean_gain_pct?: number; passed?: boolean };
 type ModelCard = { state: string; reason?: string | null; version?: string; built_at?: string; rows?: number; listed_higher?: number; data_range?: { from: string; to: string } | null;
@@ -181,8 +182,22 @@ function flagText(i: IpoCard): string {
   return `${red} red · ${amber} amber · ${good} good`;
 }
 
-function FlagChips({ counts }: { counts: IpoCard['flag_counts'] }) {
-  if (!counts) return <span className="ipo-pill">Document not read yet</span>;
+const KIND_NAME: Record<string, string> = { rhp: 'red herring prospectus', prospectus: 'prospectus', drhp: 'draft (DRHP)' };
+
+export function docStateText(d: DocState | null | undefined): string {
+  if (!d) return 'Document not read yet';
+  const name = KIND_NAME[d.kind ?? ''] ?? 'offer document';
+  switch (d.state) {
+    case 'none': return 'No offer document on NSE yet';
+    case 'queued': return d.place ? `${name[0].toUpperCase()}${name.slice(1)} queued: ${d.place === 1 ? 'next to read' : `number ${d.place} to read`}` : `${name[0].toUpperCase()}${name.slice(1)} waiting to be read`;
+    case 'reading': return `Reading the ${name} now`;
+    case 'read_no_flags': return `${name[0].toUpperCase()}${name.slice(1)} read, no findings stored`;
+    default: return `Could not read the ${name}${d.reason ? ` (${d.reason})` : ''}${d.retry_after ? `. Trying again after ${formatIST(d.retry_after)}` : ''}`;
+  }
+}
+
+function FlagChips({ counts, doc }: { counts: IpoCard['flag_counts']; doc?: DocState | null }) {
+  if (!counts) return <span className={`ipo-pill ${doc && (doc.state === 'failed' || doc.state === 'unavailable') ? 'ipo-pill-amber' : ''}`}>{docStateText(doc)}</span>;
   return (<>
     <span className={`ipo-pill ${counts.red ? 'ipo-pill-red' : ''}`}>{counts.red} red {counts.red === 1 ? 'flag' : 'flags'}</span>
     <span className={`ipo-pill ${counts.amber ? 'ipo-pill-amber' : ''}`}>{counts.amber} amber</span>
@@ -277,7 +292,7 @@ function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: bo
       </dl>
       <VerdictBlock v={i.verdict} />
       <CategoryBars sub={i.subscription} />
-      <div className="ipo-chips"><FlagChips counts={i.flag_counts} /></div>
+      <div className="ipo-chips"><FlagChips counts={i.flag_counts} doc={i.document} /></div>
       {i.top_flags.length > 0 && <ul className="ipo-flags">{i.top_flags.map((f) => <FlagRow key={f.code} f={f} />)}</ul>}
       {i.flag_counts && i.top_flags.length === 0 && <p className="ui-muted ipo-small">The document reader found no flags.</p>}
       <Button variant={selected ? 'secondary' : 'primary'} size="sm" onClick={onOpen} aria-expanded={selected}>{selected ? 'Hide full analysis' : 'Open full analysis'}</Button>
@@ -296,7 +311,7 @@ function SimpleList({ label, rows, cols, cells, empty, onOpen }: { label: string
       <table className="ipo-table" aria-label={label}><thead><tr><th>Company</th>{cols.map((c) => <th key={c}>{c}</th>)}<th>Document</th><th aria-label="Open" /></tr></thead>
         <tbody>{rows.map((i) => <tr key={i.id}><td className="ipo-name"><strong>{title(i)}</strong> <span className="ui-muted">{i.symbol ? i.company_name : ''}</span></td>
           {cells(i).map((c, n) => <td key={cols[n]}>{c}</td>)}
-          <td><span className="ipo-chips"><FlagChips counts={i.flag_counts} /></span></td>
+          <td><span className="ipo-chips"><FlagChips counts={i.flag_counts} doc={i.document} /></span></td>
           <td><Button variant="ghost" size="sm" onClick={() => onOpen(i)}>Details</Button></td></tr>)}</tbody></table>
     </div>
   );

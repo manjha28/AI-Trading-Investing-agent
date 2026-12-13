@@ -1,7 +1,7 @@
 """The IPO watch loop (IPO_WATCH_ENABLED and IPO_NSE_ENABLED): a reading of the category bids every 30 minutes from 9:30 to 17:45 IST on bidding days, and once each
 evening (after 20:00 IST) the calendar, new drafts, documents, closing bids and listing outcomes. Every 3 hours on any day (and soon after a restart) the issue pages of
-open and upcoming issues: bid lot, issue size, offer documents and NSE's latest category bids, so a weekend or a restart never leaves the open issues empty; then a
-few unread drafts (DRHPs), newest filing first. Leader-only (one replica), polite to NSE, and it never stops the app."""
+open and upcoming issues: bid lot, issue size, offer documents and NSE's latest category bids, so a weekend or a restart never leaves the open issues empty; then
+their offer documents in order (open issues, just-closed, upcoming; a failed read is tried again after 12 hours), and only then a few unread drafts (DRHPs). Leader-only (one replica), polite to NSE, and it never stops the app."""
 from __future__ import annotations
 
 import asyncio
@@ -22,6 +22,7 @@ from app.services.nse_data import NseBlocked
 logger = logging.getLogger(__name__)
 _state: dict[str, Any] = {"last_snapshot": 0.0, "last_calendar": 0.0, "last_details": None, "evening_done": None, "drafts_day": None}
 DETAILS_EVERY = 3 * 3600          # the issue pages of open and upcoming issues (lot, size, offer documents, latest bids), on any day and right after a restart
+LIVE_DOCS_EACH_CHECK = 6          # offer documents of open, then just-closed, then upcoming issues, read at each check before any draft
 DRAFTS_EACH_CHECK = 2             # unread drafts (DRHPs) read at each 3-hourly check, newest filing first, after the open issues' documents
 DRAFTS_EACH_EVENING = 4
 
@@ -48,7 +49,7 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
                 if "calendar" not in out:
                     out["calendar"] = SV.refresh_calendar(db, c, now=now)
                 out["details"] = SV.refresh_open_details(db, c, now=now)
-                out["documents"] = SV.read_pending_documents(db, c, limit=2, now=now, open_only=True)
+                out["documents"] = SV.read_pending_documents(db, c, limit=LIVE_DOCS_EACH_CHECK, now=now, open_only=True)
                 if _state.get("drafts_day") != local.date():          # once a day (and right after a restart): NSE's offer-document list
                     out["drafts"] = history.refresh_drafts(db, c, now=now)
                     _state["drafts_day"] = local.date()
@@ -62,7 +63,7 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
                 out["listed"] = SV.mark_listed(db, now=now)
                 out["closing_bids"] = SV.snapshot_open(db, c, now=now)
                 out["details"] = SV.refresh_open_details(db, c, now=now)
-                out["documents"] = SV.read_pending_documents(db, c, limit=4, now=now)
+                out["documents"] = SV.read_pending_documents(db, c, limit=LIVE_DOCS_EACH_CHECK, now=now)
                 out["drafts_read"] = history.read_drafts(db, c, limit=DRAFTS_EACH_EVENING, now=now)
                 owner = _owner_id(db)
                 if owner is not None:

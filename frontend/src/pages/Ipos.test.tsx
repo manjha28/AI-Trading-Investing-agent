@@ -148,6 +148,18 @@ describe('IPOs page', () => {
     expect(screen.getByText(/3 more on NSE's list open later/)).toBeTruthy();
   });
 
+  it('says where an unread offer document stands: queued, or why it could not be read and when it is tried again', async () => {
+    const queued = { ...openIssue, flag_counts: null, top_flags: [], document: { state: 'queued', kind: 'rhp', place: 1 } };
+    const failed = { ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000006', symbol: 'FAILFIX', flag_counts: null, top_flags: [],
+      document: { state: 'failed', kind: 'rhp', reason: 'TimeoutError: read timed out', retry_after: '2026-12-14T00:00+00:00' } };
+    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, open: [queued, failed] } });
+    render(<IposPage />);
+    const first = await screen.findByRole('article', { name: 'TESTCO IPO' });
+    expect(within(first).getByText('Red herring prospectus queued: next to read')).toBeTruthy();
+    const second = screen.getByRole('article', { name: 'FAILFIX IPO' });
+    expect(within(second).getByText(/Could not read the red herring prospectus \(TimeoutError: read timed out\)\. Trying again after/)).toBeTruthy();
+  });
+
   it('says so when no issue is open', async () => {
     mockApi.mockResolvedValue({ ...base, groups: { open: [], upcoming: [], drhp_filed: [], listed: [] }, model: { state: 'not_trained', reason: 'No model file yet.', validation: null } });
     render(<IposPage />);

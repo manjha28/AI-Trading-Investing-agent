@@ -232,9 +232,38 @@ def refresh_open_details(db: Session, c: PoliteNse, *, now: datetime | None = No
     return out
 
 
+READ_RETRY_AFTER = timedelta(hours=12)     # a live issue's document that could not be read is tried again after this
+READ_STUCK_AFTER = timedelta(hours=2)      # a read still marked "reading" this long after it started never finished (the server stopped it or ran out of memory)
+
+
 def read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime | None = None, use_ai: bool = True, ai_call: Any = None) -> str:
-    """Downloads and reads one document. Returns its new status."""
+    """Downloads and reads one document. Returns its new status. Marked "reading" first, so a read that never finishes shows as such; any failure is recorded on
+    the document with its reason (one bad document never stops the queue). Only NSE blocking stops the run, and puts the document back in the queue."""
     now = now or datetime.now(timezone.utc)
+    doc_id = doc.id
+    doc.status, doc.error, doc.fetched_at = "reading", None, now
+    db.commit()
+    try:
+        return _read_document(db, c, doc, now=now, use_ai=use_ai, ai_call=ai_call)
+    except NseBlocked:
+        db.rollback()
+        again = db.get(IpoDocument, doc_id)
+        if again is not None:
+            again.status = "pending"
+            db.commit()
+        raise
+    except Exception as exc:  # noqa: BLE001 - recorded on the document; the next document is still read
+        db.rollback()
+        logger.warning("ipo_document_read_failed kind=%s error_class=%s", doc.kind, type(exc).__name__)
+        again = db.get(IpoDocument, doc_id)
+        if again is None:
+            return "failed"
+        again.status, again.error, again.fetched_at = "failed", f"{type(exc).__name__}: {str(exc)[:200]}", now
+        db.commit()
+        return "failed"
+
+
+def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime, use_ai: bool, ai_call: Any) -> str:
     issue = db.get(IpoIssue, doc.issue_id)
     try:
         content = S.pdf(c, doc.url)
@@ -292,16 +321,60 @@ def _ofs_share(issue: IpoIssue | None) -> float | None:
     return round(float(issue.ofs_cr / total * 100), 1) if total > 0 else None
 
 
+KIND_ORDER = {"prospectus": 0, "rhp": 1, "drhp": 2}
+
+
+def release_stuck_reads(db: Session, *, now: datetime | None = None) -> int:
+    """Documents left "reading" by a read that never finished are marked failed with that reason (a live issue's are tried again later)."""
+    now = now or datetime.now(timezone.utc)
+    n = 0
+    for doc in db.scalars(select(IpoDocument).where(IpoDocument.status == "reading", IpoDocument.fetched_at < now - READ_STUCK_AFTER)):
+        doc.status, doc.error = "failed", "The last read did not finish (the server stopped it or ran out of memory)."
+        n += 1
+    if n:
+        db.commit()
+    return n
+
+
+def _live_filter(today: date) -> Any:
+    """Open issues, issues closed in the last 7 days (not listed yet) and upcoming issues opening within UPCOMING_DAYS (or with no date yet)."""
+    return or_(IpoIssue.status == "open",
+               and_(IpoIssue.status == "closed", IpoIssue.close_date >= today - timedelta(days=7)),
+               and_(IpoIssue.status == "upcoming", or_(IpoIssue.open_date.is_(None), IpoIssue.open_date <= today + timedelta(days=UPCOMING_DAYS))))
+
+
+def live_document_queue(db: Session, *, now: datetime | None = None) -> list[IpoDocument]:
+    """Offer documents of live mainboard issues waiting to be read, in reading order: open issues first, then just-closed, then upcoming; the red herring
+    prospectus or prospectus before a draft (a draft is skipped once the issue has one of those); waiting documents before ones that failed (tried again after
+    READ_RETRY_AFTER)."""
+    now = now or datetime.now(timezone.utc)
+    today = now_ist(now).date()
+    final = select(IpoDocument.issue_id).where(IpoDocument.kind.in_(("rhp", "prospectus")))
+    retry = and_(IpoDocument.status.in_(("failed", "unavailable")), or_(IpoDocument.fetched_at.is_(None), IpoDocument.fetched_at < now - READ_RETRY_AFTER))
+    q = (select(IpoDocument, IpoIssue.status).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id)
+         .where(IpoIssue.board == "mainboard", _live_filter(today), IpoDocument.kind.in_(tuple(KIND_ORDER)),
+                or_(IpoDocument.status == "pending", retry),
+                or_(IpoDocument.kind != "drhp", IpoDocument.issue_id.not_in(final))))
+    rows = db.execute(q).all()
+    rank = {"open": 0, "closed": 1, "upcoming": 2}
+    rows.sort(key=lambda r: (rank.get(r[1], 3), r[0].status != "pending", KIND_ORDER.get(r[0].kind, 9), -(r[0].filed_on or date.min).toordinal()))
+    return [r[0] for r in rows]
+
+
 def read_pending_documents(db: Session, c: PoliteNse, *, limit: int = 3, now: datetime | None = None, open_only: bool = False) -> dict[str, int]:
-    """Reads up to ``limit`` pending offer documents of mainboard issues, open and upcoming issues first, then the newest. ``open_only`` keeps to open, upcoming and
-    just-closed issues."""
-    out = {"read": 0, "failed": 0}
-    live = IpoIssue.status.in_(("open", "upcoming", "closed"))
-    q = select(IpoDocument).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id).where(IpoDocument.status == "pending", IpoIssue.board == "mainboard")
-    if open_only:
-        q = q.where(live, IpoDocument.kind != "allotment_notice")
-    q = q.order_by(live.desc(), IpoIssue.open_date.desc().nulls_last()).limit(limit)
-    for doc in list(db.scalars(q)):
+    """Reads up to ``limit`` offer documents in priority order: open issues, then just-closed, then upcoming (see live_document_queue). Without ``open_only``, the
+    rest of the budget goes to other pending documents of mainboard issues (allotment notices, newest issue first). Drafts of companies with no dates yet are
+    read separately (history.read_drafts), after these."""
+    now = now or datetime.now(timezone.utc)
+    out = {"read": 0, "failed": 0, "stuck": release_stuck_reads(db, now=now)}
+    todo = live_document_queue(db, now=now)[:limit]
+    if not open_only and len(todo) < limit:
+        live_ids = {d.id for d in todo}
+        q = (select(IpoDocument).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id)
+             .where(IpoDocument.status == "pending", IpoIssue.board == "mainboard", IpoDocument.kind != "drhp")
+             .order_by(IpoIssue.open_date.desc().nulls_last()).limit(limit))
+        todo += [d for d in db.scalars(q) if d.id not in live_ids][: limit - len(todo)]
+    for doc in todo:
         status = read_document(db, c, doc, now=now)
         out["read" if status == "read" else "failed"] += 1
     return out
@@ -609,6 +682,10 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     for card, i in zip(groups["listed"], lists["listed"], strict=True):
         snap = snaps.get(i.id)
         card["bid_source"] = snap.source if snap else None
+    states = document_states(db, [i.id for g in ("open", "upcoming") for i in lists[g] if i.id not in flags], now=now)
+    for g in ("open", "upcoming"):
+        for card, i in zip(groups[g], lists[g], strict=True):
+            card["document"] = states.get(i.id) if i.id not in flags else None
     last = db.scalar(select(IpoSubscriptionSnapshot.fetched_at).order_by(IpoSubscriptionSnapshot.fetched_at.desc()).limit(1))
     counts = {g: n for g, n in db.execute(select(IpoIssue.status, func.count()).where(IpoIssue.board == "mainboard").group_by(IpoIssue.status))}
     later = db.scalar(select(func.count()).select_from(IpoIssue).where(IpoIssue.status == "upcoming", IpoIssue.open_date > soon)) or 0
@@ -619,6 +696,36 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
                        "upcoming_days": UPCOMING_DAYS},
             "market": mood,
             "sources": {"nse_enabled": _nse_on(), "watch_enabled": _watch_on(), "last_bid_reading": last.isoformat() if last else None, "ai_reader": reader.ai_available()}, "disclaimer": DISCLAIMER}
+
+
+def document_states(db: Session, issue_ids: list[UUID], *, now: datetime | None = None) -> dict[UUID, dict[str, Any]]:
+    """For issues whose offer document has no reading yet: where it stands. "none" (no document on NSE's issue page yet), "queued" (with its place in the reading
+    order), "reading", or "failed" / "unavailable" with the reason and when it is tried again."""
+    if not issue_ids:
+        return {}
+    now = now or datetime.now(timezone.utc)
+    queue = [d.id for d in live_document_queue(db, now=now)]
+    docs: dict[UUID, list[IpoDocument]] = {}
+    for d in db.scalars(select(IpoDocument).where(IpoDocument.issue_id.in_(issue_ids), IpoDocument.kind.in_(tuple(KIND_ORDER)))):
+        docs.setdefault(d.issue_id, []).append(d)
+    out: dict[UUID, dict[str, Any]] = {}
+    for issue_id in issue_ids:
+        mine = sorted(docs.get(issue_id, []), key=lambda d: KIND_ORDER.get(d.kind, 9))
+        if not mine:
+            out[issue_id] = {"state": "none"}
+            continue
+        d = mine[0]
+        state: dict[str, Any] = {"state": "queued" if d.status == "pending" else d.status, "kind": d.kind}
+        if d.id in queue:
+            state["place"] = queue.index(d.id) + 1
+        if d.status in ("failed", "unavailable"):
+            state["reason"] = d.error
+            if d.fetched_at is not None:
+                state["retry_after"] = (store.utc(d.fetched_at) + READ_RETRY_AFTER).isoformat(timespec="minutes")
+        if d.status == "read":
+            state["state"] = "read_no_flags"      # read, but its reading is stored under an older reader version or holds nothing
+        out[issue_id] = state
+    return out
 
 
 def _pending_drafts() -> Any:
