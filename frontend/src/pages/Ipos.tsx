@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { apiRequest } from '../api';
-import { Banner, Button, Chip, EmptyState, Sheet, Tabs } from '../components/ui/kit';
+import { Banner, Button, Chip, EmptyState, Tabs } from '../components/ui/kit';
 import { formatIST } from '../lib/format';
 import './ipos.css';
 
@@ -31,8 +31,10 @@ type Detail = IpoCard & {
   by_day: ({ day: string } & NonNullable<Subscription>)[]; timeline: { what: string; date: string }[];
   documents: { kind: string; url: string; status: string; pages: number | null; error: string | null }[];
   analysis: { document_kind: string; built_at: string; ai_model: string | null; flags: Flag[]; key_points: KeyPoint[];
-    facts: { derived?: Record<string, number | boolean | string | null> }; changes_from_draft?: { what: string; draft: unknown; red_herring: unknown; page: number | null }[] } | null;
-  similar: { symbol: string | null; company_name: string; listing_date: string | null; qib: number | null; total: number | null; gain_close_pct: number | null }[];
+    facts: { derived?: Record<string, number | boolean | string | null>; financials?: Record<string, { values: Record<string, string>; page?: number | null }> }; changes_from_draft?: { what: string; draft: unknown; red_herring: unknown; page: number | null }[] } | null;
+  similar: { symbol: string | null; company_name: string; listing_date: string | null; qib: number | null; total: number | null; gain_close_pct: number | null;
+    sector?: string | null; industry?: string | null; match?: 'sector_and_demand' | 'demand' }[];
+  sector?: { sector: string; industry: string | null; basis: 'listed' | 'peers'; peers: string[] } | null;
   disclaimer: string;
 };
 
@@ -61,6 +63,26 @@ const title = (i: IpoCard) => i.symbol ?? i.company_name;
 let cache: PageResp | null = null;
 export function clearIposCache() { cache = null; }
 
+type Tone = 'apply' | 'small' | 'skip' | 'none';
+const toneOfVerdict = (v: Verdict | null): Tone => {
+  const k = v && !v.held_reason ? v.decision?.verdict : null;
+  return k === 'apply' ? 'apply' : k === 'apply_small' ? 'small' : k === 'skip' ? 'skip' : 'none';
+};
+const todayIST = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+const num = (v: string | null | undefined) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+const gainTone = (v: number | null | undefined) => (v == null ? '' : v > 0 ? 'ipo-up' : v < 0 ? 'ipo-down' : '');
+const barTone = (t: number) => (t < 1 ? 'ipo-weak' : t < 3 ? 'ipo-mid' : 'ipo-strong');
+
+/** Ring with the chance of listing higher. The number sits in its own nodes so "81%" is read once, from the facts below it. */
+function Ring({ p, tone, size = 'md' }: { p: number | null; tone: Tone; size?: 'md' | 'lg' }) {
+  const v = p === null ? null : Math.round(p * 100);
+  return (
+    <div className={`ipo-ring ipo-ring-${tone} ipo-ring-${size}`} style={{ '--p': v ?? 0 } as CSSProperties} aria-hidden="true">
+      <b>{v === null ? dash : v}{v === null ? null : <small>%</small>}</b>
+    </div>
+  );
+}
+
 export function IposPage() {
   const [data, setData] = useState<PageResp | null>(cache);
   const [error, setError] = useState<unknown>(null);
@@ -68,6 +90,7 @@ export function IposPage() {
   const [selected, setSelected] = useState<IpoCard | null>(null);
   const load = useCallback(() => { setError(null); apiRequest<PageResp>('/ipos').then((r) => { cache = r; setData(r); }).catch((e: unknown) => setError(e)); }, []);
   useEffect(() => { if (!cache) load(); }, [load]);
+  const changeTab = (t: string) => { setSelected(null); setTab(t); };
 
   const g = data?.groups;
   const tabs = [
@@ -77,6 +100,7 @@ export function IposPage() {
   if (error && !data) return <EmptyState action={<Button size="sm" onClick={load}>Retry</Button>}>{error instanceof Error ? error.message : 'The IPO page could not be loaded.'}</EmptyState>;
   if (!data) return <p role="status" aria-busy="true">Loading IPOs…</p>;
   const learning = data.model.state !== 'passed';
+  const detail = selected ? <IpoDetail key={selected.id} id={selected.id} onClose={() => setSelected(null)} /> : null;
   return (
     <section aria-label="IPOs" className="ipo-page">
       <header className="ipo-head">
@@ -86,19 +110,52 @@ export function IposPage() {
       </header>
       {!data.sources.nse_enabled && <Banner tone="info">Exchange reading is switched off on the server, so the lists only change when the history build runs.</Banner>}
       {data.sources.nse_enabled && data.sources.watch_enabled === false && <Banner tone="info">The IPO watch is switched off on the server (IPO_WATCH_ENABLED), so open issues are only read when the refresh script runs.</Banner>}
-      {learning && <Banner tone="caution">The model has not passed its yearly tests yet. Verdicts below are for reading only and are labelled that way.</Banner>}
-      <Tabs label="IPO lists" items={tabs} active={tab} onChange={setTab} />
-      {tab === 'open' && (g!.open.length ? <div className="ipo-grid">{g!.open.map((i) => <OpenCard key={i.id} issue={i} onOpen={() => setSelected(i)} />)}</div>
-        : <EmptyState>No mainboard issue is open for bidding right now.</EmptyState>)}
-      {tab === 'upcoming' && <SimpleList rows={g!.upcoming} empty="No upcoming mainboard issue is stored." onOpen={setSelected} cols={['Opens', 'Price band', 'Size']}
-        cells={(i) => [day(i.open_date), band(i), crore(i.size_cr)]} />}
-      {tab === 'drhp_filed' && <SimpleList rows={g!.drhp_filed} empty="No draft offer document is stored yet." onOpen={setSelected} cols={['Document flags', 'Size']}
-        cells={(i) => [flagText(i), crore(i.size_cr)]} />}
+      {learning && <p className="ipo-note">The model has not passed its yearly tests yet. Verdicts below are for reading only and are labelled that way.</p>}
+      <Tabs label="IPO lists" items={tabs} active={tab} onChange={changeTab} />
+      {tab === 'open' && (g!.open.length ? (
+        <>
+          <OpenTiles open={g!.open} listed={g!.listed} />
+          <div className="ipo-grid">{g!.open.map((i) => <OpenCard key={i.id} issue={i} selected={selected?.id === i.id} onOpen={() => setSelected(selected?.id === i.id ? null : i)} />)}</div>
+          {detail}
+        </>
+      ) : <EmptyState>No mainboard issue is open for bidding right now.</EmptyState>)}
+      {tab !== 'open' && tab !== 'model' && detail}
+      {tab === 'upcoming' && <Panel title="Upcoming issues" note="price band set, bidding not open">
+        <SimpleList label="Upcoming issues" rows={g!.upcoming} empty="No upcoming mainboard issue is stored." onOpen={setSelected} cols={['Opens', 'Price band', 'Issue size', 'Anchor']}
+          cells={(i) => [day(i.open_date), band(i), crore(i.size_cr), crore(i.anchor_cr)]} />
+        <p className="ui-muted ipo-small">An early view uses the documents and the market only. It changes once the anchor book is out and bidding starts.</p></Panel>}
+      {tab === 'drhp_filed' && <Panel title="Draft offer documents filed with SEBI" note={`${data.totals?.drhp_filed ?? g!.drhp_filed.length} awaiting dates`}>
+        <SimpleList label="DRHP filed" rows={g!.drhp_filed} empty="No draft offer document is stored yet." onOpen={setSelected} cols={['Issue size']} cells={(i) => [crore(i.size_cr)]} />
+        <p className="ui-muted ipo-small">A DRHP is a draft. Numbers and the issue size can change in the RHP, so these get no verdict, only the key points.</p></Panel>}
       {tab === 'listed' && <TrackRecord rows={g!.listed} onOpen={setSelected} />}
       {tab === 'model' && <ModelPanel model={data.model} />}
       <p className="ui-muted ipo-disclaimer">{data.disclaimer} A number that is not stored shows as {dash}.</p>
-      <Sheet open={selected !== null} onClose={() => setSelected(null)} title={selected ? `${title(selected)} · ${selected.company_name}` : ''}>{selected && <IpoDetail id={selected.id} />}</Sheet>
     </section>
+  );
+}
+
+function Panel({ title: t, note, children }: { title: string; note?: string; children: ReactNode }) {
+  return <section className="ipo-sec" aria-label={t}><div className="ipo-sech"><h2>{t}</h2>{note && <span className="ipo-cnt">{note}</span>}</div>{children}</section>;
+}
+
+function Tile({ value, label, sub, tone = '' }: { value: string; label: string; sub?: string; tone?: string }) {
+  return <div className="ipo-tile"><b className={tone}>{value}</b><span>{label}</span>{sub && <small>{sub}</small>}</div>;
+}
+
+function OpenTiles({ open, listed }: { open: IpoCard[]; listed: IpoCard[] }) {
+  const count = (t: Tone) => open.filter((i) => toneOfVerdict(i.verdict) === t).length;
+  const recent = [...listed].filter((r) => r.outcome?.gain_close_pct != null && r.listing_date).sort((a, b) => (b.listing_date! > a.listing_date! ? 1 : -1)).slice(0, 10);
+  const avg = recent.length ? recent.reduce((a, r) => a + (r.outcome!.gain_close_pct as number), 0) / recent.length : null;
+  const next = open.map((i) => i.close_date).filter((d): d is string => !!d).sort()[0] ?? null;
+  return (
+    <div className="ipo-tiles">
+      <Tile value={String(count('apply'))} label="Apply" sub="model and bids agree" tone="ipo-up" />
+      <Tile value={String(count('small'))} label="Apply small" sub="one lot, spare cash only" tone="ipo-amber" />
+      <Tile value={String(count('skip'))} label="Skip" sub="weak demand or red flags" tone="ipo-down" />
+      <Tile value={String(count('none'))} label="No verdict yet" sub="needs bids and a trained model" />
+      <Tile value={pct(avg, true)} label={`Last ${recent.length || 10} listings`} sub="average listing-day close" tone={gainTone(avg)} />
+      <Tile value={next ? day(next) : dash} label="Next bidding close" sub={next === todayIST() ? 'today' : 'last day of bidding'} />
+    </div>
   );
 }
 
@@ -108,42 +165,57 @@ function flagText(i: IpoCard): string {
   return `${red} red · ${amber} amber · ${good} good`;
 }
 
-export function VerdictBlock({ v }: { v: Verdict | null }) {
+function FlagChips({ counts }: { counts: IpoCard['flag_counts'] }) {
+  if (!counts) return <span className="ipo-pill">Document not read yet</span>;
+  return (<>
+    <span className={`ipo-pill ${counts.red ? 'ipo-pill-red' : ''}`}>{counts.red} red {counts.red === 1 ? 'flag' : 'flags'}</span>
+    <span className={`ipo-pill ${counts.amber ? 'ipo-pill-amber' : ''}`}>{counts.amber} amber</span>
+    <span className={`ipo-pill ${counts.good ? 'ipo-pill-green' : ''}`}>{counts.good} good</span>
+  </>);
+}
+
+export function VerdictBlock({ v, big = false }: { v: Verdict | null; big?: boolean }) {
   if (!v) return null;
-  if (v.held_reason) return <div className="ipo-verdict ipo-held" role="status"><strong>No verdict</strong><span>{v.held_reason}</span></div>;
+  if (v.held_reason) return <div className="ipo-verdict ipo-verdict-none" role="status"><strong>No verdict</strong><span>{v.held_reason}</span></div>;
   const d = v.decision;
   const meta = d?.verdict ? VERDICT[d.verdict] : null;
+  const tone = toneOfVerdict(v);
   return (
-    <div className="ipo-verdict">
+    <div className={`ipo-verdict ipo-verdict-${tone}`}>
       <div className="ipo-verdict-top">
-        {meta ? <Chip tone={meta.tone}>{meta.label}</Chip> : <Chip tone="neutral">No verdict</Chip>}
-        {v.model_state !== 'passed' && meta && <Chip tone="caution" title="The model has not passed its yearly tests">For reading only</Chip>}
-        {v.early && <Chip tone="info" title="Final bids arrive after 3 PM IST on the last day">Early reading</Chip>}
+        <div className="ipo-chips">
+          {meta ? <Chip tone={meta.tone}>{meta.label}</Chip> : <Chip tone="neutral">No verdict</Chip>}
+          {v.model_state !== 'passed' && meta && <Chip tone="caution" title="The model has not passed its yearly tests">For reading only</Chip>}
+          {v.early && <Chip tone="info" title="Final bids arrive after 3 PM IST on the last day">Early reading</Chip>}
+        </div>
+        {big && <Ring p={v.p_higher} tone={tone} size="lg" />}
       </div>
-      <dl className="ipo-facts">
-        <div><dt>Chance of listing higher</dt><dd>{v.p_higher === null ? dash : `${Math.round(v.p_higher * 100)}%`}</dd></div>
-        <div><dt>Expected listing gain</dt><dd>{pct(v.expected_gain_pct, true)}</dd></div>
-        <div><dt>Retail allotment chance</dt><dd>{d?.allotment_chance == null ? dash : `${Math.round(d.allotment_chance * 100)}%`}</dd></div>
-        <div><dt>Expected value per lot</dt><dd>{rupees(d?.expected_value)}</dd></div>
-      </dl>
+      <ul className="ipo-keys">
+        <li><small>Chance of listing higher</small><b>{v.p_higher === null ? dash : `${Math.round(v.p_higher * 100)}%`}</b></li>
+        <li><small>Expected listing gain</small><b className={gainTone(v.expected_gain_pct)}>{pct(v.expected_gain_pct, true)}</b></li>
+        <li><small>Retail allotment chance</small><b>{d?.allotment_chance == null ? dash : `${Math.round(d.allotment_chance * 100)}%`}</b></li>
+        <li><small>Expected value per lot</small><b className={gainTone(num(d?.expected_value))}>{rupees(d?.expected_value)}</b></li>
+        {big && <li><small>Money blocked per lot</small><b>{rupees(v.lot_value)}</b></li>}
+      </ul>
       {d && d.reasons.length > 0 && <ul className="ipo-reasons">{d.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
-      {v.rule && <p className="ui-muted">{v.rule.text}</p>}
+      {!d && !v.held_reason && <p className="ipo-small">No model score yet: it needs the category bids and a trained model.</p>}
+      {v.rule && <p className={`ipo-small ${v.rule.passes ? 'ipo-up' : 'ui-muted'}`}>{v.rule.text}</p>}
     </div>
   );
 }
 
-export function CategoryBars({ sub }: { sub: Subscription }) {
-  if (!sub) return <p className="ui-muted">No category bids stored yet.</p>;
-  const rows = CAT_ROWS.filter(([k]) => sub.categories[k] !== undefined);
+export function CategoryBars({ sub, compact = false }: { sub: Subscription; compact?: boolean }) {
+  if (!sub) return <p className="ui-muted ipo-small">No category bids stored yet.</p>;
+  const rows = CAT_ROWS.filter(([k]) => sub.categories[k] !== undefined && (!compact || !['bnii', 'snii'].includes(k)));
   const max = Math.max(1, ...rows.map(([k]) => sub.categories[k]?.times ?? 0));
   return (
     <div className="ipo-bars" role="table" aria-label="Times subscribed by category">
       {rows.map(([k, label]) => {
         const t = sub.categories[k]?.times;
         return (
-          <div role="row" key={k} className={k === 'total' ? 'ipo-bar ipo-bar-total' : 'ipo-bar'}>
+          <div role="row" key={k} className={`ipo-bar${k === 'total' ? ' ipo-bar-total' : ''}${label.startsWith('  ') ? ' ipo-bar-sub' : ''}`}>
             <span role="cell" className="ipo-bar-label">{label.trim()}</span>
-            <span role="cell" className="ipo-bar-track">{t != null && <i ref={(el) => el?.style.setProperty('--w', `${Math.max(2, (Math.log1p(t) / Math.log1p(max)) * 100)}%`)} />}</span>
+            <span role="cell" className="ipo-bar-track">{t != null && <i className={barTone(t)} style={{ width: `${Math.max(2, (Math.log1p(t) / Math.log1p(max)) * 100)}%` }} />}</span>
             <span role="cell" className="ipo-bar-value">{times(t)}</span>
           </div>
         );
@@ -153,141 +225,263 @@ export function CategoryBars({ sub }: { sub: Subscription }) {
   );
 }
 
-function OpenCard({ issue: i, onOpen }: { issue: IpoCard; onOpen: () => void }) {
+function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: boolean; onOpen: () => void }) {
+  const tone = toneOfVerdict(i.verdict);
   return (
-    <article className="ui-card ipo-card" aria-label={`${title(i)} IPO`}>
-      <header><h3>{title(i)}</h3><span className="ui-muted">{i.company_name}</span></header>
+    <article className={`ipo-card ipo-card-${tone}${selected ? ' ipo-card-on' : ''}`} aria-label={`${title(i)} IPO`}>
+      <header>
+        <div><h3>{title(i)}</h3><span className="ui-muted ipo-small">{i.company_name} · bidding {day(i.open_date)} to {day(i.close_date)}</span></div>
+        <Ring p={i.verdict?.held_reason ? null : i.verdict?.p_higher ?? null} tone={tone} />
+      </header>
       <dl className="ipo-facts">
         <div><dt>Price band</dt><dd>{band(i)}</dd></div>
         <div><dt>Lot</dt><dd>{i.lot_size ?? dash}{i.lot_size ? ' shares' : ''}</dd></div>
         <div><dt>Issue size</dt><dd>{crore(i.size_cr)}</dd></div>
         <div><dt>Anchor</dt><dd>{crore(i.anchor_cr)}</dd></div>
-        <div><dt>Bidding</dt><dd>{day(i.open_date)} to {day(i.close_date)}</dd></div>
       </dl>
       <VerdictBlock v={i.verdict} />
       <CategoryBars sub={i.subscription} />
-      {i.top_flags.length > 0 ? <ul className="ipo-flags">{i.top_flags.map((f) => <li key={f.code} className={`ipo-flag ipo-flag-${f.level}`}>{f.text}</li>)}</ul>
-        : <p className="ui-muted">{i.flag_counts ? 'The document reader found no flags.' : 'The offer document has not been read yet.'}</p>}
-      <Button variant="primary" size="sm" onClick={onOpen}>Open full analysis</Button>
+      <div className="ipo-chips"><FlagChips counts={i.flag_counts} /></div>
+      {i.top_flags.length > 0 && <ul className="ipo-flags">{i.top_flags.map((f) => <FlagRow key={f.code} f={f} />)}</ul>}
+      {i.flag_counts && i.top_flags.length === 0 && <p className="ui-muted ipo-small">The document reader found no flags.</p>}
+      <Button variant={selected ? 'secondary' : 'primary'} size="sm" onClick={onOpen} aria-expanded={selected}>{selected ? 'Hide full analysis' : 'Open full analysis'}</Button>
     </article>
   );
 }
 
-function SimpleList({ rows, cols, cells, empty, onOpen }: { rows: IpoCard[]; cols: string[]; cells: (i: IpoCard) => string[]; empty: string; onOpen: (i: IpoCard) => void }) {
+function FlagRow({ f }: { f: Flag }) {
+  return <li className="ipo-flag"><span className={`ipo-dot ipo-dot-${f.level}`} aria-label={`${f.level} flag`} /><span>{f.text}</span>{f.page ? <span className="ipo-pg">p. {f.page}</span> : <span />}</li>;
+}
+
+function SimpleList({ label, rows, cols, cells, empty, onOpen }: { label: string; rows: IpoCard[]; cols: string[]; cells: (i: IpoCard) => string[]; empty: string; onOpen: (i: IpoCard) => void }) {
   if (!rows.length) return <EmptyState>{empty}</EmptyState>;
   return (
-    <table className="ipo-table"><thead><tr><th>Company</th>{cols.map((c) => <th key={c}>{c}</th>)}<th aria-label="Open" /></tr></thead>
-      <tbody>{rows.map((i) => <tr key={i.id}><td><strong>{title(i)}</strong> <span className="ui-muted">{i.symbol ? i.company_name : ''}</span></td>
-        {cells(i).map((c, n) => <td key={cols[n]}>{c}</td>)}<td><Button variant="ghost" size="sm" onClick={() => onOpen(i)}>Details</Button></td></tr>)}</tbody></table>
+    <div className="ipo-scroll">
+      <table className="ipo-table" aria-label={label}><thead><tr><th>Company</th>{cols.map((c) => <th key={c}>{c}</th>)}<th>Document</th><th aria-label="Open" /></tr></thead>
+        <tbody>{rows.map((i) => <tr key={i.id}><td className="ipo-name"><strong>{title(i)}</strong> <span className="ui-muted">{i.symbol ? i.company_name : ''}</span></td>
+          {cells(i).map((c, n) => <td key={cols[n]}>{c}</td>)}
+          <td><span className="ipo-chips"><FlagChips counts={i.flag_counts} /></span></td>
+          <td><Button variant="ghost" size="sm" onClick={() => onOpen(i)}>Details</Button></td></tr>)}</tbody></table>
+    </div>
   );
 }
 
 function TrackRecord({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) => void }) {
   const summary = useMemo(() => {
     const gains = rows.map((r) => r.outcome?.gain_close_pct).filter((v): v is number => v !== null && v !== undefined);
-    return gains.length ? { n: gains.length, up: gains.filter((x) => x > 0).length, mean: gains.reduce((a, b) => a + b, 0) / gains.length } : null;
+    if (!gains.length) return null;
+    const sorted = [...gains].sort((a, b) => a - b);
+    const mid = sorted.length / 2;
+    return { n: gains.length, up: gains.filter((x) => x > 0).length, mean: gains.reduce((a, b) => a + b, 0) / gains.length,
+      median: sorted.length % 2 ? sorted[Math.floor(mid)] : (sorted[mid - 1] + sorted[mid]) / 2 };
   }, [rows]);
   if (!rows.length) return <EmptyState>No listed issue is stored yet. The history build on the server fills this list.</EmptyState>;
   const adjusted = rows.filter((r) => r.outcome?.note).length;
   return (
-    <>
-      {summary && <p role="status">{summary.up} of {summary.n} listed above the issue price at the first day's close; average {pct(summary.mean, true)}.</p>}
-      {adjusted > 0 && <p className="ui-muted">{adjusted} listing {adjusted === 1 ? 'day is' : 'days are'} not shown: the stored daily prices for {adjusted === 1 ? 'that stock are' : 'those stocks are'} adjusted for a later split or bonus.</p>}
-      <table className="ipo-table" aria-label="Track record"><thead><tr><th>Company</th><th>Listed</th><th>Issue price</th><th>QIB</th><th>Total</th><th>Listing-day close</th><th>Gain at close</th><th aria-label="Open" /></tr></thead>
-        <tbody>{rows.map((i) => {
-          const s = i.subscription?.categories ?? {};
-          const g = i.outcome?.gain_close_pct;
-          return (<tr key={i.id}><td><strong>{title(i)}</strong></td><td>{i.outcome?.withdrawn ? 'Withdrawn' : day(i.listing_date)}</td><td>{rupees(i.issue_price)}</td>
-            <td>{times(s.qib?.times)}</td><td>{times(s.total?.times)}</td><td title={i.outcome?.note ?? undefined}>{rupees(i.outcome?.listing_close)}</td>
-            <td className={g == null ? '' : g > 0 ? 'ipo-up' : 'ipo-down'}>{pct(g, true)}</td><td><Button variant="ghost" size="sm" onClick={() => onOpen(i)}>Details</Button></td></tr>);
-        })}</tbody></table>
-    </>
+    <Panel title="How listed IPOs did" note={`${rows.length} mainboard listings`}>
+      {summary && <div className="ipo-tiles">
+        <Tile value={`${Math.round((summary.up / summary.n) * 100)}%`} label="Listed above issue price" sub={`${summary.up} of ${summary.n}`} tone="ipo-up" />
+        <Tile value={pct(summary.mean, true)} label="Average listing-day close" sub={`median ${pct(summary.median, true)}`} tone={gainTone(summary.mean)} />
+      </div>}
+      {summary && <p role="status" className="ipo-small">{summary.up} of {summary.n} listed above the issue price at the first day's close; average {pct(summary.mean, true)}.</p>}
+      {adjusted > 0 && <p className="ui-muted ipo-small">{adjusted} listing {adjusted === 1 ? 'day is' : 'days are'} not shown: the stored daily prices for {adjusted === 1 ? 'that stock are' : 'those stocks are'} adjusted for a later split or bonus.</p>}
+      <div className="ipo-scroll">
+        <table className="ipo-table" aria-label="Track record"><thead><tr><th>Company</th><th>Listed</th><th>Issue ₹</th><th>QIB</th><th>NII</th><th>Retail</th><th>Total</th><th>Listing-day close</th><th>Gain at close</th><th>30 days</th><th aria-label="Open" /></tr></thead>
+          <tbody>{rows.map((i) => {
+            const s = i.subscription?.categories ?? {};
+            const g = i.outcome?.gain_close_pct;
+            const c30 = num(i.outcome?.day30_close); const ip = num(i.issue_price);
+            const g30 = c30 !== null && ip ? ((c30 - ip) / ip) * 100 : null;
+            return (<tr key={i.id}><td className="ipo-name"><strong>{title(i)}</strong></td><td>{i.outcome?.withdrawn ? 'Withdrawn' : day(i.listing_date)}</td><td>{rupees(i.issue_price)}</td>
+              <td>{times(s.qib?.times)}</td><td>{times(s.nii?.times)}</td><td>{times(s.retail?.times)}</td><td>{times(s.total?.times)}</td>
+              <td title={i.outcome?.note ?? undefined}>{rupees(i.outcome?.listing_close)}</td>
+              <td className={gainTone(g)}>{pct(g, true)}</td><td className={gainTone(g30)}>{pct(g30, true)}</td>
+              <td><Button variant="ghost" size="sm" onClick={() => onOpen(i)}>Details</Button></td></tr>);
+          })}</tbody></table>
+      </div>
+    </Panel>
   );
 }
 
 export function ModelPanel({ model }: { model: ModelCard }) {
   const years = model.validation?.years ?? [];
+  const tested = years.filter((y) => y.status === 'tested');
+  const weights = (model.weights ?? []).slice(0, 10);
+  const wsum = weights.reduce((a, w) => a + Math.abs(w.weight), 0) || 1;
   return (
     <section aria-label="IPO model" className="ipo-model">
-      <h3>{STATE[model.state] ?? model.state}</h3>
-      {model.reason && <p>{model.reason}</p>}
-      {model.validation?.reason && model.validation.reason !== model.reason && <p className="ui-muted">{model.validation.reason}</p>}
-      <p className="ui-muted">{model.version ?? ''}{model.built_at ? ` · built ${formatIST(model.built_at)}` : ''}{model.rows != null ? ` · ${model.rows} listed issues, ${model.listed_higher ?? 0} listed higher` : ''}
-        {model.data_range ? ` · ${day(model.data_range.from)} to ${day(model.data_range.to)}` : ''}</p>
-      <p className="ui-muted">To pass, the model must reach an AUC of at least 0.70 and beat the simple rule (QIB at least 10x and total at least 5x) in each test year, trained only on earlier years.</p>
-      {years.length > 0 && (
-        <table className="ipo-table" aria-label="Test years"><thead><tr><th>Year</th><th>Issues tested</th><th>Model AUC</th><th>Rule AUC</th><th>Apply picks</th><th>Picks listed higher</th><th>Avg gain of picks</th><th>Avg gain of all</th><th>Result</th></tr></thead>
-          <tbody>{years.map((y) => (y.status !== 'tested'
-            ? <tr key={y.year}><td>{y.year}</td><td colSpan={8} className="ui-muted">Too few issues to test ({y.test_rows} in the year, {y.train_rows} before it)</td></tr>
-            : <tr key={y.year}><td>{y.year}</td><td>{y.test_rows}</td><td>{y.auc?.toFixed(2) ?? dash}</td><td>{y.rule_auc?.toFixed(2) ?? dash}</td><td>{y.apply_picks ?? dash}</td>
-              <td>{y.apply_hit_rate == null ? dash : `${Math.round(y.apply_hit_rate * 100)}%`}</td><td>{pct(y.apply_mean_gain_pct, true)}</td><td>{pct(y.all_mean_gain_pct, true)}</td>
-              <td>{y.passed ? <Chip tone="positive">Pass</Chip> : <Chip tone="negative">Fail</Chip>}</td></tr>))}</tbody></table>
-      )}
-      {model.weights && model.weights.length > 0 && (
-        <details><summary>What the model leans on</summary>
-          <ul className="ipo-weights">{model.weights.slice(0, 10).map((w) => <li key={w.feature}>{FEATURE_WORDS[w.feature] ?? w.feature.replace(/_/g, ' ')}: {w.weight > 0 ? 'raises' : 'lowers'} the chance ({w.weight.toFixed(2)})</li>)}</ul>
-        </details>
-      )}
+      <Panel title={STATE[model.state] ?? model.state} note={`${model.version ?? ''}${model.built_at ? ` · built ${formatIST(model.built_at)}` : ''}`}>
+        <div className="ipo-tiles">
+          <Tile value={model.rows != null ? String(model.rows) : dash} label="Past IPOs learned from" sub={model.data_range ? `${day(model.data_range.from)} to ${day(model.data_range.to)}` : undefined} />
+          <Tile value={model.listed_higher != null ? String(model.listed_higher) : dash} label="Of those, listed higher" />
+          <Tile value={tested.length ? `${tested.filter((y) => y.passed).length} of ${tested.length}` : dash} label="Test years passed" sub="all must pass to leave learning mode" tone={tested.length && tested.every((y) => y.passed) ? 'ipo-up' : 'ipo-amber'} />
+        </div>
+        {model.reason && <p>{model.reason}</p>}
+        {model.validation?.reason && model.validation.reason !== model.reason && <p className="ui-muted">{model.validation.reason}</p>}
+        <p className="ui-muted ipo-small">To pass, the model must reach an AUC of at least 0.70 and beat the simple rule (QIB at least 10x and total at least 5x) in each test year, trained only on earlier years.</p>
+      </Panel>
+      <div className="ipo-cols">
+        {years.length > 0 && (
+          <Panel title="Tested year by year" note="trained only on earlier years">
+            <div className="ipo-scroll">
+              <table className="ipo-table" aria-label="Test years"><thead><tr><th>Year</th><th>Issues tested</th><th>Model AUC</th><th>Rule AUC</th><th>Apply picks</th><th>Picks listed higher</th><th>Avg gain of picks</th><th>Avg gain of all</th><th>Result</th></tr></thead>
+                <tbody>{years.map((y) => (y.status !== 'tested'
+                  ? <tr key={y.year}><td>{y.year}</td><td colSpan={8} className="ui-muted">Too few issues to test ({y.test_rows} in the year, {y.train_rows} before it)</td></tr>
+                  : <tr key={y.year}><td>{y.year}</td><td>{y.test_rows}</td><td>{y.auc?.toFixed(2) ?? dash}</td><td>{y.rule_auc?.toFixed(2) ?? dash}</td><td>{y.apply_picks ?? dash}</td>
+                    <td>{y.apply_hit_rate == null ? dash : `${Math.round(y.apply_hit_rate * 100)}%`}</td><td className={gainTone(y.apply_mean_gain_pct)}>{pct(y.apply_mean_gain_pct, true)}</td><td className={gainTone(y.all_mean_gain_pct)}>{pct(y.all_mean_gain_pct, true)}</td>
+                    <td>{y.passed ? <Chip tone="positive">Pass</Chip> : <Chip tone="negative">Fail</Chip>}</td></tr>))}</tbody></table>
+            </div>
+          </Panel>
+        )}
+        {weights.length > 0 && (
+          <Panel title="What moves the call most" note="share of the model's weight">
+            <div className="ipo-bars">{weights.map((w) => (
+              <div key={w.feature} className="ipo-bar ipo-bar-wide"><span className="ipo-bar-label">{FEATURE_WORDS[w.feature] ?? w.feature.replace(/_/g, ' ')} · {w.weight > 0 ? 'raises' : 'lowers'}</span>
+                <span className="ipo-bar-track"><i className={w.weight > 0 ? 'ipo-strong' : 'ipo-weak'} style={{ width: `${(Math.abs(w.weight) / wsum) * 100}%` }} /></span>
+                <span className="ipo-bar-value">{Math.round((Math.abs(w.weight) / wsum) * 100)}%</span></div>))}</div>
+          </Panel>
+        )}
+      </div>
     </section>
   );
 }
 
-function IpoDetail({ id }: { id: string }) {
-  const [d, setD] = useState<Detail | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const fetchDetail = useCallback(() => { setError(null); setD(null); apiRequest<Detail>(`/ipos/${encodeURIComponent(id)}`).then(setD).catch((e: unknown) => setError(e)); }, [id]);
-  useEffect(() => { fetchDetail(); }, [fetchDetail]);
-  if (error) return <EmptyState action={<Button size="sm" onClick={fetchDetail}>Retry</Button>}>{error instanceof Error ? error.message : 'The detail could not be loaded.'}</EmptyState>;
-  if (!d) return <p role="status" aria-busy="true">Loading…</p>;
-  const derived = d.analysis?.facts?.derived ?? {};
+const DAY_CATS: [string, string][] = [['qib', 'QIB'], ['nii', 'NII'], ['retail', 'Retail'], ['total', 'Total']];
+
+function ByDay({ rows }: { rows: Detail['by_day'] }) {
+  const last = rows.slice(-4);
+  const max = Math.max(1, ...last.flatMap((r) => DAY_CATS.map(([k]) => r.categories[k]?.times ?? 0)));
   return (
-    <div className="ipo-detail">
-      <dl className="ipo-facts">
-        <div><dt>Price band</dt><dd>{band(d)}</dd></div><div><dt>Lot</dt><dd>{d.lot_size ?? dash}</dd></div><div><dt>Issue size</dt><dd>{crore(d.size_cr)}</dd></div>
-        <div><dt>Anchor</dt><dd>{crore(d.anchor_cr)}</dd></div>
-        {d.timeline.map((t) => <div key={t.what}><dt>{t.what}</dt><dd>{day(t.date)}</dd></div>)}
-      </dl>
-      <VerdictBlock v={d.verdict} />
-      <h4>Bids by category</h4>
-      <CategoryBars sub={d.subscription} />
-      {d.by_day.length > 1 && (
-        <table className="ipo-table" aria-label="Bids by day"><thead><tr><th>Day</th><th>QIB</th><th>NII</th><th>Retail</th><th>Total</th></tr></thead>
-          <tbody>{d.by_day.map((r) => <tr key={r.day}><td>{day(r.day)}</td><td>{times(r.categories.qib?.times)}</td><td>{times(r.categories.nii?.times)}</td><td>{times(r.categories.retail?.times)}</td><td>{times(r.categories.total?.times)}</td></tr>)}</tbody></table>
-      )}
-      <h4>Offer document</h4>
-      {d.analysis ? (
-        <>
-          <p className="ui-muted">Read from the {d.analysis.document_kind.toUpperCase()} on {formatIST(d.analysis.built_at)}{d.analysis.ai_model ? `; answers checked against the page they quote (${d.analysis.ai_model})` : '; numbers read by code only'}.</p>
-          <dl className="ipo-facts">
-            <div><dt>Revenue growth a year</dt><dd>{pct(derived.revenue_cagr_pct as number | null)}</dd></div>
-            <div><dt>Profit margin (latest)</dt><dd>{pct(derived.pat_margin_pct as number | null)}</dd></div>
-            <div><dt>Return on net worth</dt><dd>{pct(derived.roe_pct as number | null)}</dd></div>
-            <div><dt>Debt to net worth</dt><dd>{derived.debt_to_net_worth == null ? dash : String(derived.debt_to_net_worth)}</dd></div>
-            <div><dt>Issue P/E</dt><dd>{derived.issue_pe == null ? dash : String(derived.issue_pe)}</dd></div>
-          </dl>
-          {d.analysis.flags.length > 0 && <ul className="ipo-flags">{d.analysis.flags.map((f) => <li key={f.code} className={`ipo-flag ipo-flag-${f.level}`}>{f.text}{f.page ? <span className="ui-muted"> (page {f.page})</span> : null}</li>)}</ul>}
-          {d.analysis.key_points.length > 0 && (
-            <details open><summary>Key points ({d.analysis.key_points.length})</summary>
-              <ul className="ipo-points">{d.analysis.key_points.map((k) => <li key={k.id}><strong>{k.question}</strong><span>{k.summary}</span>
-                {k.quote && <blockquote>“{k.quote}”{k.page ? ` (page ${k.page})` : ''}</blockquote>}</li>)}</ul></details>
-          )}
-          {d.analysis.changes_from_draft && d.analysis.changes_from_draft.length > 0 && (
-            <details><summary>Changes from the draft ({d.analysis.changes_from_draft.length})</summary>
-              <ul>{d.analysis.changes_from_draft.map((c) => <li key={c.what}>{c.what.replace(/[._]/g, ' ')}: {String(c.draft ?? dash)} → {String(c.red_herring ?? dash)}</li>)}</ul></details>
-          )}
-        </>
-      ) : <p className="ui-muted">{d.documents.length ? 'The offer document is stored but has not been read yet.' : 'No offer document is stored for this issue yet.'}</p>}
-      {d.documents.length > 0 && <ul className="ipo-docs">{d.documents.map((x) => <li key={x.url}><a href={x.url} target="_blank" rel="noreferrer noopener">{x.kind.toUpperCase()}</a>
-        <span className="ui-muted"> {x.status}{x.pages ? ` · ${x.pages} pages` : ''}</span></li>)}</ul>}
-      {d.similar.length > 0 && (
-        <>
-          <h4>Similar past issues</h4>
-          <table className="ipo-table" aria-label="Similar past issues"><thead><tr><th>Company</th><th>Listed</th><th>QIB</th><th>Total</th><th>Gain at close</th></tr></thead>
-            <tbody>{d.similar.map((s) => <tr key={`${s.symbol}-${s.listing_date}`}><td>{s.symbol ?? s.company_name}</td><td>{day(s.listing_date)}</td><td>{times(s.qib)}</td><td>{times(s.total)}</td>
-              <td className={s.gain_close_pct == null ? '' : s.gain_close_pct > 0 ? 'ipo-up' : 'ipo-down'}>{pct(s.gain_close_pct, true)}</td></tr>)}</tbody></table>
-        </>
-      )}
-      <p className="ui-muted ipo-disclaimer">{d.disclaimer}</p>
+    <div className="ipo-days" role="table" aria-label="Bids by day">
+      <div role="row" className="ipo-day ipo-day-head"><span role="columnheader" />{last.map((r) => <span role="columnheader" key={r.day}>{day(r.day).replace(/ \d{4}$/, '')}</span>)}</div>
+      {DAY_CATS.map(([k, label]) => (
+        <div role="row" key={k} className="ipo-day">
+          <span role="rowheader" className="ui-muted">{label}</span>
+          {last.map((r) => { const t = r.categories[k]?.times;
+            return <span role="cell" key={r.day} className="ipo-day-col"><span>{times(t)}</span>{t != null && <i className={barTone(t)} style={{ height: `${Math.max(3, Math.sqrt(t / max) * 56)}px` }} />}</span>; })}
+        </div>
+      ))}
     </div>
   );
+}
+
+function Timeline({ items }: { items: Detail['timeline'] }) {
+  const today = todayIST();
+  return <div className="ipo-time">{items.map((t) => <div key={t.what} className={t.date < today ? 'done' : t.date === today ? 'now' : ''}>{t.what}<b>{day(t.date)}</b></div>)}</div>;
+}
+
+function Results({ fin }: { fin: NonNullable<Detail['analysis']>['facts']['financials'] }) {
+  const rev = fin?.revenue?.values ?? {};
+  const pat = fin?.pat?.values ?? {};
+  const periods = Object.keys(rev);
+  if (!periods.length) return <p className="ui-muted ipo-small">The restated results table has not been read from the document.</p>;
+  const vals = periods.map((p) => [num(rev[p]), num(pat[p])] as const);
+  const max = Math.max(1, ...vals.flatMap(([r, q]) => [Math.abs(r ?? 0), Math.abs(q ?? 0)]));
+  return (
+    <div className="ipo-fin" role="table" aria-label="Restated results">
+      {periods.map((p, n) => { const [r, q] = vals[n];
+        return (<div role="row" key={p}><div className="ipo-fpair" aria-hidden="true">
+          <i className="ipo-rev" style={{ height: `${((r ?? 0) / max) * 100}%` }} /><i className={q != null && q < 0 ? 'ipo-loss' : 'ipo-pat'} style={{ height: `${(Math.abs(q ?? 0) / max) * 100}%` }} /></div>
+          <span role="rowheader">{p}</span><span role="cell" className="ipo-small">{r == null ? dash : r.toLocaleString('en-IN', { maximumFractionDigits: 0 })} · <b className={gainTone(q)}>{q == null ? dash : q.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</b></span></div>); })}
+    </div>
+  );
+}
+
+function Similar({ d }: { d: Detail }) {
+  if (!d.similar.length) return <p className="ui-muted ipo-small">No past issue with stored bids and a checked listing day to compare yet.</p>;
+  const sameSector = d.similar.filter((s) => s.match === 'sector_and_demand').length;
+  const basis = d.sector
+    ? sameSector ? `Same sector (${d.sector.sector}) first, then closest bids and issue size.` + (sameSector < d.similar.length ? ' Rows marked "other sector" match on bids only.' : '')
+      : `No past issue in ${d.sector.sector} with stored bids yet, so these match on bids and issue size only.`
+    : "Matched on bids and issue size only, not on business: this company's sector is not known until its offer document is read.";
+  return (
+    <>
+      <p className="ipo-small ipo-basis">{basis}{d.sector?.basis === 'peers' ? ` Sector taken from the listed peers named in the offer document (${d.sector.peers.join(', ')}).` : ''}</p>
+      <div className="ipo-scroll">
+        <table className="ipo-table" aria-label="Similar past issues"><thead><tr><th>Company</th><th>Sector</th><th>Listed</th><th>QIB</th><th>Total</th><th>Gain at close</th></tr></thead>
+          <tbody>{d.similar.map((s) => <tr key={`${s.symbol}-${s.listing_date}`}><td className="ipo-name">{s.symbol ?? s.company_name}</td>
+            <td>{s.sector ?? dash}{d.sector && s.match !== 'sector_and_demand' ? <span className="ipo-pill ipo-pill-amber ipo-pill-sm">other sector</span> : null}</td>
+            <td>{day(s.listing_date)}</td><td>{times(s.qib)}</td><td>{times(s.total)}</td>
+            <td className={gainTone(s.gain_close_pct)}>{pct(s.gain_close_pct, true)}</td></tr>)}</tbody></table>
+      </div>
+    </>
+  );
+}
+
+function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
+  const [d, setD] = useState<Detail | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const ref = useRef<HTMLElement>(null);
+  const fetchDetail = useCallback(() => { setError(null); setD(null); apiRequest<Detail>(`/ipos/${encodeURIComponent(id)}`).then(setD).catch((e: unknown) => setError(e)); }, [id]);
+  useEffect(() => { fetchDetail(); }, [fetchDetail]);
+  useEffect(() => { ref.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); }, [id]);
+  const body = (() => {
+    if (error) return <EmptyState action={<Button size="sm" onClick={fetchDetail}>Retry</Button>}>{error instanceof Error ? error.message : 'The detail could not be loaded.'}</EmptyState>;
+    if (!d) return <p role="status" aria-busy="true">Loading…</p>;
+    const derived = d.analysis?.facts?.derived ?? {};
+    const counts = d.analysis ? { red: d.analysis.flags.filter((f) => f.level === 'red').length, amber: d.analysis.flags.filter((f) => f.level === 'amber').length,
+      good: d.analysis.flags.filter((f) => f.level === 'good').length } : null;
+    const read = d.documents.find((x) => x.status === 'read');
+    return (
+      <>
+        <div className="ipo-sech"><h2>{title(d)} · full analysis</h2>
+          <span className="ipo-cnt">{d.company_name}{d.sector ? ` · ${d.sector.sector}` : ''}{read ? ` · ${read.kind.toUpperCase()} read${read.pages ? `, ${read.pages} pages` : ''}` : ''}{d.subscription ? ` · bids ${formatIST(d.subscription.taken_at)}` : ''}</span>
+          <Button variant="ghost" size="sm" onClick={onClose}>Close</Button></div>
+        <dl className="ipo-facts ipo-facts-wide">
+          <div><dt>Price band</dt><dd>{band(d)}</dd></div><div><dt>Lot</dt><dd>{d.lot_size ?? dash}</dd></div><div><dt>Issue size</dt><dd>{crore(d.size_cr)}</dd></div>
+          <div><dt>Anchor</dt><dd>{crore(d.anchor_cr)}</dd></div>
+        </dl>
+        <div className="ipo-cols">
+          <VerdictBlock v={d.verdict} big />
+          <div className="ipo-stack">
+            {d.by_day.length > 0 && <div><div className="ipo-label">Bids by day, times the shares on offer</div><ByDay rows={d.by_day} /></div>}
+            {d.timeline.length > 0 && <Timeline items={d.timeline} />}
+          </div>
+        </div>
+        <div className="ipo-cols">
+          <section className="ipo-sub" aria-label="Bids by category"><div className="ipo-sech"><h3>Bids by category</h3></div><CategoryBars sub={d.subscription} /></section>
+          <section className="ipo-sub" aria-label="Offer document">
+            <div className="ipo-sech"><h3>Key points from the offer document</h3>{counts && <span className="ipo-cnt">{counts.red} red · {counts.amber} amber · {counts.good} good</span>}</div>
+            {d.analysis ? (
+              <>
+                <p className="ui-muted ipo-small">Read from the {d.analysis.document_kind.toUpperCase()} on {formatIST(d.analysis.built_at)}{d.analysis.ai_model ? `; answers checked against the page they quote (${d.analysis.ai_model})` : '; numbers read by code only'}.</p>
+                {d.analysis.flags.length > 0 ? <ul className="ipo-flags ipo-flags-boxed">{d.analysis.flags.map((f) => <FlagRow key={f.code} f={f} />)}</ul> : <p className="ui-muted ipo-small">The document reader found no flags.</p>}
+                {d.analysis.key_points.length > 0 && (
+                  <details open><summary>Answers from the document ({d.analysis.key_points.length})</summary>
+                    <ul className="ipo-points">{d.analysis.key_points.map((k) => <li key={k.id}><strong>{k.question}</strong><span>{k.summary}</span>
+                      {k.quote && <blockquote>“{k.quote}”{k.page ? ` (page ${k.page})` : ''}</blockquote>}</li>)}</ul></details>
+                )}
+                {d.analysis.changes_from_draft && d.analysis.changes_from_draft.length > 0 && (
+                  <details><summary>What changed from the DRHP to the RHP ({d.analysis.changes_from_draft.length})</summary>
+                    <ul className="ipo-reasons">{d.analysis.changes_from_draft.map((c) => <li key={c.what}>{c.what.replace(/[._]/g, ' ')}: {String(c.draft ?? dash)} → {String(c.red_herring ?? dash)}</li>)}</ul></details>
+                )}
+              </>
+            ) : <p className="ui-muted">{d.documents.length ? 'The offer document is stored but has not been read yet.' : 'No offer document is stored for this issue yet.'}</p>}
+            {d.documents.length > 0 && <ul className="ipo-docs">{d.documents.map((x) => <li key={x.url}><a href={x.url} target="_blank" rel="noreferrer noopener">{x.kind.toUpperCase()}</a>
+              <span className="ui-muted"> {x.status}{x.pages ? ` · ${x.pages} pages` : ''}</span></li>)}</ul>}
+          </section>
+        </div>
+        <div className="ipo-cols">
+          <section className="ipo-sub" aria-label="Restated results">
+            <div className="ipo-sech"><h3>Restated results</h3><span className="ipo-cnt">₹ cr · revenue and profit</span></div>
+            {d.analysis ? <Results fin={d.analysis.facts.financials} /> : <p className="ui-muted ipo-small">Shown once the offer document is read.</p>}
+            {d.analysis && <dl className="ipo-facts">
+              <div><dt>Revenue growth a year</dt><dd>{pct(derived.revenue_cagr_pct as number | null)}</dd></div>
+              <div><dt>Profit margin (latest)</dt><dd>{pct(derived.pat_margin_pct as number | null)}</dd></div>
+              <div><dt>Return on net worth</dt><dd>{pct(derived.roe_pct as number | null)}</dd></div>
+              <div><dt>Debt to net worth</dt><dd>{derived.debt_to_net_worth == null ? dash : String(derived.debt_to_net_worth)}</dd></div>
+              <div><dt>Issue P/E</dt><dd>{derived.issue_pe == null ? dash : String(derived.issue_pe)}</dd></div>
+            </dl>}
+          </section>
+          <section className="ipo-sub" aria-label="Similar past issues">
+            <div className="ipo-sech"><h3>Similar past issues</h3><span className="ipo-cnt">{d.sector ? 'by sector, bids and size' : 'by bids and size'}</span></div>
+            <Similar d={d} />
+          </section>
+        </div>
+        <p className="ipo-note">Grey market premium is not used: it has no official source. Retail allotment chance assumes one lot per PAN.</p>
+        <p className="ui-muted ipo-disclaimer">{d.disclaimer}</p>
+      </>
+    );
+  })();
+  return <section ref={ref} className="ipo-sec ipo-detail" aria-label="Full analysis">{body}</section>;
 }

@@ -46,6 +46,9 @@ describe('IPOs page', () => {
     expect(within(card).getByText('45.00x')).toBeTruthy();
     expect(within(card).getByText('Loss in the latest full year.')).toBeTruthy();
     expect(within(card).getByText('Anchor').nextSibling?.textContent).toBe('—');
+    expect(card.className).toContain('ipo-card-small');                    // amber top edge for Apply small, as in the mock
+    expect(within(card).getByText('1 red flag').className).toContain('ipo-pill-red');
+    expect(screen.getByText('No verdict yet').previousSibling?.textContent).toBe('0');
     expect(screen.getByText(/Verdicts below are for reading only/)).toBeTruthy();
     expect(screen.getByText(/Decision support, not investment advice/)).toBeTruthy();
   });
@@ -54,7 +57,9 @@ describe('IPOs page', () => {
     mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, open: [{ ...openIssue, verdict: { ...openIssue.verdict, held_reason: 'Bids were last read at 12 Dec 15:00 IST, more than 90 minutes ago.', decision: null } }] } });
     render(<IposPage />);
     expect(await screen.findByText(/more than 90 minutes ago/)).toBeTruthy();
-    expect(screen.queryByText('Apply small')).toBeNull();
+    const card = screen.getByRole('article', { name: 'TESTCO IPO' });
+    expect(within(card).queryByText('Apply small')).toBeNull();
+    expect(card.className).not.toContain('ipo-card-small');
   });
 
   it('lists the track record and the yearly tests', async () => {
@@ -75,11 +80,16 @@ describe('IPOs page', () => {
       analysis: { document_kind: 'rhp', built_at: '2026-12-09T15:00:00+00:00', ai_model: 'test-model', flags: openIssue.top_flags, facts: { derived: { revenue_cagr_pct: 41.4 } },
         key_points: [{ id: 'customer_concentration', question: 'Do the top ten customers account for more than half of revenue?', answer: 'yes', summary: 'Top ten customers are most of revenue.',
           quote: 'top ten customers, who contributed 62.5% of our revenue', page: 4 }] },
-      similar: [], disclaimer: base.disclaimer,
+      similar: [{ symbol: 'PASTFIX', company_name: 'Pastfix Limited', listing_date: '2024-03-01', qib: 40, total: 20, gain_close_pct: 12.5, sector: 'Financial Services', match: 'sector_and_demand' },
+        { symbol: 'OTHERFIX', company_name: 'Otherfix Limited', listing_date: '2023-03-01', qib: 44, total: 22, gain_close_pct: -3, sector: 'Capital Goods', match: 'demand' }],
+      sector: { sector: 'Financial Services', industry: null, basis: 'peers', peers: ['PEERFIX'] }, disclaimer: base.disclaimer,
     }));
     render(<IposPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Open full analysis' }));
     expect(await screen.findByText(/top ten customers, who contributed 62.5%/)).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Full analysis' })).toBeTruthy();       // shown on the page under the cards, not in a side panel
+    expect(screen.getByText(/Same sector \(Financial Services\) first/)).toBeTruthy();
+    expect(within(screen.getByRole('table', { name: 'Similar past issues' })).getByText('other sector')).toBeTruthy();
     expect(screen.getByText('41.4%')).toBeTruthy();
     expect(screen.getByText('Return on net worth').nextSibling?.textContent).toBe('—');
   });

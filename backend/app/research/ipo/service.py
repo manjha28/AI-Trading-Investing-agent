@@ -17,7 +17,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, defer
 
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
-from app.research.ipo import DISCLAIMER, allotment, documents as D, model as M, outcomes, parse as P, pdftext, reader, sources as S, store
+from app.research.ipo import DISCLAIMER, allotment, documents as D, model as M, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store
 from app.research.ipo.config import DEFAULT, IpoConfig
 from app.services.nse_data import NseBlocked, NseDocumentUnavailable, PoliteNse
 
@@ -580,8 +580,13 @@ def model_card(doc: dict[str, Any] | None) -> dict[str, Any]:
     return {k: doc.get(k) for k in keep}
 
 
-def similar(db: Session, issue: IpoIssue, feats: dict[str, float], n: int = 5) -> list[dict[str, Any]]:
-    """Listed issues closest in demand and size (QIB, retail and total times subscribed, issue size), with how they listed. Distance by code on those four inputs."""
+SIMILAR_MIN_SAME_SECTOR = 3     # fewer same-sector matches than this: the table is filled with the closest by demand, each marked as another sector
+
+
+def similar(db: Session, issue: IpoIssue, feats: dict[str, float], n: int = 5, *, sector: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Listed issues closest in demand and size (QIB, retail and total times subscribed, issue size), with how they listed. Distance by code on those four inputs.
+
+    When the issue's sector is known, issues in the same sector come first; each row says whether it matches on sector and demand, or on demand only."""
     keys = ("log_qib", "log_retail", "log_total", "log_size_cr")
     if any(math.isnan(feats.get(k, float("nan"))) for k in ("log_qib", "log_total")):
         return []
@@ -603,7 +608,19 @@ def similar(db: Session, issue: IpoIssue, feats: dict[str, float], n: int = 5) -
                                                         "qib": (snap.categories.get("qib") or {}).get("times"), "total": (snap.categories.get("total") or {}).get("times"),
                                                         "gain_close_pct": res.gain_close_pct}))
     out.sort(key=lambda x: x[0])
-    return [r for _, r in out[:n]]
+    rows = [r for _, r in out]
+    classes = SECT.classify(db, {r["symbol"] for r in rows if r["symbol"]})
+    for r in rows:
+        c = classes.get((r["symbol"] or "").upper()) or {}
+        r["sector"], r["industry"] = c.get("sector"), c.get("industry")
+        r["match"] = "demand"
+    want = (sector or {}).get("sector")
+    if not want:
+        return rows[:n]
+    same = [dict(r, match="sector_and_demand") for r in rows if r["sector"] == want][:n]
+    if len(same) >= SIMILAR_MIN_SAME_SECTOR:
+        return same
+    return same + [r for r in rows if r["sector"] != want][:n - len(same)]
 
 
 def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[str, Any] | None:
@@ -641,7 +658,8 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
         card["analysis"] = None
     fsnap = store.latest_snapshot(db, issue.id, final_only=True) or snap
     analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
-    card["similar"] = similar(db, issue, issue_features(db, issue, fsnap, analysis=analysis, nifty=nifty)) if fsnap else []
+    card["sector"] = SECT.issue_sector(db, issue.symbol, issue.status, a[1].answers if a else None)
+    card["similar"] = similar(db, issue, issue_features(db, issue, fsnap, analysis=analysis, nifty=nifty), sector=card["sector"]) if fsnap else []
     card["disclaimer"] = DISCLAIMER
     return card
 

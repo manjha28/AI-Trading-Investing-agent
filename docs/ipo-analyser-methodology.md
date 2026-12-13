@@ -25,3 +25,7 @@ Decision support, not investment advice. Mainboard issues on NSE only; SME issue
 - Retail allotment chance = min(1, 1 / retail times subscribed); expected value = allotment chance × expected gain × lot value.
 - Apply: chance at least 65%, no red flags and expected value above zero. Apply small: chance at least 65% with red flags or an expected value that is not above zero or unknown, or chance 55–65%. Skip: otherwise.
 - Held with a reason when bids are missing, or when bidding is running and the latest reading is more than 90 minutes old. A reading before 3 PM IST on the last day is marked early.
+
+## Similar past issues
+
+Listed issues closest in bids (QIB, retail, total) and issue size, by code. A listed company's sector is its data provider's classification (Dhan Company Info first). An issue that has not listed takes the sector most of its listed peers share, where the peers are the companies named in the offer document's comparison with listed industry peers (only a checked answer counts). With a known sector, same-sector issues come first; when fewer than three exist, the table is filled with the closest by bids and those rows say "other sector". With no known sector, the table says it matches on bids and size only.

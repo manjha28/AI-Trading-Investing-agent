@@ -1,3 +1,4 @@
+- IPOs page restyled after the approved mock (verdict colours, chance ring, summary tiles, coloured bids, red and amber flag pills, full analysis shown on the page under the cards); similar past issues put the same sector first (from the listed peers the offer document names) and mark rows that match on bids only.
 - IPO analyser: listing-day and day-30 prices taken as traded from NSE's daily file (Dhan's are adjusted for later bonuses and splits, which showed false listing losses); issue size and anchor now read from NSE's rupee and "anchor allocation" wording; `build-ipo-history.sh --listings` re-checks stored listings.
 - Delta scanner: paper-only "9 EMA + VWAP retest" strategy on 3-minute candles, built as shown in the reel the owner shared (30 Nov 2026); not on the live allowlist, labelled Unproven.
 - Fly.io hosting for forward testing: deploy/fly (API + web apps, Managed Postgres, Singapore); live execution stays off.

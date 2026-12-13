@@ -553,3 +553,43 @@ def test_issue_size_text_in_rupees_shares_and_anchor_allocation_wording():
     issue = IpoIssue(company_name="Sizefix Two Ltd", price_high=Decimal("422"), sources={})
     SV.apply_detail(issue, rupees, now=datetime(2026, 12, 13, tzinfo=timezone.utc))
     assert issue.issue_size_cr == Decimal("967.00") and issue.ofs_cr == Decimal("287.00") and "as stated" in issue.sources["issue_size_cr"]["source"]
+
+
+def test_similar_past_issues_put_the_same_sector_first_and_say_which_match_on_bids_only(test_engine):  # noqa: F811
+    from uuid import uuid4
+
+    from app.models import Instrument, ValuationProviderInput
+    from app.research.ipo import sectors as SECT
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    # TEST FIXTURE: made-up companies. The two Capital Goods issues have bids closest to the open issue; three Financial Services issues are further away.
+    past = [("CAPFIXA", "Capital Goods", 41.0), ("CAPFIXB", "Capital Goods", 39.0), ("FINFIXA", "Financial Services", 8.0), ("FINFIXB", "Financial Services", 6.0),
+            ("FINFIXC", "Financial Services", 5.0)]
+    with Session(test_engine) as db:
+        def classified(symbol: str, name: str, sector: str) -> None:
+            inst = Instrument(id=uuid4(), symbol=symbol, display_name=name, asset_class="equity", venue="NSE", currency="INR", country="IN", timezone="Asia/Kolkata",
+                              created_at=now)
+            db.add(inst)
+            db.flush()
+            db.add(ValuationProviderInput(id=uuid4(), instrument_id=inst.id, provider="dhan", metric="sector", value=None, text_value=sector, fetched_at=now))
+        for n, (sym, sector, qib) in enumerate(past):
+            issue = store.upsert_issue(db, {"symbol": sym, "company_name": f"{sym.title()} Ltd", "status": "listed", "listing_date": date(2024, 1, 10 + n),
+                                            "issue_price": Decimal("100"), "issue_size_cr": Decimal("1000")}, source="t", now=now)
+            store.record_snapshot(db, issue, {"qib": {"times": qib}, "retail": {"times": 3.0}, "total": {"times": qib / 2}}, source="nse_live", taken_at=now, is_final=True, raw={})
+            db.add(IpoOutcome(issue_id=issue.id, listing_date=issue.listing_date, issue_price=Decimal("100"), listing_open=Decimal("110"), listing_close=Decimal("112"),
+                              gain_close_pct=12.0, withdrawn=False, source="dhan_nse", recorded_at=now))
+            classified(sym, f"{sym.title()} Ltd", sector)
+        classified("PEERFIX", "Peerfix Finance Limited", "Financial Services")
+        current = store.upsert_issue(db, {"symbol": "NEWFIX", "company_name": "Newfix Ltd", "status": "open", "issue_size_cr": Decimal("1000")}, source="t", now=now)
+        db.commit()
+        feats = M.feature_row(categories={"qib": {"times": 40.0}, "retail": {"times": 3.0}, "total": {"times": 20.0}}, open_date=None, size_cr=Decimal("1000"),
+                              nifty_30d_pct=None, analysis=None)
+        unknown = SV.similar(db, current, feats)
+        assert [r["symbol"] for r in unknown[:2]] == ["CAPFIXA", "CAPFIXB"] and {r["match"] for r in unknown} == {"demand"}
+        assert unknown[0]["sector"] == "Capital Goods"
+        answers = {"peer_pe": {"answer": "text", "summary": "Listed peers: Peerfix Finance Limited (P/E 22.4).", "quote": "Peerfix Finance Limited 10 22.4", "page": 120,
+                               "verified": True}}
+        sector = SECT.issue_sector(db, "NEWFIX", "open", answers)
+        assert sector == {"sector": "Financial Services", "industry": None, "basis": "peers", "peers": ["PEERFIX"]}
+        known = SV.similar(db, current, feats, sector=sector)
+        assert [r["symbol"] for r in known] == ["FINFIXA", "FINFIXB", "FINFIXC"] and {r["match"] for r in known} == {"sector_and_demand"}
+        assert SECT.issue_sector(db, "NEWFIX", "open", {"peer_pe": {**answers["peer_pe"], "verified": False}}) is None    # an unchecked answer names no sector

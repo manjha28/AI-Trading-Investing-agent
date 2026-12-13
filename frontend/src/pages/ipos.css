@@ -1,44 +1,141 @@
-/* IPOs page. Colours come from the shared design tokens only. */
+/* IPOs page, laid out after the approved mock. Colours come from the shared design tokens only. */
 .ipo-page { display: grid; gap: var(--space-4); }
 .ipo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
-.ipo-head p { margin: 0; max-width: 70ch; }
-.ipo-grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
-.ipo-card { display: grid; gap: var(--space-3); align-content: start; }
-.ipo-card header { display: grid; gap: 2px; }
-.ipo-card h3 { margin: 0; }
-.ipo-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: var(--space-2) var(--space-3); margin: 0; }
-.ipo-facts div { display: grid; gap: 2px; }
-.ipo-facts dt { color: var(--text-muted); font-size: var(--fs-1); }
-.ipo-facts dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
-.ipo-verdict { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface-2); }
-.ipo-verdict-top { display: flex; gap: var(--space-2); flex-wrap: wrap; }
-.ipo-held { gap: var(--space-1); }
-.ipo-reasons { margin: 0; padding-left: 1.2em; }
-.ipo-bars { display: grid; gap: 6px; }
-.ipo-bar { display: grid; grid-template-columns: 90px 1fr 70px; align-items: center; gap: var(--space-2); }
-.ipo-bar-label { color: var(--text-muted); font-size: var(--fs-1); }
-.ipo-bar-total .ipo-bar-label, .ipo-bar-total .ipo-bar-value { color: var(--text); font-weight: 700; }
-.ipo-bar-track { height: 8px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
-.ipo-bar-track i { display: block; height: 100%; width: var(--w, 0); background: var(--info); border-radius: 4px; }
-.ipo-bar-value { text-align: right; font-variant-numeric: tabular-nums; }
-.ipo-bars-note { margin: 0; font-size: var(--fs-1); }
-.ipo-flags { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.ipo-flag { padding-left: var(--space-3); border-left: 3px solid var(--border-strong); }
-.ipo-flag-red { border-left-color: var(--negative); }
-.ipo-flag-amber { border-left-color: var(--caution); }
-.ipo-flag-good { border-left-color: var(--positive); }
-.ipo-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.ipo-table th, .ipo-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); }
-.ipo-table th { color: var(--text-muted); font-weight: 500; font-size: var(--fs-1); }
+.ipo-head p { margin: 0; max-width: 78ch; }
+.ipo-small { font-size: var(--fs-1); margin: 0; line-height: 1.5; }
 .ipo-up { color: var(--positive); }
 .ipo-down { color: var(--negative); }
-.ipo-model { display: grid; gap: var(--space-3); }
-.ipo-model h3 { margin: 0; }
+.ipo-amber { color: var(--caution); }
+.ipo-note { margin: 0; padding: 9px 12px; border: 1px solid var(--border-strong); border-left: 3px solid var(--caution); border-radius: var(--radius-sm);
+  color: var(--caution-pale); background: var(--caution-soft); font-size: var(--fs-1); line-height: 1.5; }
+
+/* Summary tiles */
+.ipo-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.ipo-tile { display: grid; gap: 2px; align-content: start; padding: 12px 14px; background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.ipo-tile b { font: 600 26px/1.05 var(--font-ui); font-variant-numeric: tabular-nums; }
+.ipo-tile span { color: var(--text); }
+.ipo-tile small { color: var(--text-muted); font-size: var(--fs-1); }
+
+/* Open issue cards: coloured top edge by verdict */
+.ipo-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); align-items: start; }
+.ipo-card { display: grid; gap: 12px; align-content: start; padding: 14px; background: var(--surface-1); border: 1px solid var(--border); border-top: 3px solid var(--text-faint);
+  border-radius: var(--radius-md); transition: box-shadow var(--motion, 120ms) ease, border-color var(--motion, 120ms) ease; }
+.ipo-card-apply { border-top-color: var(--positive); }
+.ipo-card-small { border-top-color: var(--caution); }
+.ipo-card-skip { border-top-color: var(--negative); }
+.ipo-card-on { box-shadow: 0 0 0 1px var(--link); }
+.ipo-card header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.ipo-card header > div { display: grid; gap: 2px; }
+.ipo-card h3 { margin: 0; font-size: 17px; }
+
+/* Ring with the chance of listing higher */
+.ipo-ring { --c: var(--text-faint); flex: none; display: grid; place-items: center; width: 58px; height: 58px; border-radius: 50%;
+  background: conic-gradient(var(--c) calc(var(--p) * 1%), var(--surface-3) 0); }
+.ipo-ring b { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: var(--surface-1); font: 500 15px/1 var(--font-mono); }
+.ipo-ring small { font-size: 10px; color: var(--text-muted); }
+.ipo-ring-lg { width: 72px; height: 72px; }
+.ipo-ring-lg b { width: 58px; height: 58px; font-size: 18px; background: var(--surface-2); }
+.ipo-ring-apply { --c: var(--positive); } .ipo-ring-small { --c: var(--caution); } .ipo-ring-skip { --c: var(--negative); }
+
+/* Facts and key numbers */
+.ipo-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 0; }
+.ipo-facts-wide { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.ipo-facts div { display: grid; gap: 2px; border-left: 3px solid var(--border-strong); padding-left: 8px; }
+.ipo-facts dt { color: var(--text-muted); font-size: 11px; }
+.ipo-facts dd { margin: 0; font: 500 14px/1.3 var(--font-mono); font-variant-numeric: tabular-nums; }
+.ipo-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.ipo-keys li { display: grid; gap: 2px; }
+.ipo-keys small { color: var(--text-muted); font-size: 11px; }
+.ipo-keys b { font: 600 15px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* Verdict box, tinted by verdict */
+.ipo-verdict { display: grid; gap: 10px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border-strong); }
+.ipo-verdict-apply { background: var(--positive-soft); border-color: var(--positive-line); }
+.ipo-verdict-small { background: var(--caution-soft); border-color: var(--caution-line); }
+.ipo-verdict-skip { background: var(--negative-soft); border-color: var(--negative-line); }
+.ipo-verdict-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.ipo-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ipo-reasons { margin: 0; padding-left: 1.2em; line-height: 1.55; font-size: var(--fs-2); }
+
+/* Pills for flag counts */
+.ipo-pill { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: var(--radius-pill); border: 1px solid var(--border-strong); font-size: 12px;
+  color: var(--text-muted); background: var(--surface-2); white-space: nowrap; }
+.ipo-pill-red { color: var(--negative); border-color: var(--negative); background: var(--negative-soft); }
+.ipo-pill-amber { color: var(--caution); border-color: var(--caution); background: var(--caution-soft); }
+.ipo-pill-green { color: var(--positive); border-color: var(--positive-line); background: var(--positive-soft); }
+.ipo-pill-sm { height: 18px; padding: 0 6px; margin-left: 6px; font-size: 10.5px; }
+
+/* Bids by category: red under 1x, amber under 3x, green above */
+.ipo-bars { display: grid; gap: 6px; }
+.ipo-bar { display: grid; grid-template-columns: 74px minmax(0, 1fr) 62px; align-items: center; gap: 8px; font-size: var(--fs-1); }
+.ipo-bar-wide { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 44px; }
+.ipo-bar-sub .ipo-bar-label { padding-left: 10px; font-size: 11px; }
+.ipo-bar-label { color: var(--text-muted); }
+.ipo-bar-total .ipo-bar-label, .ipo-bar-total .ipo-bar-value { color: var(--text); font-weight: 700; }
+.ipo-bar-track { height: 9px; border-radius: 5px; background: var(--surface-3); overflow: hidden; }
+.ipo-bar-track i { display: block; height: 100%; border-radius: 5px; background: var(--info); }
+.ipo-bar-value { text-align: right; font: 500 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.ipo-bars-note { margin: 0; font-size: 11px; }
+i.ipo-weak { background: var(--negative); } i.ipo-mid { background: var(--caution); } i.ipo-strong { background: var(--positive); }
+
+/* Flags with coloured dots and page numbers */
+.ipo-flags { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ipo-flag { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: start; font-size: var(--fs-1); line-height: 1.45; }
+.ipo-flags-boxed .ipo-flag { padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.ipo-dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 4px; background: var(--text-faint); }
+.ipo-dot-red { background: var(--negative); } .ipo-dot-amber { background: var(--caution); } .ipo-dot-good { background: var(--positive); }
+.ipo-pg { font: 11px/1.4 var(--font-mono); color: var(--link); white-space: nowrap; }
+
+/* Sections */
+.ipo-sec { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-1); }
+.ipo-sub { display: grid; gap: 10px; align-content: start; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg); }
+.ipo-sech { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.ipo-sech h2 { margin: 0; font-size: 16px; }
+.ipo-sech h3 { margin: 0; font-size: 14px; }
+.ipo-cnt { color: var(--text-muted); font: 11px/1.4 var(--font-mono); }
+.ipo-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 14px; align-items: start; }
+.ipo-stack { display: grid; gap: 12px; align-content: start; }
+.ipo-label { color: var(--text-muted); font-size: var(--fs-1); margin-bottom: 8px; }
+.ipo-detail { scroll-margin-top: 72px; animation: ipo-in 160ms ease-out; }
+@keyframes ipo-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ipo-detail { animation: none; } .ipo-card { transition: none; } }
+
+/* Bids by day as columns */
+.ipo-days { display: grid; gap: 6px; }
+.ipo-day { display: grid; grid-template-columns: 56px repeat(auto-fit, minmax(0, 1fr)); gap: 6px; align-items: end; font-size: 11px; }
+.ipo-day-head { color: var(--text-muted); font-family: var(--font-mono); }
+.ipo-day-head span, .ipo-day-col { text-align: center; }
+.ipo-day-col { display: grid; gap: 3px; justify-items: center; font-family: var(--font-mono); }
+.ipo-day-col i { display: block; width: 60%; border-radius: 3px 3px 0 0; }
+
+/* Dates */
+.ipo-time { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
+.ipo-time div { padding: 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; color: var(--text-muted); }
+.ipo-time div.done { border-color: var(--positive-line); }
+.ipo-time div.now { border-color: var(--caution); background: var(--caution-soft); color: var(--text); }
+.ipo-time b { display: block; margin-top: 2px; color: var(--text); font: 500 12px/1.3 var(--font-mono); }
+
+/* Restated results */
+.ipo-fin { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; align-items: end; }
+.ipo-fin > div { display: grid; gap: 3px; justify-items: center; font-size: 11px; color: var(--text-muted); text-align: center; }
+.ipo-fpair { display: flex; gap: 3px; align-items: flex-end; justify-content: center; width: 100%; height: 110px; }
+.ipo-fpair i { display: block; width: 38%; border-radius: 3px 3px 0 0; }
+.ipo-rev { background: var(--info); } .ipo-pat { background: var(--positive); } .ipo-loss { background: var(--negative); }
+
+/* Tables */
+.ipo-scroll { overflow-x: auto; }
+.ipo-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ipo-table th { padding: 8px 7px; text-align: left; color: var(--text-muted); border-bottom: 1px solid var(--border-strong); font: 500 10.5px/1.3 var(--font-mono); white-space: nowrap; }
+.ipo-table td { padding: 8px 7px; border-bottom: 1px solid var(--border); font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ipo-table td.ipo-name { font-family: var(--font-ui); color: var(--text); }
+.ipo-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
+.ipo-basis { color: var(--text-muted); }
+
+.ipo-model { display: grid; gap: var(--space-4); }
 .ipo-weights, .ipo-docs { margin: 0; padding-left: 1.2em; }
-.ipo-detail { display: grid; gap: var(--space-3); }
-.ipo-detail h4 { margin: var(--space-2) 0 0; }
-.ipo-points { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
-.ipo-points li { display: grid; gap: 4px; }
+.ipo-points { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: var(--space-3); }
+.ipo-points li { display: grid; gap: 4px; font-size: var(--fs-1); }
 .ipo-points blockquote { margin: 0; padding-left: var(--space-3); border-left: 2px solid var(--border-strong); color: var(--text-muted); font-size: var(--fs-1); }
-.ipo-disclaimer { font-size: var(--fs-1); }
-@media (max-width: 640px) { .ipo-grid { grid-template-columns: 1fr; } .ipo-table { display: block; overflow-x: auto; } }
+.ipo-detail details summary { cursor: pointer; font-weight: 600; min-height: 28px; }
+.ipo-disclaimer { font-size: var(--fs-1); margin: 0; }
+@media (max-width: 640px) { .ipo-grid { grid-template-columns: 1fr; } .ipo-tile b { font-size: 22px; } }
