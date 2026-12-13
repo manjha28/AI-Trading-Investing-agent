@@ -17,7 +17,7 @@ from functools import lru_cache
 from datetime import time as datetime_time
 from enum import Enum
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal, Mapping, TypedDict
+from typing import Any, Iterable, Literal, Mapping, TypedDict
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -92,6 +92,7 @@ from app.services.options_signal_engine import (
 from app.services import dhan_company_info
 from app.research.pm_selector import nse_disclosures
 from app.services import fundamentals as fundamentals_service
+from app.strategies.universes import NIFTY_500
 from app.services.price_freshness import (
     QUOTE_SOURCE_BAR_SOURCE,
     USABLE_FRESHNESS_STATUSES,
@@ -7469,10 +7470,36 @@ def _last_completed_session(instrument: Instrument, now: datetime) -> date:
     return _expected_market_session_date(instrument, reference)
 
 
+def _dhan_feed_eligible_ids(db: Session, *, instrument_ids: Iterable[UUID] | None = None) -> set[UUID]:
+    """Every Indian NSE/XNSE equity or ETF with a verified Dhan mapping: everything the Dhan feed CAN serve a live
+    quote for, regardless of index membership. ``_universe_instrument_ids`` narrows this to the Market watch
+    *default*; a symbol outside that default still lands here once a user searches for it and adds it, so it still
+    gets live ticks instead of being treated as unservable."""
+    query = select(Instrument.id).join(
+        InstrumentProviderIdentifier, InstrumentProviderIdentifier.instrument_id == Instrument.id
+    ).where(
+        InstrumentProviderIdentifier.provider == "dhan",
+        InstrumentProviderIdentifier.is_verified.is_(True),
+        Instrument.is_synthetic.is_(False),
+        Instrument.country == "IN",
+        Instrument.venue.in_(("NSE", "XNSE")),
+        Instrument.asset_class.in_(("equity", "etf")),
+    )
+    if instrument_ids is not None:
+        query = query.where(Instrument.id.in_(list(instrument_ids)))
+    return set(db.scalars(query))
+
+
 def _universe_instrument_ids(db: Session) -> set[UUID]:
-    """Indian listed instruments the Dhan feed can serve: NSE equities/ETFs with a verified Dhan mapping."""
-    return set(db.scalars(
-        select(Instrument.id)
+    """The Market watch *default*: Dhan-eligible NSE equities/ETFs that are also Nifty 500 constituents
+    (``NIFTY_500``). This is a floor, not a ceiling — a user can still search for and add any other Dhan-eligible
+    symbol (see ``add_market_watch_extra``), and that addition is layered on top of this default elsewhere
+    (``get_market_universe``, the live-quote stream), not limited by it.
+
+    The Nifty 500 check is a plain Python membership test (not a SQL ``IN``) so tests can swap ``NIFTY_500`` for a
+    stand-in that matches their own fixture symbols, instead of depending on the real, periodically-reconstituted index."""
+    rows = db.execute(
+        select(Instrument.id, Instrument.symbol)
         .join(InstrumentProviderIdentifier, InstrumentProviderIdentifier.instrument_id == Instrument.id)
         .where(
             InstrumentProviderIdentifier.provider == "dhan",
@@ -7483,8 +7510,9 @@ def _universe_instrument_ids(db: Session) -> set[UUID]:
             Instrument.asset_class.in_(("equity", "etf")),
         )
         .order_by(Instrument.symbol)
-        .limit(UNIVERSE_MAX_INSTRUMENTS)
-    ))
+    )
+    matched = [instrument_id for instrument_id, symbol in rows if symbol in NIFTY_500]
+    return set(matched[:UNIVERSE_MAX_INSTRUMENTS])
 
 
 MCX_HOURS_IST = (datetime_time(9, 0), datetime_time(23, 30))
@@ -7588,6 +7616,9 @@ def get_market_universe(
     ids = feed_ids | extra_ids
     if not ids:
         return {"count": 0, "instruments": [], "disclaimer": "Decision support, not investment advice."}
+    # An extra outside the Nifty 500 default can still be Dhan-eligible (searched for and added by the caller);
+    # it gets live ticks too, so it should not be marked "no live feed" just for sitting outside the default.
+    live_feed_ids = feed_ids | (_dhan_feed_eligible_ids(db, instrument_ids=extra_ids) if extra_ids else set())
     instruments = {i.id: i for i in db.scalars(select(Instrument).where(Instrument.id.in_(list(ids))))}
     horizon = datetime.now(timezone.utc) - timedelta(days=21)
     bars: dict[UUID, list[MarketBar]] = {}
@@ -7689,7 +7720,7 @@ def get_market_universe(
             "quote": today_quote,
             "instrument_id": str(instrument_id), "symbol": instrument.symbol, "name": instrument.display_name,
             "venue": instrument.venue, "sector": sectors.get(instrument_id),
-            "live_feed": instrument_id in feed_ids,  # False: not served by the Dhan feed, so no live ticks
+            "live_feed": instrument_id in live_feed_ids,  # False: not served by the Dhan feed, so no live ticks
             "master_extra": instrument_id in master_extra_ids,  # added by the user with "Add to market watch"
             "day_low": str(last.low) if last else None, "day_high": str(last.high) if last else None,  # of last_close_date
             "last_close": str(last.close) if last else None,
@@ -7708,7 +7739,7 @@ def get_market_universe(
     return {
         "count": len(rows), "instruments": rows,
         "scope": {"instruments": len(rows), "stocks": len(rows) - funds, "funds_and_etfs": funds,
-                  "rule": "Every NSE instrument with a verified Dhan mapping (stocks, ETFs and funds), plus the symbols you added to the Market watch or starred. Research and the Multibagger screen cover the stocks only (funds and ETFs excluded)."},
+                  "rule": "Nifty 500 constituents with a verified Dhan mapping (stocks, ETFs and funds), plus any other symbol you searched for and added to the Market watch or starred. Research and the Multibagger screen cover the stocks only (funds and ETFs excluded)."},
         "expected_session": expected_session.isoformat() if expected_session else None,
         "disclaimer": "Decision support, not investment advice.",
     }
@@ -8134,7 +8165,17 @@ async def _dhan_quote_stream(
 
         with WorkerSession(engine) as worker_db:
             entry_ids = (
-                _universe_instrument_ids(worker_db)
+                (
+                    _universe_instrument_ids(worker_db)
+                    # the Nifty 500 default plus whatever the caller searched for and added themselves, so an
+                    # added symbol outside the default still gets live ticks instead of sitting there stale
+                    | set(worker_db.scalars(
+                        select(WatchlistInstrument.instrument_id).where(WatchlistInstrument.user_id == active_user_id)
+                    ))
+                    | set(worker_db.scalars(
+                        select(MarketWatchExtra.instrument_id).where(MarketWatchExtra.user_id == active_user_id)
+                    ))
+                )
                 if watchlist_id is None
                 else set(
                     worker_db.scalars(
@@ -8445,7 +8486,15 @@ async def _dhan_quote_stream(
 
         with WorkerSession(engine) as worker_db:
             instrument_ids = (
-                list(_universe_instrument_ids(worker_db))
+                list(
+                    _universe_instrument_ids(worker_db)
+                    | set(worker_db.scalars(
+                        select(WatchlistInstrument.instrument_id).where(WatchlistInstrument.user_id == active_user_id)
+                    ))
+                    | set(worker_db.scalars(
+                        select(MarketWatchExtra.instrument_id).where(MarketWatchExtra.user_id == active_user_id)
+                    ))
+                )
                 if watchlist_id is None
                 else worker_db.scalars(
                     select(WatchlistInstrument.instrument_id).where(

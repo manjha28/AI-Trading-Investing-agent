@@ -126,6 +126,26 @@ def test_universe_lists_only_dhan_mapped_nse_instruments_with_server_computed_ch
     assert by_symbol["NOBARS"]["last_close"] is None and by_symbol["NOBARS"]["reason"] == "no stored daily close"
 
 
+def test_universe_excludes_a_dhan_mapped_symbol_outside_the_nifty_500(client, engine, monkeypatch):
+    """A symbol can be Dhan-verified and otherwise eligible yet still absent from the feed universe if the index
+    committee does not carry it (e.g. a suspended/illiquid name holding a stale or wrong security id)."""
+    monkeypatch.setattr(market_data, "NIFTY_500", {"INDEXED"})
+    login(client, engine)
+    last, _ = sessions()
+    with Session(engine) as db:
+        indexed, not_indexed = stock("INDEXED"), stock("NOTINDEX")
+        db.add_all([indexed, not_indexed])
+        db.flush()
+        map_dhan(db, indexed)
+        map_dhan(db, not_indexed)
+        day_bar(db, indexed, last, "10")
+        day_bar(db, not_indexed, last, "10")
+        db.commit()
+
+    body = client.get("/api/v1/market-data/universe").json()
+    assert {row["symbol"] for row in body["instruments"]} == {"INDEXED"}
+
+
 def test_universe_requires_a_verified_session(client, engine):
     assert client.get("/api/v1/market-data/universe").status_code == 401
     creds = {"email": "unverified@example.com", "password": "correct-horse-battery"}

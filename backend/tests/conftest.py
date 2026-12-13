@@ -52,6 +52,19 @@ def _owner_env_switches_off(monkeypatch):
     monkeypatch.setattr(settings, "delta_research_enabled", False)   # the owner's .env enables Delta research; tests assert the shipped default and opt in explicitly
 
 
+class _AnySymbol:
+    """Stands in for NIFTY_500 in tests: matches every symbol, so fixtures can use made-up tickers (FEEDCO, AAA, ...)
+    instead of depending on the real index, which is reconstituted periodically and is not test input."""
+    def __contains__(self, _symbol: object) -> bool:
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _feed_universe_is_not_index_gated(monkeypatch):
+    from app.api import market_data
+    monkeypatch.setattr(market_data, "NIFTY_500", _AnySymbol())
+
+
 def _rebind_engines(target) -> None:
     for name, module in list(sys.modules.items()):
         if (name == "app" or name.startswith("app.")) and getattr(module, "engine", None) is _REAL_ENGINE:

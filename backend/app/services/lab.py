@@ -22,7 +22,7 @@ MAX_LAB_INSTRUMENTS = 50
 MAX_LAB_STRATEGIES = 12
 PRESETS = ("master", "watchlist", "nifty50", "has_1m")
 MASTER_TOKEN = "@master"          # a universe entry meaning "every instrument on the user's Market watch master list"
-MAX_MASTER_INSTRUMENTS = 400
+MAX_MASTER_INSTRUMENTS = 520          # the Nifty 500 feed universe (NIFTY_500) plus headroom for a user's own watchlist/added extras
 
 
 def _counts(db: Session) -> dict[UUID, int]:
