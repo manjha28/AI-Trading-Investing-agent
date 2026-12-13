@@ -132,7 +132,7 @@ i.ipo-weak { background: var(--negative); } i.ipo-mid { background: var(--cautio
 .ipo-basis { color: var(--text-muted); }
 
 .ipo-model { display: grid; gap: var(--space-4); }
-.ipo-weights, .ipo-docs { margin: 0; padding-left: 1.2em; }
+.ipo-docs { margin: 0; padding-left: 1.2em; }
 .ipo-points { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: var(--space-3); }
 .ipo-points li { display: grid; gap: 4px; font-size: var(--fs-1); }
 .ipo-points blockquote { margin: 0; padding-left: var(--space-3); border-left: 2px solid var(--border-strong); color: var(--text-muted); font-size: var(--fs-1); }
@@ -174,3 +174,49 @@ i.ipo-weak { background: var(--negative); } i.ipo-mid { background: var(--cautio
 .ipo-docsum-figs dt { font-size: 11px; color: var(--text-muted); }
 .ipo-docsum-figs dd { margin: 0; font: 600 14px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
 .ipo-docsum-figs dd.ipo-pg { font: 400 11px/1.2 var(--font-sans, inherit); color: var(--text-muted); }
+
+/* The verdict on a card: chips and three key numbers with a left rule, as in the mock */
+.ipo-verdict-lite { display: grid; gap: 10px; }
+.ipo-keys-lined li { border-left: 3px solid var(--border-strong); padding-left: 8px; }
+.ipo-verdict-title { display: grid; gap: 2px; }
+.ipo-verdict-title h3 { margin: 0; font-size: 20px; line-height: 1.2; }
+.ipo-fit { width: fit-content; max-width: 100%; height: auto; min-height: 24px; white-space: normal; padding: 3px 9px; }
+
+/* How the verdict is weighted: every layer on the same -2..+2 line. Shaded = what it can give, solid = what it gives now. */
+.ipo-weights { container-type: inline-size; display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); }
+.ipo-weights-full { background: color-mix(in srgb, var(--surface-1) 70%, transparent); }
+.ipo-weights-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; align-items: baseline; }
+.ipo-weights-head strong { font-size: 13px; }
+.ipo-wrows { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ipo-wrow, .ipo-wtotal { display: grid; grid-template-columns: 104px minmax(0, 1fr) 74px 58px; gap: 8px; align-items: center; font-size: 12px; }
+.ipo-wlabel { color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ipo-wrow > b, .ipo-wtotal > b { font: 600 12.5px/1 var(--font-mono); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ipo-wrange { color: var(--text-faint); font: 10.5px/1 var(--font-mono); white-space: nowrap; }
+.ipo-wtext { grid-column: 2 / -1; color: var(--text-muted); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.ipo-wtrack, .ipo-wscale { position: relative; height: 12px; border-radius: 6px; background: var(--surface-3); }
+.ipo-wtrack i, .ipo-wscale i { position: absolute; top: 0; bottom: 0; display: block; }
+.ipo-wfull { background: color-mix(in srgb, var(--info) 22%, transparent); border-radius: 6px; }
+.ipo-wnow { background: color-mix(in srgb, var(--link) 35%, transparent); border-radius: 6px; }
+.ipo-wpts { top: 2px !important; bottom: 2px !important; border-radius: 4px; }
+.ipo-wpts-up { background: var(--positive); }
+.ipo-wpts-down { background: var(--negative); }
+.ipo-wpts-off { background: repeating-linear-gradient(135deg, var(--text-faint) 0 3px, transparent 3px 6px); }
+.ipo-wzero { left: 50%; width: 2px; margin-left: -1px; background: var(--text-muted); top: -2px !important; bottom: -2px !important; }
+.ipo-wrow-off .ipo-wlabel { color: var(--text-faint); }
+.ipo-wtotal { padding-top: 8px; border-top: 1px dashed var(--border-strong); }
+.ipo-wtotal .ipo-wlabel strong { color: var(--text); }
+.ipo-wscale { height: 14px; overflow: visible; }
+.ipo-wz { opacity: .38; }
+.ipo-wz-skip { background: var(--negative); border-radius: 7px 0 0 7px; }
+.ipo-wz-small { background: var(--caution); }
+.ipo-wz-apply { background: var(--positive); border-radius: 0 7px 7px 0; }
+.ipo-wmark { width: 4px; margin-left: -2px; top: -4px !important; bottom: -4px !important; border-radius: 2px; background: var(--text); box-shadow: 0 0 0 2px var(--surface-1); }
+.ipo-wlegend { margin: 0; }
+.ipo-wnote { margin: 0; color: var(--link); }
+.ipo-wrow > b.ui-muted { font-size: 11px; font-weight: 500; }
+/* On a card there is less room: the range column goes (each row's aria-label still says it) and the bar keeps the width. */
+.ipo-weights:not(.ipo-weights-full) .ipo-wrow, .ipo-weights:not(.ipo-weights-full) .ipo-wtotal { grid-template-columns: 92px minmax(0, 1fr) 78px; }
+.ipo-weights:not(.ipo-weights-full) .ipo-wrange { display: none; }
+@container (max-width: 440px) { .ipo-wrow, .ipo-wtotal { grid-template-columns: 88px minmax(0, 1fr) 76px !important; } .ipo-wrange { display: none; } }
+
+.ipo-closed { display: grid; gap: 12px; }

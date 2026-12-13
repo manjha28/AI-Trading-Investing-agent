@@ -10,16 +10,20 @@ from app.research.ipo.quality import doc_points
 
 LAYER_ORDER = ("demand", "document", "issue", "market", "model")
 LABELS = {"demand": "Demand (category bids)", "document": "Offer document", "issue": "The issue", "market": "Market mood", "model": "Trained model"}
+# The points each layer can give, lowest and highest. The page draws each layer's points on its own range, so the weighting is visible.
+RANGES = {"demand": (-2, 2), "document": (-2, 1), "issue": (-1, 0), "market": (-1, 1), "model": (-1, 1)}
 
 
 def _x(v: float | None) -> str:
     return "—" if v is None else (f"{v:.0f}x" if v >= 100 else f"{v:.2f}x")
 
 
-def _layer(key: str, points: int | None, text: str, *, counted: bool = True) -> dict[str, Any]:
-    """points None: the layer could not be judged (its data is missing). counted False: shown, but given no points."""
+def _layer(key: str, points: int | None, text: str, *, counted: bool = True, span: tuple[int, int] | None = None) -> dict[str, Any]:
+    """points None: the layer could not be judged (its data is missing). counted False: shown, but given no points (``reading`` keeps what it would give).
+    ``span``: the points the layer can give right now, when narrower than its full range (an early demand reading)."""
+    lo, hi = span or RANGES[key]
     return {"key": key, "label": LABELS[key], "points": points if counted else 0 if points is not None else None, "counted": counted and points is not None,
-            "text": text}
+            "reading": points, "min": lo, "max": hi, "full_min": RANGES[key][0], "full_max": RANGES[key][1], "text": text}
 
 
 def _judge(qib: float | None, total: float | None, L: Any) -> int:
@@ -71,10 +75,10 @@ def demand(cats: dict[str, Any] | None, *, final: bool, cfg: IpoConfig = DEFAULT
             proj.append(f"total near {_x(tt['median'])} ({_x(tt['low'])} to {_x(tt['high'])})")
         text = (f"{when}: {seen} so far. The {projection['neighbours']} past issues that stood nearest to this with {days} closed at " + " and ".join(proj)
                 + f". Early reading: it can add up to +{cap} and does not count against the issue until 3 PM on the last day.")
-        return _layer("demand", pts, text), False
+        return _layer("demand", pts, text, span=(0, cap)), False
     why = f" {projection['reason']}" if projection and projection.get("reason") else ""
     return _layer("demand", 0, f"{when}: {seen} so far. Early reading: big institutions mostly bid on the last day, so it does not count for or against the issue "
-                              f"until 3 PM on the last day.{why}"), False
+                              f"until 3 PM on the last day.{why}", span=(0, 0)), False
 
 
 def document(flags: list[dict[str, Any]] | None, kind: str | None, cfg: IpoConfig = DEFAULT, *, quality: dict[str, Any] | None = None) -> tuple[dict[str, Any], int]:
@@ -145,7 +149,7 @@ def combine(layers: list[dict[str, Any]], *, hard_skip: bool, red_flags: int, cf
     """The verdict from the layers. No verdict while demand is unknown: bids are what a verdict needs first."""
     by = {x["key"]: x for x in layers}
     score = sum(x["points"] for x in layers if x["counted"])
-    out: dict[str, Any] = {"verdict": None, "score": score, "reasons": []}
+    out: dict[str, Any] = {"verdict": None, "score": score, "reasons": [], "thresholds": thresholds(cfg)}
     if not by.get("demand") or by["demand"]["points"] is None:
         out["reasons"].append("No verdict until bidding opens: demand is the layer the verdict needs first. The other layers below are shown already.")
         return out
@@ -180,6 +184,11 @@ def aim(verdict: str | None, quality: dict[str, Any] | None, cfg: IpoConfig = DE
     if s is None:
         return {"key": "listing_gain", "text": "Apply for the listing gain: the business quality score is not known yet, so holding is not suggested."}
     return {"key": "listing_gain", "text": f"Apply for the listing gain: business quality {s}/100 is below {cfg.quality.hold}, so holding is not suggested."}
+
+
+def thresholds(cfg: IpoConfig = DEFAULT) -> dict[str, int]:
+    """The totals where the verdict changes: Apply small from ``apply_small``, Apply from ``apply`` (and no red flag)."""
+    return {"apply_small": cfg.layers.small_points, "apply": cfg.layers.apply_points}
 
 
 def score_range() -> tuple[int, int]:

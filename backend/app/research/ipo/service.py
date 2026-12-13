@@ -738,7 +738,7 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
     lo, hi = V.score_range()
     out: dict[str, Any] = {"model_state": state, "as_of": store.utc(snap.taken_at).isoformat() if snap else None, "early": None, "held_reason": None,
                            "p_higher": None, "expected_gain_pct": None, "rule": None, "decision": None, "layers": [], "score": None, "score_range": [lo, hi],
-                           "bid_phase": None, "projection": None, "quality": None}
+                           "thresholds": V.thresholds(cfg), "bid_phase": None, "projection": None, "quality": None}
     if issue.board != "mainboard":
         out["held_reason"] = "SME issues are not analysed."
         return out
@@ -776,7 +776,7 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
         nifty[issue.open_date] = outcomes.nifty_change_before(db, issue.open_date)
     mood = mood if mood is not None else market_mood(db, today=local.date(), cfg=cfg)
     if stale:
-        dem, hard = {"key": "demand", "label": V.LABELS["demand"], "points": None, "counted": False, "text": "The last bid reading is too old to judge."}, False
+        dem, hard = V._layer("demand", None, "The last bid reading is too old to judge."), False
     else:
         dem, hard = V.demand(snap.categories if snap else None, final=not out["early"], cfg=cfg, phase=out["bid_phase"], projection=out["projection"])
     doc_layer, reds = V.document(flags, a[0].kind if a else None, cfg, quality=quality)
@@ -882,7 +882,10 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
         for card, i in zip(groups[g], lists[g], strict=True):
             card["document"] = states.get(i.id) if i.id not in flags else None
             if i.id in flags:
-                card["doc_summary"] = document_summary(db, i, best_analysis(db, i.id))
+                a = best_analysis(db, i.id)
+                card["doc_summary"] = document_summary(db, i, a)
+                if g == "open":
+                    card["sector"] = SECT.issue_sector(db, i.symbol, i.status, a[1].answers if a else None, a[1].facts if a else None)
     last = db.scalar(select(IpoSubscriptionSnapshot.fetched_at).order_by(IpoSubscriptionSnapshot.fetched_at.desc()).limit(1))
     counts = {g: n for g, n in db.execute(select(IpoIssue.status, func.count()).where(IpoIssue.board == "mainboard").group_by(IpoIssue.status))}
     later = db.scalar(select(func.count()).select_from(IpoIssue).where(IpoIssue.status == "upcoming", IpoIssue.open_date > soon)) or 0

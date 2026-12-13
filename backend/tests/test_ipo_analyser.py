@@ -678,6 +678,27 @@ def test_verdict_layers_ml_is_one_layer_and_counts_only_once_it_has_passed():
     assert V.combine([V.demand(None, final=False)[0], doc], hard_skip=False, red_flags=0)["verdict"] is None
 
 
+def test_each_layer_carries_the_points_it_can_give_so_the_page_can_draw_the_weighting():
+    from app.research.ipo import verdict as V
+    strong = {"qib": {"times": 40.0}, "nii": {"times": 20.0}, "retail": {"times": 8.0}, "total": {"times": 21.0}}   # TEST FIXTURE
+    dem, _ = V.demand(strong, final=True)
+    assert (dem["min"], dem["max"], dem["full_min"], dem["full_max"]) == (-2, 2, -2, 2)
+    early, _ = V.demand(strong, final=False)
+    assert (early["min"], early["max"]) == (0, 0) and early["full_min"] == -2          # no projection: an early reading can give nothing yet
+    proj = {"available": True, "neighbours": 10, "final": {"qib": {"median": 40.0, "low": 20.0, "high": 80.0}, "total": {"median": 25.0, "low": 12.0, "high": 50.0}}}
+    early_p, _ = V.demand(strong, final=False, phase={"label": "Day 2 of 3", "days_left": 1}, projection=proj)
+    assert (early_p["min"], early_p["max"]) == (0, 1) and early_p["points"] == 1
+    doc, _ = V.document([{"level": "good", "text": "Low debt."}], "rhp")
+    assert (doc["min"], doc["max"]) == (-2, 1)
+    assert (V.issue_layer(20.0)["min"], V.issue_layer(20.0)["max"]) == (-1, 0)
+    learning = V.model_layer("learning", 0.9)
+    assert learning["reading"] == 1 and learning["points"] == 0 and not learning["counted"]   # what it would give, shown but not counted
+    lo, hi = V.score_range()
+    assert lo == sum(r[0] for r in V.RANGES.values()) and hi == sum(r[1] for r in V.RANGES.values())
+    out = V.combine([dem, doc], hard_skip=False, red_flags=0)
+    assert out["thresholds"] == {"apply_small": 1, "apply": 3}
+
+
 def test_upcoming_lists_the_next_ten_days_marks_sme_and_shows_layers_before_bids(test_engine):  # noqa: F811
     now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
     with Session(test_engine) as db:

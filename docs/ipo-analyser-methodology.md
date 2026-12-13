@@ -43,6 +43,7 @@ The verdict adds up points from separate layers, all computed by code (settings 
 - **Market mood:** +1 when the last 10 mainboard listings checked on NSE's prices closed at least +15% on average (with at least 5 of them), -1 when they averaged below 0% or NIFTY 50 fell 5% or more in the 30 days before opening.
 - **Trained model:** one more layer. In learning mode its chance is shown and not counted; once it passes its yearly tests it adds +1 at 65% or more and -1 below 45%.
 - Total range is -7 to +5. Apply: +3 or more with no red flag. Apply small: +3 or more with a red flag, or +1 to +2. Skip: below +1. No verdict without bids.
+- **How it is shown:** each layer comes with the points it can give (`min`/`max`; `full_min`/`full_max` for its whole range, narrower for an early demand reading: 0 to +1 with a projection, 0 without). The page draws every layer on the same -2 to +2 line, shaded for what it can give and solid for what it gives now (hatched when shown but not counted), then the total on the -7 to +5 scale with the Apply small and Apply points marked (`thresholds`).
 - Retail allotment chance = min(1, 1 / retail times subscribed). Expected value (allotment chance × expected gain × lot value) is shown only once the model has passed.
 - Held with a reason when bids are missing, or when bidding is running and the latest reading is more than 90 minutes old. A reading before 3 PM IST on the last day is marked early.
 

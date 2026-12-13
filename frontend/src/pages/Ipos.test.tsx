@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock, Results, ReadingLine, periodLabel } from './Ipos';
+import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock, WeightChart, allotmentText, Results, ReadingLine, periodLabel } from './Ipos';
 
 const mockApi = vi.hoisted(() => vi.fn());
 vi.mock('../api', () => ({ apiRequest: mockApi }));
@@ -11,18 +11,18 @@ const subscription = { taken_at: '2026-12-12T09:30:00+00:00', source: 'nse_live'
   categories: { qib: { times: 45 }, nii: { times: 20 }, retail: { times: 8 }, total: { times: 21.09 } } };
 const openIssue = {
   id: 'b1d8a6f0-0000-4000-8000-000000000001', symbol: 'TESTCO', company_name: 'Testco Fixture Limited', status: 'open', board: 'mainboard',
-  open_date: '2026-12-10', close_date: '2026-12-12', listing_date: null, price_low: '200', price_high: '210', issue_price: null, lot_size: 70, size_cr: '737.1', anchor_cr: null,
+  open_date: '2099-12-10', close_date: '2099-12-12', listing_date: null, price_low: '200', price_high: '210', issue_price: null, lot_size: 70, size_cr: '737.1', anchor_cr: null,
   subscription, flag_counts: { red: 1, amber: 0, good: 1 }, top_flags: [{ level: 'red', code: 'loss_latest', text: 'Loss in the latest full year.', page: 3 }],
   verdict: { model_state: 'learning', as_of: subscription.taken_at, early: false, held_reason: null, p_higher: 0.81, expected_gain_pct: 24.5,
     rule: { passes: true, text: 'Simple rule (QIB at least 10x and total at least 5x): passes' },
     decision: { verdict: 'apply_small', allotment_chance: 0.125, expected_value: null, reasons: ['Apply small: the layers add up to +1 (Apply small from +1, Apply from +3).'] }, lot_value: '14700',
-    score: 1, score_range: [-7, 5],
+    score: 1, score_range: [-7, 5], thresholds: { apply_small: 1, apply: 3 },
     layers: [
-      { key: 'demand', label: 'Demand (category bids)', points: 2, counted: true, text: 'Strong demand: QIB 45.00x, NII 20.00x, retail 8.00x, total 21.09x.' },
-      { key: 'document', label: 'Offer document', points: -1, counted: true, text: '1 red, 0 amber, 1 good in the red herring prospectus: Loss in the latest full year.' },
-      { key: 'issue', label: 'The issue', points: null, counted: false, text: 'How much is new money is not known yet.' },
-      { key: 'market', label: 'Market mood', points: 0, counted: true, text: 'The last 10 listings closed +8.0% on average on their first day.' },
-      { key: 'model', label: 'Trained model', points: 0, counted: false, text: 'Chance of listing higher 81%. Learning mode: shown and not counted.' },
+      { key: 'demand', label: 'Demand (category bids)', points: 2, counted: true, reading: 2, min: -2, max: 2, full_min: -2, full_max: 2, text: 'Strong demand: QIB 45.00x, NII 20.00x, retail 8.00x, total 21.09x.' },
+      { key: 'document', label: 'Offer document', points: -1, counted: true, reading: -1, min: -2, max: 1, full_min: -2, full_max: 1, text: '1 red, 0 amber, 1 good in the red herring prospectus: Loss in the latest full year.' },
+      { key: 'issue', label: 'The issue', points: null, counted: false, reading: null, min: -1, max: 0, full_min: -1, full_max: 0, text: 'How much is new money is not known yet.' },
+      { key: 'market', label: 'Market mood', points: 0, counted: true, reading: 0, min: -1, max: 1, full_min: -1, full_max: 1, text: 'The last 10 listings closed +8.0% on average on their first day.' },
+      { key: 'model', label: 'Trained model', points: 0, counted: false, reading: 1, min: -1, max: 1, full_min: -1, full_max: 1, text: 'Chance of listing higher 81%. Learning mode: shown and not counted.' },
     ] },
   outcome: null,
 };
@@ -47,16 +47,19 @@ describe('IPOs page', () => {
     mockApi.mockResolvedValue(base);
     render(<IposPage />);
     const card = await screen.findByRole('article', { name: 'TESTCO IPO' });
-    expect(within(card).getByText('Apply small')).toBeTruthy();
-    const layers = within(card).getByRole('list', { name: 'How the verdict is built' });
-    expect(within(layers).getByText('Offer document').parentElement?.previousSibling?.textContent).toBe('-1');
-    expect(within(layers).getByText('Trained model').parentElement?.previousSibling?.textContent).toBe('not counted');
+    expect(within(card).getAllByText('Apply small').length).toBeGreaterThan(0);
+    const weights = within(card).getByRole('region', { name: 'How the verdict is weighted' });
+    expect(within(weights).getByLabelText(/^Offer document: -1 \(can give -2 to \+1\)$/)).toBeTruthy();
+    expect(within(weights).getByLabelText(/^Trained model: would give \+1, not counted/)).toBeTruthy();
+    expect(within(weights).getByLabelText(/^The issue: not judged yet/)).toBeTruthy();
+    expect(within(weights).getByLabelText(/Total \+1 on a scale of -7 to \+5\. Apply small from \+1, Apply from \+3/)).toBeTruthy();
     expect(within(card).getByText('+1 pts')).toBeTruthy();
     expect(within(card).getByText('81%')).toBeTruthy();
-    expect(within(card).getByText('13%')).toBeTruthy();                 // retail allotment chance 0.125
+    expect(within(card).getByText('about 1 in 8')).toBeTruthy();         // retail allotment chance 0.125
     expect(within(card).getByText('45.00x')).toBeTruthy();
+    expect(within(card).getByText('Lot 70')).toBeTruthy();
+    expect(within(card).getByText(/Total 21.09x/)).toBeTruthy();
     expect(within(card).getByText('Loss in the latest full year.')).toBeTruthy();
-    expect(within(card).getByText('Anchor').nextSibling?.textContent).toBe('—');
     expect(card.className).toContain('ipo-card-small');                    // amber top edge for Apply small, as in the mock
     expect(within(card).getByText('1 red flag').className).toContain('ipo-pill-red');
     expect(screen.getByText('No verdict yet').previousSibling?.textContent).toBe('0');
@@ -69,8 +72,19 @@ describe('IPOs page', () => {
     render(<IposPage />);
     expect(await screen.findByText(/more than 90 minutes ago/)).toBeTruthy();
     const card = screen.getByRole('article', { name: 'TESTCO IPO' });
-    expect(within(card).queryByText('Apply small')).toBeNull();
+    expect(within(card).queryByRole('region', { name: 'How the verdict is weighted' })).toBeTruthy();   // the layers still show, with no verdict on them
+    expect(within(card).queryByText('+1 pts')).toBeNull();
     expect(card.className).not.toContain('ipo-card-small');
+  });
+
+  it('keeps issues whose bidding has closed apart from the ones still taking bids', async () => {
+    const closedIssue = { ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000009', symbol: 'SHUTFIX', open_date: '2026-01-05', close_date: '2026-01-07', status: 'closed' };
+    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, open: [openIssue, closedIssue] } });
+    render(<IposPage />);
+    const closed = await screen.findByRole('region', { name: 'Bidding closed, waiting to list' });
+    expect(within(closed).getByRole('article', { name: 'SHUTFIX IPO' })).toBeTruthy();
+    expect(within(closed).queryByRole('article', { name: 'TESTCO IPO' })).toBeNull();
+    expect(screen.getByText('Next bidding close').previousSibling?.textContent).toBe('12 Dec 2099');   // a closed issue's past date is not the next close
   });
 
   it('lists the track record and the yearly tests', async () => {
@@ -200,10 +214,31 @@ describe('day weighting and business quality', () => {
     const v = { model_state: 'learning', as_of: subscription.taken_at, early: true, held_reason: null, p_higher: null, expected_gain_pct: null, rule: null,
       decision: { verdict: 'apply', allotment_chance: null, expected_value: null, reasons: [], aim: { key: 'hold' as const, text: 'Quality 74/100: worth holding after listing.' } },
       lot_value: null, score: 3, score_range: [-7, 5], layers: [], bid_phase: { day: 1, days: 3, days_left: 2, closing: false, label: 'Day 1 of 3' }, projection: null };
-    render(<VerdictBlock v={v as unknown as Parameters<typeof VerdictBlock>[0]["v"]} />);
+    render(<VerdictBlock v={v as unknown as Parameters<typeof VerdictBlock>[0]["v"]} big />);
+    expect(screen.getByText('Apply: one lot, to hold after listing')).toBeTruthy();
     expect(screen.getByText('Day 1 of 3 · early')).toBeTruthy();
     expect(screen.getByText('to hold')).toBeTruthy();
     expect(screen.getByText('Quality 74/100: worth holding after listing.')).toBeTruthy();
+  });
+});
+
+describe('how the verdict is weighted', () => {
+  it('says how far early bids can move the total now and in full from 3 PM on the last day', () => {
+    const v = { ...openIssue.verdict, early: true, score: 1, bid_phase: { day: 2, days: 3, days_left: 1, closing: false, label: 'Day 2 of 3' },
+      layers: [{ key: 'demand', label: 'Demand (category bids)', points: 1, counted: true, reading: 1, min: 0, max: 1, full_min: -2, full_max: 2, text: 'Day 2 of 3: early.' }] };
+    render(<WeightChart v={v as unknown as Parameters<typeof WeightChart>[0]["v"]} full />);
+    expect(screen.getByText(/Day 2 of 3: bids can give 0 to \+1 now\. From 3 PM on the last bidding day they count in full, -2 to \+2\./)).toBeTruthy();
+    expect(screen.getByLabelText(/^Demand \(bids\): \+1 \(can give -2 to \+2, 0 to \+1 for now\)$/)).toBeTruthy();
+    expect(screen.getByText('Day 2 of 3: early.')).toBeTruthy();                // the full view gives each layer's reason
+  });
+
+  it('draws layers from an older API reply that has no ranges, and words the allotment chance as in the mock', () => {
+    const v = { ...openIssue.verdict, thresholds: undefined, layers: [{ key: 'issue', label: 'The issue', points: -1, counted: true, text: 'Mostly a sale.' }] };
+    render(<WeightChart v={v as unknown as Parameters<typeof WeightChart>[0]["v"]} />);
+    expect(screen.getByLabelText(/^The issue: -1 \(can give -1 to 0\)$/)).toBeTruthy();
+    expect(allotmentText(0.125)).toBe('about 1 in 8');
+    expect(allotmentText(0.99)).toBe('almost certain');
+    expect(allotmentText(null)).toBe('—');
   });
 });
 

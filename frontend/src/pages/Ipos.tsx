@@ -15,11 +15,11 @@ type Range = { median: number; low: number; high: number };
 type Projection = { available: boolean; days_left: number; pool: number; neighbours?: number; final?: Record<string, Range>; reason?: string } | null;
 type QualityPart = { key: string; label: string; points: number | null; max: number; text: string; page: number | null };
 export type Quality = { score: number | null; band: 'strong' | 'fair' | 'weak' | null; parts: QualityPart[]; known_points: number; document_kind: string | null; reason: string | null } | null;
-type Layer = { key: string; label: string; points: number | null; counted: boolean; text: string };
+type Layer = { key: string; label: string; points: number | null; counted: boolean; text: string; reading?: number | null; min?: number; max?: number; full_min?: number; full_max?: number };
 type Verdict = {
   model_state: string; as_of: string | null; early: boolean | null; held_reason: string | null; p_higher: number | null; expected_gain_pct: number | null;
   rule: { passes: boolean; text: string } | null; decision: Decision | null; lot_value?: string | null;
-  layers?: Layer[]; score?: number | null; score_range?: [number, number]; bid_phase?: BidPhase; projection?: Projection; quality?: Quality;
+  layers?: Layer[]; score?: number | null; score_range?: [number, number]; thresholds?: { apply_small: number; apply: number }; bid_phase?: BidPhase; projection?: Projection; quality?: Quality;
 };
 type Outcome = { gain_open_pct: number | null; gain_close_pct: number | null; withdrawn: boolean; day30_close: string | null; listing_close: string | null;
   listing_open?: string | null; checked?: boolean; note?: string | null } | null;
@@ -27,7 +27,7 @@ export type IpoCard = {
   id: string; symbol: string | null; company_name: string; status: string; board: string; open_date: string | null; close_date: string | null; listing_date: string | null;
   price_low: string | null; price_high: string | null; issue_price: string | null; lot_size: number | null; size_cr: string | null; anchor_cr: string | null;
   subscription: Subscription; flag_counts: Record<'red' | 'amber' | 'good', number> | null; top_flags: Flag[]; verdict: Verdict | null; outcome: Outcome;
-  bid_source?: string | null; document?: DocState | null; doc_summary?: DocSummary | null;
+  bid_source?: string | null; document?: DocState | null; doc_summary?: DocSummary | null; sector?: { sector: string; industry?: string | null } | null;
 };
 type Said = { text: string; page: number | null } | null;
 type Figure = { value: string; page: number | null; unit?: string | null; by: 'gemini' | 'code' };
@@ -75,6 +75,7 @@ const FEATURE_WORDS: Record<string, string> = {
   log_qib: 'QIB demand', log_nii: 'NII demand', log_retail: 'Retail demand', log_total: 'Total demand', log_size_cr: 'Issue size', nifty_30d_pct: 'NIFTY last 30 days',
   nii_split: 'After NII split (Apr 2022)', t3_listing: 'T+3 listing era', anchor_40: 'Anchor 40% rule', doc_red: 'Red flags in document', doc_amber: 'Amber flags', doc_good: 'Good points',
   rev_cagr_pct: 'Revenue growth', loss_latest: 'Loss in latest year', issue_pe: 'Issue P/E',
+  size_missing: 'Issue size not known', market_missing: 'NIFTY move not known', doc_missing: 'Offer document not read', fin_missing: 'Results not read',
 };
 
 const dash = '—';
@@ -95,6 +96,8 @@ const toneOfVerdict = (v: Verdict | null): Tone => {
   return k === 'apply' ? 'apply' : k === 'apply_small' ? 'small' : k === 'skip' ? 'skip' : 'none';
 };
 const todayIST = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+/** Still taking bids: open, and its last bidding day is today or later. The open list also keeps issues closed in the last week until they list. */
+const biddingNow = (i: IpoCard) => i.status === 'open' && (!i.close_date || i.close_date >= todayIST());
 const num = (v: string | null | undefined) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
 const gainTone = (v: number | null | undefined) => (v == null ? '' : v > 0 ? 'ipo-up' : v < 0 ? 'ipo-down' : '');
 const barTone = (t: number) => (t < 1 ? 'ipo-weak' : t < 3 ? 'ipo-mid' : 'ipo-strong');
@@ -143,13 +146,26 @@ export function IposPage() {
       {data.sources.nse_enabled && data.sources.watch_enabled === false && <Banner tone="info">The IPO watch is switched off on the server (IPO_WATCH_ENABLED), so open issues are only read when the refresh script runs.</Banner>}
       {learning && <p className="ipo-note">Each verdict adds up layers: bids, the offer document, the issue and the market. The trained model is one more layer, and it is shown but not counted until it passes its yearly tests.</p>}
       <Tabs label="IPO lists" items={tabs} active={tab} onChange={changeTab} />
-      {tab === 'open' && (g!.open.length ? (
-        <>
-          <OpenTiles open={g!.open} listed={g!.listed} onLast10={() => changeTab('last10')} />
-          <div className="ipo-grid">{g!.open.map((i) => <OpenCard key={i.id} issue={i} selected={selected?.id === i.id} onOpen={() => setSelected(selected?.id === i.id ? null : i)} />)}</div>
-          {detail}
-        </>
-      ) : <EmptyState>No mainboard issue is open for bidding right now.</EmptyState>)}
+      {tab === 'open' && (g!.open.length ? (() => {
+        const live = g!.open.filter(biddingNow);
+        const done = g!.open.filter((i) => !biddingNow(i));
+        const card = (i: IpoCard) => <OpenCard key={i.id} issue={i} selected={selected?.id === i.id} onOpen={() => setSelected(selected?.id === i.id ? null : i)} />;
+        const isLive = selected ? live.some((i) => i.id === selected.id) : false;
+        return (
+          <>
+            <OpenTiles open={live} listed={g!.listed} onLast10={() => changeTab('last10')} />
+            {live.length ? <div className="ipo-grid">{live.map(card)}</div> : <EmptyState>No mainboard issue is taking bids right now.</EmptyState>}
+            {isLive && detail}
+            {done.length > 0 && (
+              <section className="ipo-closed" aria-label="Bidding closed, waiting to list">
+                <div className="ipo-sech"><h2>Bidding closed, waiting to list</h2><span className="ipo-cnt">{done.length} · final bids, verdict kept for the record</span></div>
+                <div className="ipo-grid">{done.map(card)}</div>
+                {!isLive && detail}
+              </section>
+            )}
+          </>
+        );
+      })() : <EmptyState>No mainboard issue is open for bidding right now.</EmptyState>)}
       {tab !== 'open' && tab !== 'model' && detail}
       {tab === 'upcoming' && <Panel title={`Opening in the next ${data.totals?.upcoming_days ?? 10} days`} note="from NSE's upcoming list">
         <SimpleList label="Upcoming issues" rows={g!.upcoming} onOpen={setSelected} cols={['Board', 'Opens', 'Closes', 'Price band', 'Issue size', 'Layers so far']}
@@ -181,7 +197,7 @@ function OpenTiles({ open, listed, onLast10 }: { open: IpoCard[]; listed: IpoCar
   const last = [...listed].filter((r) => r.listing_date).sort((a, b) => (b.listing_date! > a.listing_date! ? 1 : -1)).slice(0, 10);
   const recent = last.filter((r) => r.outcome?.gain_close_pct != null);
   const avg = recent.length ? recent.reduce((a, r) => a + (r.outcome!.gain_close_pct as number), 0) / recent.length : null;
-  const next = open.map((i) => i.close_date).filter((d): d is string => !!d).sort()[0] ?? null;
+  const next = open.map((i) => i.close_date).filter((d): d is string => !!d && d >= todayIST()).sort()[0] ?? null;
   return (
     <div className="ipo-tiles">
       <Tile value={String(count('apply'))} label="Apply" sub="bids, document and market agree" tone="ipo-up" />
@@ -231,48 +247,125 @@ function layersSoFar(v: Verdict | null): string {
   return judged.map((l) => `${l.label.split(' (')[0]} ${signed(l.points as number)}`).join(' · ');
 }
 
-function Layers({ layers }: { layers: Layer[] }) {
+/** The points each layer can give when the API is older than its own min and max. Same as verdict.RANGES on the server. */
+const LAYER_RANGE: Record<string, [number, number]> = { demand: [-2, 2], document: [-2, 1], issue: [-1, 0], market: [-1, 1], model: [-1, 1] };
+const SCALE = 2;   // every layer is drawn on the same -2..+2 line, so a layer that can move the total more takes more room
+const at = (v: number) => ((v + SCALE) / (2 * SCALE)) * 100;
+const SHORT: Record<string, string> = { demand: 'Demand (bids)', document: 'Offer document', issue: 'The issue', market: 'Market mood', model: 'Trained model' };
+
+export function allotmentText(c: number | null | undefined): string {
+  if (c == null) return dash;
+  if (c >= 0.95) return 'almost certain';
+  if (c <= 0) return dash;
+  return `about 1 in ${Math.max(1, Math.round(1 / c))}`;
+}
+
+/** How the verdict is weighted: each layer on the same -2..+2 line, the shaded part the points it can give, the solid part what it gives now;
+ * then the total on the scale the layers can reach, with the points where the verdict turns into Apply small and Apply. */
+export function WeightChart({ v, full = false }: { v: Verdict | null; full?: boolean }) {
+  const layers = v?.layers ?? [];
+  if (!layers.length) return null;
+  const [lo, hi] = v?.score_range ?? [-7, 5];
+  const th = v?.thresholds ?? { apply_small: 1, apply: 3 };
+  const score = v?.score ?? null;
+  const pos = (x: number) => ((Math.min(hi, Math.max(lo, x)) - lo) / (hi - lo)) * 100;
+  const demand = layers.find((l) => l.key === 'demand');
+  const capped = demand && demand.points !== null && demand.min !== undefined && demand.full_min !== undefined && (demand.min !== demand.full_min || demand.max !== demand.full_max);
   return (
-    <ul className="ipo-layers" aria-label="How the verdict is built">
-      {layers.map((l) => (
-        <li key={l.key} className={l.points === null ? 'ipo-layer-unknown' : !l.counted ? 'ipo-layer-shown' : l.points > 0 ? 'ipo-layer-plus' : l.points < 0 ? 'ipo-layer-minus' : ''}>
-          <b>{l.points === null ? dash : !l.counted ? 'not counted' : signed(l.points)}</b><span><strong>{l.label}</strong> {l.text}</span>
-        </li>))}
-    </ul>
+    <section className={`ipo-weights${full ? ' ipo-weights-full' : ''}`} aria-label="How the verdict is weighted">
+      <div className="ipo-weights-head"><strong>How it is weighted</strong><span className="ui-muted ipo-small">shaded: what each layer can give · solid: what it gives now</span></div>
+      <ul className="ipo-wrows">
+        {layers.map((l) => {
+          const [fmin, fmax] = [l.full_min ?? LAYER_RANGE[l.key]?.[0] ?? -1, l.full_max ?? LAYER_RANGE[l.key]?.[1] ?? 1];
+          const [mn, mx] = [l.min ?? fmin, l.max ?? fmax];
+          const p = l.counted ? l.points : l.reading ?? null;
+          const off = l.points === null || !l.counted;
+          const value = l.points === null ? dash : !l.counted ? 'not counted' : signed(l.points);
+          const words = `${SHORT[l.key] ?? l.label}: ${l.points === null ? 'not judged yet' : !l.counted ? `would give ${p === null ? dash : signed(p)}, not counted` : `${signed(l.points)}`} (can give ${signed(fmin)} to ${signed(fmax)}${mn !== fmin || mx !== fmax ? `, ${signed(mn)} to ${signed(mx)} for now` : ''})`;
+          return (
+            <li key={l.key} className={`ipo-wrow${off ? ' ipo-wrow-off' : ''}`} aria-label={words}>
+              <span className="ipo-wlabel">{SHORT[l.key] ?? l.label}</span>
+              <span className="ipo-wtrack" aria-hidden="true">
+                <i className="ipo-wfull" style={{ left: `${at(fmin)}%`, width: `${at(fmax) - at(fmin)}%` }} />
+                {(mn !== fmin || mx !== fmax) && <i className="ipo-wnow" style={{ left: `${at(mn)}%`, width: `${Math.max(1.5, at(mx) - at(mn))}%` }} />}
+                {p !== null && p !== 0 && <i className={`ipo-wpts ${off ? 'ipo-wpts-off' : p > 0 ? 'ipo-wpts-up' : 'ipo-wpts-down'}`} style={{ left: `${at(Math.min(0, p))}%`, width: `${at(Math.abs(p)) - at(0)}%` }} />}
+                <i className="ipo-wzero" />
+              </span>
+              <b className={off ? 'ui-muted' : gainTone(l.points)}>{value}</b>
+              <small className="ipo-wrange">{signed(fmin)} to {signed(fmax)}</small>
+              {full && <span className="ipo-wtext">{l.text}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="ipo-wtotal" aria-label={`Total ${score === null ? 'not known' : signed(score)} on a scale of ${signed(lo)} to ${signed(hi)}. Apply small from ${signed(th.apply_small)}, Apply from ${signed(th.apply)} with no red flag.`}>
+        <span className="ipo-wlabel"><strong>Total</strong></span>
+        <span className="ipo-wscale" aria-hidden="true">
+          <i className="ipo-wz ipo-wz-skip" style={{ left: 0, width: `${pos(th.apply_small - 0.5)}%` }} />
+          <i className="ipo-wz ipo-wz-small" style={{ left: `${pos(th.apply_small - 0.5)}%`, width: `${pos(th.apply - 0.5) - pos(th.apply_small - 0.5)}%` }} />
+          <i className="ipo-wz ipo-wz-apply" style={{ left: `${pos(th.apply - 0.5)}%`, width: `${100 - pos(th.apply - 0.5)}%` }} />
+          {score !== null && <i className="ipo-wmark" style={{ left: `${pos(score)}%` }} />}
+        </span>
+        <b>{score === null ? dash : signed(score)}</b>
+        <small className="ipo-wrange">{signed(lo)} to {signed(hi)}</small>
+      </div>
+      <p className="ipo-wlegend ui-muted ipo-small"><span className="ipo-down">Skip</span> below {signed(th.apply_small)} · <span className="ipo-amber">Apply small</span> from {signed(th.apply_small)} · <span className="ipo-up">Apply</span> from {signed(th.apply)} with no red flag in the document</p>
+      {capped && <p className="ipo-small ipo-wnote">{v?.bid_phase?.label ?? 'Early reading'}: bids can give {signed(demand!.min!)} to {signed(demand!.max!)} now. From 3 PM on the last bidding day they count in full, {signed(demand!.full_min!)} to {signed(demand!.full_max!)}.</p>}
+    </section>
   );
 }
 
+const AIM_HEAD: Record<string, string> = { hold: 'one lot, to hold after listing', listing_gain: 'one lot, for the listing gain' };
+
+/** The verdict. On a card: the chips and three key numbers, as in the mock. In the full analysis: the verdict for a retail application, why, and every layer's
+ * weight with the reason it gives. */
 export function VerdictBlock({ v, big = false }: { v: Verdict | null; big?: boolean }) {
   if (!v) return null;
   const layers = v.layers ?? [];
   if (v.held_reason) return (
     <div className="ipo-verdict ipo-verdict-none" role="status"><strong>No verdict</strong><span>{v.held_reason}</span>
-      {big && layers.length > 0 && <Layers layers={layers} />}</div>);
+      {big && layers.length > 0 && <WeightChart v={v} full />}</div>);
   const d = v.decision;
   const meta = d?.verdict ? VERDICT[d.verdict] : null;
   const tone = toneOfVerdict(v);
   const ml = layers.find((l) => l.key === 'model');
+  const chips = (
+    <div className="ipo-chips">
+      {meta ? <Chip tone={meta.tone}>{meta.label}</Chip> : <Chip tone="neutral">No verdict</Chip>}
+      {d?.aim && <Chip tone={d.aim.key === 'hold' ? 'positive' : 'info'} title={d.aim.text}>{d.aim.key === 'hold' ? 'to hold' : 'for listing gain'}</Chip>}
+      {v.early && <Chip tone="info" title="Readings before 3 PM IST on the last day never count against an issue">{v.bid_phase ? `${v.bid_phase.label} · early` : 'Early reading'}</Chip>}
+    </div>
+  );
+  const model = <li><small>Model: chance it lists higher</small><b>{v.p_higher === null ? dash : `${Math.round(v.p_higher * 100)}%`}{ml && !ml.counted && v.p_higher !== null ? <small> not counted</small> : null}</b></li>;
+  const allot = <li><small>Retail allotment</small><b>{allotmentText(d?.allotment_chance)}</b></li>;
+  if (!big) return (
+    <div className="ipo-verdict-lite">
+      {chips}
+      <ul className="ipo-keys ipo-keys-lined">
+        <li><small>Layers add up to</small><b>{v.score == null ? dash : `${signed(v.score)} pts`}</b></li>
+        {model}{allot}
+      </ul>
+    </div>
+  );
   return (
     <div className={`ipo-verdict ipo-verdict-${tone}`}>
       <div className="ipo-verdict-top">
-        <div className="ipo-chips">
-          {meta ? <Chip tone={meta.tone}>{meta.label}</Chip> : <Chip tone="neutral">No verdict</Chip>}
-          {d?.aim && <Chip tone={d.aim.key === 'hold' ? 'positive' : 'info'} title={d.aim.text}>{d.aim.key === 'hold' ? 'to hold' : 'for listing gain'}</Chip>}
-          {v.early && <Chip tone="info" title="Readings before 3 PM IST on the last day never count against an issue">{v.bid_phase ? `${v.bid_phase.label} · early` : 'Early reading'}</Chip>}
-        </div>
-        {big && <Ring v={v} tone={tone} size="lg" />}
+        <div className="ipo-verdict-title"><span className="ui-muted ipo-small">Verdict for a retail application</span>
+          <h3 className={tone === 'apply' ? 'ipo-up' : tone === 'small' ? 'ipo-amber' : tone === 'skip' ? 'ipo-down' : ''}>
+            {meta ? `${meta.label}${d?.aim && d.verdict !== 'skip' ? `: ${AIM_HEAD[d.aim.key]}` : ''}` : 'No verdict yet'}</h3></div>
+        <Ring v={v} tone={tone} size="lg" />
       </div>
-      <ul className="ipo-keys">
-        <li><small>Layers add up to</small><b>{v.score == null ? dash : `${signed(v.score)} pts`}</b></li>
-        <li><small>Model: chance of listing higher</small><b>{v.p_higher === null ? dash : `${Math.round(v.p_higher * 100)}%`}{ml && !ml.counted && v.p_higher !== null ? <small> not counted</small> : null}</b></li>
-        <li><small>Retail allotment chance</small><b>{d?.allotment_chance == null ? dash : `${Math.round(d.allotment_chance * 100)}%`}</b></li>
+      {chips}
+      <ul className="ipo-keys ipo-keys-lined">
+        <li><small>Money blocked per lot</small><b>{rupees(v.lot_value)}</b></li>
+        {model}{allot}
         <li><small>Expected value per lot</small><b className={gainTone(num(d?.expected_value))}>{rupees(d?.expected_value)}</b></li>
-        {big && <li><small>Money blocked per lot</small><b>{rupees(v.lot_value)}</b></li>}
       </ul>
       {v.early && <ProjectionLine p={v.projection ?? null} />}
       {d && (d.reasons.length > 0 || d.aim) && <ul className="ipo-reasons">{d.reasons.map((r) => <li key={r}>{r}</li>)}{d.aim && <li>{d.aim.text}</li>}</ul>}
-      {layers.length > 0 && <Layers layers={layers} />}
+      {layers.length > 0 && <WeightChart v={v} full />}
       {v.rule && <p className={`ipo-small ${v.rule.passes ? 'ipo-up' : 'ui-muted'}`}>{v.rule.text}</p>}
+      {v.model_state !== 'passed' && <span className="ipo-pill ipo-pill-amber ipo-fit">Learning mode: the model is shown, not counted, until it passes its yearly tests</span>}
     </div>
   );
 }
@@ -375,27 +468,58 @@ export function DocumentSummary({ s, full = false }: { s: DocSummary | null | un
   );
 }
 
+const CARD_CATS: [string, string][] = [['qib', 'QIB'], ['bnii', 'bNII'], ['snii', 'sNII'], ['nii', 'NII'], ['retail', 'Retail'], ['employee', 'Employee']];
+
+/** Category bars on a card, as in the mock: QIB, big and small NII (or NII when the split is not stored), retail and employees, on a log scale. */
+function CardBars({ sub }: { sub: Subscription }) {
+  if (!sub) return <p className="ui-muted ipo-small">No category bids stored yet.</p>;
+  const c = sub.categories;
+  const rows = CARD_CATS.filter(([k]) => c[k]?.times != null && !(k === 'nii' && (c.bnii?.times != null || c.snii?.times != null)));
+  const max = Math.max(1, ...rows.map(([k]) => c[k]?.times ?? 0));
+  return (
+    <div className="ipo-bars" role="table" aria-label="Times subscribed by category">
+      {rows.map(([k, label]) => { const t = c[k]?.times as number;
+        return <div role="row" key={k} className="ipo-bar"><span role="cell" className="ipo-bar-label">{label}</span>
+          <span role="cell" className="ipo-bar-track"><i className={barTone(t)} style={{ width: `${Math.max(2, (Math.log1p(t) / Math.log1p(max)) * 100)}%` }} /></span>
+          <span role="cell" className="ipo-bar-value">{times(t)}</span></div>; })}
+    </div>
+  );
+}
+
+export function valuationText(s: DocSummary | null | undefined): string | null {
+  if (!s || s.issue_pe == null) return null;
+  return s.peer_pe_median != null ? `P/E ${s.issue_pe.toFixed(0)}x vs peers ${s.peer_pe_median.toFixed(0)}x` : `P/E ${s.issue_pe.toFixed(0)}x`;
+}
+
 function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: boolean; onOpen: () => void }) {
   const tone = toneOfVerdict(i.verdict);
+  const closed = !biddingNow(i);
+  const sub = i.subscription;
+  const total = sub?.categories.total?.times;
+  const when = sub ? `${i.verdict?.bid_phase && !sub.is_final ? `${i.verdict.bid_phase.label}, ` : sub.is_final ? 'final, ' : ''}${formatIST(sub.taken_at)}` : null;
+  const val = valuationText(i.doc_summary);
+  const peHigh = i.doc_summary?.issue_pe != null && i.doc_summary.peer_pe_median != null && i.doc_summary.issue_pe > i.doc_summary.peer_pe_median * 1.2;
   return (
     <article className={`ipo-card ipo-card-${tone}${selected ? ' ipo-card-on' : ''}`} aria-label={`${title(i)} IPO`}>
       <header>
-        <div><h3>{title(i)}</h3><span className="ui-muted ipo-small">{i.company_name} · bidding {day(i.open_date)} to {day(i.close_date)}</span></div>
+        <div><h3>{title(i)}</h3><span className="ui-muted ipo-small">{i.sector?.sector ?? i.company_name} · {closed ? `bidding closed ${day(i.close_date)}` : `closes ${i.close_date === todayIST() ? 'today, 5 PM' : day(i.close_date)}`}</span></div>
         <Ring v={i.verdict} tone={tone} />
       </header>
-      <dl className="ipo-facts">
-        <div><dt>Price band</dt><dd>{band(i)}</dd></div>
-        <div><dt>Lot</dt><dd>{i.lot_size ?? dash}{i.lot_size ? ' shares' : ''}</dd></div>
-        <div><dt>Issue size</dt><dd>{crore(i.size_cr)}</dd></div>
-        <div><dt>Anchor</dt><dd>{crore(i.anchor_cr)}</dd></div>
-      </dl>
+      <div className="ipo-chips">
+        <span className="ipo-pill">{band(i)}</span>
+        <span className="ipo-pill">Lot {i.lot_size ?? dash}</span>
+        <span className="ipo-pill">{crore(i.size_cr)}</span>
+      </div>
       <VerdictBlock v={i.verdict} />
-      <QualityBlock q={i.verdict?.quality} />
-      <DocumentSummary s={i.doc_summary} />
-      <CategoryBars sub={i.subscription} />
-      <div className="ipo-chips"><FlagChips counts={i.flag_counts} doc={i.document} /></div>
+      <WeightChart v={i.verdict} />
+      {i.verdict?.early && <ProjectionLine p={i.verdict.projection ?? null} />}
+      <CardBars sub={sub} />
+      {sub && <p className="ui-muted ipo-small">Total {times(total)} · {when}{i.anchor_cr ? ` · anchor book ${crore(i.anchor_cr)}` : ''}</p>}
+      <div className="ipo-chips"><FlagChips counts={i.flag_counts} doc={i.document} />{val && <span className={`ipo-pill${peHigh ? ' ipo-pill-amber' : ''}`}>{val}</span>}</div>
       {i.top_flags.length > 0 && <ul className="ipo-flags">{i.top_flags.map((f) => <FlagRow key={f.code} f={f} />)}</ul>}
       {i.flag_counts && i.top_flags.length === 0 && <p className="ui-muted ipo-small">The document reader found no flags.</p>}
+      <QualityBlock q={i.verdict?.quality} />
+      <DocumentSummary s={i.doc_summary} />
       <Button variant={selected ? 'secondary' : 'primary'} size="sm" onClick={onOpen} aria-expanded={selected}>{selected ? 'Hide full analysis' : 'Open full analysis'}</Button>
     </article>
   );
