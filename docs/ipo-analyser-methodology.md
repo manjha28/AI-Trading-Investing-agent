@@ -13,9 +13,14 @@ Decision support, not investment advice. Mainboard issues on NSE only; SME issue
 - **Open and upcoming issues:** NSE's issue page (api/ipo-detail) gives the bid lot, the issue size text (fresh issue amount, shares on sale, anchor portion in shares), the red herring prospectus (served as a zip) and the consolidated category bids with NSE's own update time. It is read every 3 hours on any day and soon after a restart, so open issues are filled on a weekend too. Issue size and anchor amount are worked out at the upper price ((shares offered + anchor shares) x upper price) and their source says so.
 - **Grey market premium:** not used. Chittorgarh: cross-checking only, never training data.
 
-## Document reader (`ipo-reader-0.1.0`)
+## Document reader (`ipo-reader-0.2.0`)
 - Code splits the document into chapters (table-of-contents pages skipped) and reads the restated summary financials. A row is mapped to periods only when its count of numbers equals the count of period headers; otherwise it is left unread. Ratios (revenue growth, margin, return on net worth, debt to net worth, issue P/E at the upper band) are computed by code.
 - With AI enabled, Gemini answers 22 fixed questions section by section. Each answer must quote the document and name its page; an answer is used only when the quote is found on that page. The model never computes a number.
+- Chapter titles are matched on their letters only, so "SECTION II: RISK FACTORS", small capitals and letters printed twice for bold all count; a title that opens a page wins over one lower down. A contents page is one whose lines start with four or more chapter titles.
+- Restated rows: footnote marks after a label are dropped, a header split over two lines ("As at March 31," over "2025 2024 2023") is read, any period end other than 31 March is a stub period, and when the summary chapter is not found every page holding revenue from operations with net worth or borrowings is tried.
+- When a chapter's heading is not found, the reader is given the pages that mention that chapter's phrases most (marked "found by keywords").
+- Rows the code still cannot read are asked of the reader as two quotes (the period header and the row). Both must be on the page named, and the numbers are read from the quotes by the same code rules.
+- Live issues' documents read by an older reader version are read again from the kept file. `build-ipo-history.sh --reread SYMBOL` does this for one issue and prints the chapters, rows and checked answers found.
 - Flags (red, amber, good) come from code facts and verified answers only.
 
 ## Model (`ipo-model-0.1.0`)

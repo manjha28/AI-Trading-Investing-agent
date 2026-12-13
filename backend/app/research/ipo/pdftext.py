@@ -23,7 +23,11 @@ def pages(content: bytes, *, max_pages: int | None = None) -> list[str]:
                 if max_pages is not None and i >= max_pages:
                     break
                 try:
-                    out.append(page.extract_text() or "")
+                    try:
+                        text = page.dedupe_chars().extract_text()      # letters printed twice to fake bold type would otherwise read "RRIISSKK"
+                    except Exception:  # noqa: BLE001 - fall back to the plain text of the page
+                        text = page.extract_text()
+                    out.append(text or "")
                 except Exception:  # noqa: BLE001 - one broken page is recorded as empty, the rest are still read
                     logger.info("pdf_page_unreadable page=%d", i + 1)
                     out.append("")

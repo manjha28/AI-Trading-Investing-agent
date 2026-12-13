@@ -298,6 +298,12 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         return doc.status
     got = D.read(pages, price_high=issue.price_high if issue else None)
     answers, ai_model = reader.ask(pages, got["sections"], call=ai_call) if use_ai else ({}, None)
+    missing = [k for k in reader.FIN_ROWS if k not in got["facts"]["financials"]]
+    if use_ai and missing:
+        extra = reader.ask_financials(pages, got["sections"], missing, call=ai_call)
+        if extra:
+            got["facts"]["financials"].update(extra)
+            got["facts"]["derived"] = D.derived(got["facts"], price_high=issue.price_high if issue else None)
     issue_ctx = {"ofs_share_pct": _ofs_share(issue)} if issue else None
     flags = D.flags(got["facts"], answers, issue=issue_ctx)
     row = db.scalar(select(IpoDocumentAnalysis).where(IpoDocumentAnalysis.document_id == doc.id, IpoDocumentAnalysis.reader_version == D.READER_VERSION))
@@ -312,6 +318,27 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
     doc.status, doc.error = "read", None
     db.commit()
     return doc.status
+
+
+def reread(db: Session, c: PoliteNse, symbol: str, *, now: datetime | None = None, use_ai: bool = True) -> list[dict[str, Any]]:
+    """Reads one issue's offer documents again now (the kept file, no new download) and says what each reading found: chapters, restated rows, answers."""
+    now = now or datetime.now(timezone.utc)
+    issue = db.scalar(select(IpoIssue).where(IpoIssue.symbol == symbol.upper()).order_by(IpoIssue.open_date.desc().nulls_last()).limit(1))
+    if issue is None:
+        return []
+    out = []
+    docs = sorted(db.scalars(select(IpoDocument).where(IpoDocument.issue_id == issue.id, IpoDocument.kind.in_(tuple(KIND_ORDER)))), key=lambda d: KIND_ORDER.get(d.kind, 9))
+    for doc in docs:
+        status = read_document(db, c, doc, now=now, use_ai=use_ai)
+        row = db.scalar(select(IpoDocumentAnalysis).where(IpoDocumentAnalysis.document_id == doc.id, IpoDocumentAnalysis.reader_version == D.READER_VERSION))
+        ans = (row.answers if row else {}) or {}
+        out.append({"kind": doc.kind, "status": status, "error": doc.error, "pages": doc.pages,
+                    "chapters": {k: f"{v['from_page']}-{v['to_page']}" for k, v in ((row.sections if row else {}) or {}).items()},
+                    "rows": {k: v.get("page") for k, v in (((row.facts if row else {}) or {}).get("financials") or {}).items()},
+                    "derived": ((row.facts if row else {}) or {}).get("derived") or {},
+                    "answers_verified": sum(1 for a in ans.values() if a.get("verified")), "answers_asked": len(ans),
+                    "chapters_by_keywords": sorted({k for k, a in ans.items() if a.get("found_by") == "keywords"})})
+    return out
 
 
 def _ofs_share(issue: IpoIssue | None) -> float | None:
@@ -351,13 +378,15 @@ def live_document_queue(db: Session, *, now: datetime | None = None) -> list[Ipo
     today = now_ist(now).date()
     final = select(IpoDocument.issue_id).where(IpoDocument.kind.in_(("rhp", "prospectus")))
     retry = and_(IpoDocument.status.in_(("failed", "unavailable")), or_(IpoDocument.fetched_at.is_(None), IpoDocument.fetched_at < now - READ_RETRY_AFTER))
+    current = select(IpoDocumentAnalysis.document_id).where(IpoDocumentAnalysis.reader_version == D.READER_VERSION)
+    older = and_(IpoDocument.status == "read", IpoDocument.id.not_in(current))      # read by an older reader: read again (the file is kept, so no new download)
     q = (select(IpoDocument, IpoIssue.status).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id)
          .where(IpoIssue.board == "mainboard", _live_filter(today), IpoDocument.kind.in_(tuple(KIND_ORDER)),
-                or_(IpoDocument.status == "pending", retry),
+                or_(IpoDocument.status == "pending", retry, older),
                 or_(IpoDocument.kind != "drhp", IpoDocument.issue_id.not_in(final))))
     rows = db.execute(q).all()
     rank = {"open": 0, "closed": 1, "upcoming": 2}
-    rows.sort(key=lambda r: (rank.get(r[1], 3), r[0].status != "pending", KIND_ORDER.get(r[0].kind, 9), -(r[0].filed_on or date.min).toordinal()))
+    rows.sort(key=lambda r: (rank.get(r[1], 3), r[0].status not in ("pending", "read"), KIND_ORDER.get(r[0].kind, 9), -(r[0].filed_on or date.min).toordinal()))
     return [r[0] for r in rows]
 
 

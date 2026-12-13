@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models.ipo import IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
+from app.models.ipo import IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
 from app.research.ipo import allotment, documents as D, model as M, outcomes, parse as P, reader, service as SV, sources as S, store
 from app.services.nse_data import PoliteNse
 from test_research_pipeline import client, register, test_engine  # noqa: F401
@@ -894,3 +894,98 @@ def test_chittorgarh_day_wise_readings_are_kept_only_when_the_final_day_matches_
         kept = db.query(IpoSubscriptionSnapshot).filter_by(issue_id=i.id, source="chittorgarh_news").one()
         assert kept.is_final is False and kept.categories["qib"]["times"] == 1.0
         assert CH.match_issue(db, CH.text_of(_IPO_PAGE), "fixtech-labs-ipo").id == i.id
+
+
+# --- reader 0.2: headings as real offer documents print them, rows with footnotes and split headers, keyword pages, quoted rows (TEST FIXTURES) -------------
+
+def _fixture_doc_v2() -> list[str]:
+    """TEST FIXTURE: a made-up offer document laid out the ways real ones are: 'SECTION II:' before a title, small capitals, letters doubled for bold,
+    footnote marks after a row label, a header split over two lines, and a stub period ending in September."""
+    toc = ("TABLE OF CONTENTS\nSECTION I: GENERAL 1\nSECTION II: RISK FACTORS 30\nSECTION III: INTRODUCTION\nTHE OFFER 70\nCAPITAL STRUCTURE 90\n"
+           "OBJECTS OF THE OFFER 120\nOUR BUSINESS 200\nOUR MANAGEMENT 260")
+    risk = "SECTION II: RISK FACTORS\nAn investment involves risk. See Our Business, Objects of the Offer, Capital Structure and Our Management on later pages."
+    capital = "C APITAL S TRUCTURE\nNone of the equity shares held by our promoters are pledged."
+    objects = "OOBBJJEECCTTSS  OOFF  TTHHEE  OOFFFFEERR\nNet proceeds will fund lending. General corporate purposes as stated."
+    summary = ("OFFER DOCUMENT SUMMARY\n(₹ in million, except per share data)\nParticulars As at and for the six months ended As at and for the year ended March 31,\n"
+               "September 30, 2025 2025 2024 2023\nRevenue from operations(1) 1,000.00 2,000.00 1,500.00 1,000.00\n"
+               "Restated profit/(loss) for the year/period 50.00 120.00 (30.00) 10.00\nNet Worth(2) 900.00 850.00 700.00 650.00\n"
+               "Total borrowings (as per balance sheet) 3,000.00 2,500.00 2,000.00 1,000.00\nDiluted EPS (in ₹) 1.20 2.90 (0.80) 0.30")
+    peers = "Comparison with listed industry peers\nBasis for offer price workings. Peer Alpha Fixture Finance P/E 22.4. Peer Beta Fixture Capital P/E 30.1."
+    return [toc, risk, capital, objects, summary, peers]
+
+
+def test_headings_with_section_numbers_small_capitals_and_doubled_letters_are_found():
+    s = D.split_sections(_fixture_doc_v2())
+    assert s["risk_factors"]["from_page"] == 2 and s["capital_structure"]["from_page"] == 3 and s["objects"]["from_page"] == 4
+    assert s["offer_summary"]["from_page"] == 5 and "basis_price" not in s
+    assert D._toc_like(_fixture_doc_v2()[0]) and not D._toc_like(_fixture_doc_v2()[1])     # body text naming chapters is not a contents page
+
+
+def test_restated_rows_with_footnotes_and_a_split_header_are_read():
+    fin = D.read(_fixture_doc_v2(), price_high=Decimal("58"))["facts"]["financials"]
+    assert fin["revenue"]["values"] == {"stub": "100", "FY2025": "200", "FY2024": "150", "FY2023": "100"}
+    assert fin["pat"]["values"]["FY2024"] == "-3" and fin["net_worth"]["values"]["FY2025"] == "85" and fin["borrowings"]["values"]["FY2025"] == "250"
+    assert fin["eps_diluted"]["values"]["FY2025"] == "2.9"
+    assert D._periods("As at March 31,\n2025 2024 2023") == ["FY2025", "FY2024", "FY2023"]
+    assert D._periods("Six months ended September 30, 2025 Fiscal 2025 Fiscal 2024") == ["stub", "FY2025", "FY2024"]
+
+
+def test_a_chapter_without_its_heading_is_read_from_the_pages_that_mention_it_most():
+    pages = _fixture_doc_v2()
+    seen = {}
+
+    def fake_call(payload: dict[str, Any]) -> dict[str, Any]:
+        import json
+        text = payload["contents"][0]["parts"][0]["text"]
+        if "Section: basis_price" in text:
+            seen["basis_price"] = text
+            body = {"answers": [{"id": "peer_pe", "answer": "text", "summary": "Two peers.", "quote": "Peer Alpha Fixture Finance P/E 22.4", "page": 6}]}
+        else:
+            body = {"answers": []}
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps(body)}]}}]}
+    answers, _ = reader.ask(pages, D.split_sections(pages), call=fake_call)
+    assert "[page 6]" in seen["basis_price"]
+    assert answers["peer_pe"]["verified"] is True and answers["peer_pe"]["found_by"] == "keywords"
+
+
+def test_rows_the_code_missed_are_read_from_two_quotes_checked_on_their_page():
+    pages = ["SUMMARY OF FINANCIAL INFORMATION\n(₹ in million)\nParticulars As at March 31,\n2025 2024 2023\n"
+             "Revenue from operations\n(see note 4) 2,000.00 1,500.00 1,000.00\nNet worth 850.00 700.00 650.00\nTotal borrowings 2,500.00 2,000.00 1,000.00"]
+    # TEST FIXTURE: the revenue row wraps, so the code cannot read it; the reader quotes it from the page as it would appear on one line
+    pages[0] += "\nRevenue from operations 2,000.00 1,500.00 1,000.00 (as restated)"
+    got = D.read(pages)
+    assert "revenue" in got["facts"]["financials"]          # found by code on the later line
+
+    pages2 = ["SUMMARY OF FINANCIAL INFORMATION\n(₹ in million)\nAs at March 31, 2025 2024 2023\nNet worth 850.00 700.00 650.00\nTotal borrowings 2,500.00 2,000.00 1,000.00\n"
+              "Revenue from operations 2,000.00 1,500.00"]           # the code cannot match two numbers to three periods
+
+    def fake_call(payload: dict[str, Any]) -> dict[str, Any]:
+        import json
+        rows = [{"id": "revenue", "header_quote": "As at March 31, 2025 2024 2023", "row_quote": "Revenue from operations 2,000.00 1,500.00", "page": 1},
+                {"id": "pat", "header_quote": "As at March 31, 2025 2024 2023", "row_quote": "Profit after tax 99.00 88.00 77.00", "page": 1}]   # not on the page
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps({"rows": rows})}]}}]}
+    got2 = reader.ask_financials(pages2, D.split_sections(pages2), ["revenue", "pat"], call=fake_call)
+    assert got2 == {}                                       # revenue's numbers do not match its periods, profit's quote is not on the page
+
+    def good_call(payload: dict[str, Any]) -> dict[str, Any]:
+        import json
+        rows = [{"id": "pat", "header_quote": "As at March 31, 2025 2024 2023", "row_quote": "Total borrowings 2,500.00 2,000.00 1,000.00", "page": 1}]
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps({"rows": rows})}]}}]}
+    assert reader.ask_financials(pages2, {}, ["pat"], call=good_call) == {}            # a quote of another row is not taken as profit
+
+
+def test_documents_read_by_an_older_reader_are_read_again_for_live_issues(test_engine):  # noqa: F811
+    from app.models.ipo import IpoDocument
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        i = store.upsert_issue(db, {"symbol": "OLDREADFIX", "company_name": "Oldread Fixture Limited", "status": "open", "open_date": date(2026, 12, 11),
+                                    "close_date": date(2026, 12, 15)}, source="t", now=now)
+        doc = IpoDocument(issue_id=i.id, kind="rhp", url="https://nsearchives.nseindia.com/content/ipo/OLDREADFIX.zip", status="read")
+        db.add(doc)
+        db.flush()
+        db.add(IpoDocumentAnalysis(document_id=doc.id, reader_version="ipo-reader-0.1.0", built_at=now, sections={}, facts={}, answers={}, flags=[]))
+        db.commit()
+        assert [d.id for d in SV.live_document_queue(db, now=now)] == [doc.id]
+        db.add(IpoDocumentAnalysis(document_id=doc.id, reader_version=D.READER_VERSION, built_at=now, sections={}, facts={}, answers={}, flags=[]))
+        db.commit()
+        assert SV.live_document_queue(db, now=now) == []

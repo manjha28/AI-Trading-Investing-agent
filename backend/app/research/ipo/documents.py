@@ -14,7 +14,7 @@ from typing import Any
 
 from app.research.ipo import parse as P
 
-READER_VERSION = "ipo-reader-0.1.0"
+READER_VERSION = "ipo-reader-0.2.0"
 
 CHAPTERS: dict[str, tuple[str, ...]] = {
     "offer_summary": ("OFFER DOCUMENT SUMMARY", "SUMMARY OF THE OFFER DOCUMENT", "SUMMARY OF THE DRAFT RED HERRING PROSPECTUS", "SUMMARY OF THE RED HERRING PROSPECTUS",
@@ -42,14 +42,49 @@ def _norm(line: str) -> str:
     return re.sub(r"\s+", " ", line.replace("’", "'").replace("–", "-")).strip().upper()
 
 
-def _heading_hits(text: str) -> set[str]:
+_SECTION_PREFIX = re.compile(r"^SECTION\s*[IVXL0-9]+\s*[:.\-]?\s*")
+
+
+def _undouble(s: str) -> str:
+    """'RRIISSKK' -> 'RISK': some offer documents fake bold type by printing each letter twice, and the text comes out doubled."""
+    if len(s) >= 6 and len(s) % 2 == 0 and all(s[i] == s[i + 1] for i in range(0, len(s), 2)):
+        return s[::2]
+    return s
+
+
+def _hkey(line: str) -> str:
+    """A heading reduced to its letters: 'SECTION II: RISK FACTORS', 'R ISK F ACTORS' (small capitals) and 'RRIISSKK FFAACCTTOORRSS' all give 'RISKFACTORS'."""
+    n = _SECTION_PREFIX.sub("", _norm(line))
+    n = re.sub(r"\s*\d{1,4}\s*$", "", n)                # a page number after the heading
+    letters = _undouble(re.sub(r"[^A-Z']", "", n))
+    return _SECTION_PREFIX.sub("", letters) if letters.startswith("SECTION") else letters
+
+
+_TITLE_KEYS: dict[str, tuple[str, ...]] = {key: tuple(_hkey(t) for t in titles) for key, titles in CHAPTERS.items()}
+
+
+def _toc_like(text: str) -> bool:
+    """A table of contents: lines that start with four or more different chapter titles. Body text that only mentions chapters ("see Our Business") does not count."""
+    found = set()
+    for line in text.splitlines():
+        k = _hkey(line)
+        for key, titles in _TITLE_KEYS.items():
+            if any(t and k.startswith(t) for t in titles):
+                found.add(key)
+    return len(found) >= 4
+
+
+def _heading_hits(text: str, *, top: int = 12) -> set[str]:
+    """Chapters whose title is a line of its own among the first ``top`` non-empty lines of the page."""
     hits = set()
-    for line in text.splitlines()[:12]:          # a chapter heading is at the top of its first page
-        n = _norm(line)
-        for key, titles in CHAPTERS.items():
+    lines = [ln for ln in text.splitlines() if ln.strip()][:top]
+    for line in lines:
+        k = _hkey(line)
+        if len(k) < 6:
+            continue
+        for key, titles in _TITLE_KEYS.items():
             for t in titles:
-                tn = _norm(t)
-                if n == tn or (n.startswith(tn) and len(n) <= len(tn) + 4):
+                if k == t or (k.startswith(t) and len(k) <= len(t) + 3):
                     hits.add(key)
     return hits
 
@@ -57,12 +92,16 @@ def _heading_hits(text: str) -> set[str]:
 def split_sections(pages: list[str]) -> dict[str, dict[str, int]]:
     """section -> {'from_page', 'to_page'} (1-based, inclusive). Pages listing several headings (the table of contents) are skipped. A chapter not found is absent."""
     starts: dict[str, int] = {}
+    weak: dict[str, int] = {}
     for pno, text in enumerate(pages, start=1):
-        upper_all = sum(1 for line in text.splitlines() for t in ("RISK FACTORS", "OBJECTS OF THE", "CAPITAL STRUCTURE", "OUR BUSINESS", "OUR MANAGEMENT") if t in _norm(line))
-        if upper_all >= 4:
+        if _toc_like(text):
             continue                              # table of contents
-        for key in _heading_hits(text):
+        for key in _heading_hits(text, top=3):    # the title opens the page (after a "SECTION II" line or a running head)
             starts.setdefault(key, pno)
+        for key in _heading_hits(text):
+            weak.setdefault(key, pno)
+    for key, pno in weak.items():                 # a title lower on the page counts only when the chapter never opens a page
+        starts.setdefault(key, pno)
     ordered = sorted(starts.items(), key=lambda kv: kv[1])
     out: dict[str, dict[str, int]] = {}
     for i, (key, start) in enumerate(ordered):
@@ -75,11 +114,56 @@ def split_sections(pages: list[str]) -> dict[str, dict[str, int]]:
     return out
 
 
-def section_text(pages: list[str], sections: dict[str, dict[str, int]], key: str, *, max_chars: int | None = None) -> str:
+# When a chapter heading is not found, the pages that mention these phrases most are read instead (each phrase counted once a page).
+SECTION_HINTS: dict[str, tuple[str, ...]] = {
+    "risk_factors": ("risk factors", "internal risk", "could adversely affect", "may adversely affect", "our top ten customers", "negative cash flow"),
+    "objects": ("objects of the offer", "objects of the issue", "net proceeds", "general corporate purposes", "schedule of deployment"),
+    "capital_structure": ("capital structure", "build-up of", "shareholding pattern", "pledge", "encumbrance", "equity shares held by our promoters"),
+    "offer_summary": ("offer document summary", "weighted average cost of acquisition", "summary of outstanding litigation", "pre-offer shareholding"),
+    "basis_price": ("basis for offer price", "basis for issue price", "listed industry peers", "comparison with listed", "p/e"),
+    "promoters": ("our promoters", "promoter group", "experience of our promoters"),
+    "litigation": ("outstanding litigation", "criminal proceedings", "actions taken by regulatory", "material civil litigation", "tax proceedings"),
+    "related_party": ("related party transactions", "related parties", "key managerial personnel"),
+    "business": ("our business", "our customers", "our products", "competitive strengths", "order book"),
+    "industry": ("industry overview", "cagr", "market size", "industry report"),
+    "mdna": ("results of operations", "key performance indicators", "significant factors affecting", "principal components"),
+}
+
+
+def hint_pages(pages: list[str], key: str, *, max_chars: int, skip: set[int] | None = None) -> list[int]:
+    """Pages (1-based, in page order) that mention the section's phrases most, up to ``max_chars`` of text. Empty when no page mentions two of them."""
+    phrases = SECTION_HINTS.get(key, ())
+    scored = []
+    for pno, text in enumerate(pages, start=1):
+        if skip and pno in skip:
+            continue
+        low = text.lower()
+        n = sum(1 for ph in phrases if ph in low)
+        if n >= 2:
+            scored.append((n, pno))
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    chosen, used = [], 0
+    for _n, pno in scored:
+        size = len(pages[pno - 1]) + 12
+        if used + size > max_chars:
+            break
+        chosen.append(pno)
+        used += size
+    return sorted(chosen)
+
+
+def section_text(pages: list[str], sections: dict[str, dict[str, int]], key: str, *, max_chars: int | None = None, by_hint: bool = False) -> str:
+    """The section's text with [page N] markers. With ``by_hint``, a section whose heading was not found is made of the pages that mention its phrases most."""
     rng = sections.get(key)
-    if not rng:
+    if rng:
+        nos = list(range(rng["from_page"], rng["to_page"] + 1))
+    elif by_hint:
+        nos = hint_pages(pages, key, max_chars=max_chars or 180_000)
+    else:
+        nos = []
+    if not nos:
         return ""
-    parts = [f"[page {p}]\n{pages[p - 1]}" for p in range(rng["from_page"], rng["to_page"] + 1)]
+    parts = [f"[page {p}]\n{pages[p - 1]}" for p in nos]
     text = "\n".join(parts)
     return text[:max_chars] if max_chars else text
 
@@ -135,15 +219,23 @@ def offer_amounts(pages: list[str], sections: dict[str, dict[str, int]]) -> dict
 _ROW_LABELS: dict[str, tuple[str, ...]] = {
     "revenue": (r"revenue from operations",),
     "total_income": (r"total income",),
-    "pat": (r"restated (?:consolidated )?profit (?:/ ?\(loss\) )?(?:after tax )?for the (?:year|period)", r"profit (?:/ ?\(loss\) )?after tax", r"net profit (?:/ ?\(loss\) )?for the (?:year|period)",
-            r"profit (?:/ ?\(loss\) )?for the (?:year|period)"),
+    "pat": (r"restated (?:consolidated )?profit ?(?:/ ?\(loss\) ?)?(?:after tax )?for the (?:year|period)", r"profit ?(?:/ ?\(loss\) ?)?after tax",
+            r"net profit ?(?:/ ?\(loss\) ?)?for the (?:year|period)", r"profit ?(?:/ ?\(loss\) ?)?for the (?:year|period)"),
     "net_worth": (r"net worth",),
-    "borrowings": (r"total borrowings",),
+    "borrowings": (r"total borrowings(?: \(as per (?:the )?balance sheet\))?",),
     "ebitda": (r"ebitda",),
-    "eps_diluted": (r"diluted (?:eps|earnings per (?:equity )?share)", r"earnings per (?:equity )?share[^\n]{0,30}diluted"),
+    "eps_diluted": (r"diluted (?:eps|earnings per (?:equity )?share)(?: \(in (?:₹|rs\.?)\))?", r"earnings per (?:equity )?share[^\n]{0,30}diluted(?: \(in (?:₹|rs\.?)\))?",
+                    r"eps[^\n]{0,6}diluted(?: \(in (?:₹|rs\.?)\))?"),
 }
-_PERIOD = re.compile(r"(?:(?:march|mar\.?)\s+31,?\s*|31(?:st)?\s+march,?\s*|fiscal\s*|fy\s*)(\d{4})|(\d+|six|nine|three)\s+months?\s+(?:period\s+)?ended", re.I)
+_MONTHS = "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec"
+_PERIOD = re.compile(
+    rf"(?P<m1>{_MONTHS})\.?\s+(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?,?\s*(?P<y1>(?:19|20)\d{{2}})"
+    rf"|(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<m2>{_MONTHS})\.?,?\s*(?P<y2>(?:19|20)\d{{2}})"
+    r"|(?:fiscal(?:\s+year)?|financial\s+year|fy)\s*'?\s*(?P<y3>(?:19|20)\d{2}|\d{2})\b"
+    r"|(?P<stub>(?:\d+|six|nine|three)\s+months?\s+(?:period\s+)?ended)(?![^\n]{0,6}(?:" + _MONTHS + r"|\d))", re.I)
+_YEARS_ROW = re.compile(r"^\s*(?:(?:19|20)\d{2}\s*){2,}$")
 _VALUE = re.compile(r"\(?-?\d[\d,]*\.\d+\)?|\(?-?\d{1,3}(?:,\d{2,3})+\)?|\(?-?\d+\)?")
+_FOOTNOTE = re.compile(r"^\(\d{1,2}\)$|^\[\d{1,2}\]$")
 
 
 def _num(token: str) -> Decimal | None:
@@ -154,27 +246,80 @@ def _num(token: str) -> Decimal | None:
     return -d if neg else d
 
 
+def _line_periods(line: str) -> list[str]:
+    """'FY2025' for a year ended 31 March, 'stub' for any other period end or a part-year."""
+    found = []
+    for m in _PERIOD.finditer(line):
+        if m.group("stub"):
+            found.append("stub")
+            continue
+        y = m.group("y1") or m.group("y2") or m.group("y3")
+        if m.group("y3"):
+            found.append(f"FY{2000 + int(y) if len(y) == 2 else int(y)}")
+            continue
+        month = (m.group("m1") or m.group("m2") or "").lower()
+        day = int(m.group("d1") or m.group("d2"))
+        found.append(f"FY{y}" if month.startswith("mar") and day == 31 else "stub")
+    return found
+
+
+_BARE_YEAR = re.compile(r"(?<![\d,.])(?:19|20)\d{2}(?![\d,.])")
+_MARCH_CONTEXT = re.compile(r"march\s*31|31\s*march|fiscal|financial year|year ended", re.I)
+
+
 def _periods(text_before: str) -> list[str]:
-    """The period columns of the nearest header line above a row: 'FY2025' for a year ended 31 March, 'stub' for a part-year. Empty when none is found."""
-    for line in reversed(text_before.splitlines()[-25:]):
-        found = []
-        for m in _PERIOD.finditer(line):
-            found.append(f"FY{m.group(1)}" if m.group(1) else "stub")
+    """The period columns of the nearest header line above a row. A header split over lines ('As at March 31,' over '2025 2024 2023', or
+    'September 30, 2025 2025 2024') reads bare years as years ended March when the header names March 31 or fiscal years. Empty when none is found."""
+    lines = text_before.splitlines()[-25:]
+    for i in range(len(lines) - 1, -1, -1):
+        line = lines[i]
+        found = _line_periods(line)
         if len(found) >= 2:
             return found
+        context = " ".join(lines[max(0, i - 2):i + 1])
+        if (found or _YEARS_ROW.match(line)) and _MARCH_CONTEXT.search(context):
+            spans = [m.span() for m in _PERIOD.finditer(line)]
+            cols: list[tuple[int, str]] = [(m.start(), p) for m, p in zip(_PERIOD.finditer(line), found)]
+            for m in _BARE_YEAR.finditer(line):
+                if not any(a <= m.start() < b for a, b in spans):
+                    cols.append((m.start(), f"FY{m.group(0)}"))
+            if len(cols) >= 2 and len(cols) > len(found):
+                return [p for _pos, p in sorted(cols)]
     return []
 
 
-def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any]:
-    """Summary restated numbers, each {'values': {period: str}, 'unit', 'page'} in Rs crore (EPS in rupees). Read from the summary-financials or offer-summary pages."""
+def _row_values(tail: str, n_periods: int) -> list[Decimal] | None:
+    """The row's numbers, one per period. Footnote marks like '(1)' right after the label are dropped first; None when the count still does not match."""
+    toks = _VALUE.findall(tail)
+    while len(toks) > n_periods and toks and _FOOTNOTE.match(toks[0]):
+        toks = toks[1:]
+    vals = [v for v in (_num(t) for t in toks) if v is not None]
+    return vals if vals and len(vals) == n_periods else None
+
+
+def _summary_candidates(pages: list[str], sections: dict[str, dict[str, int]]) -> list[int]:
+    """Pages to look for the restated summary on: the summary chapters first, then every page that names revenue from operations with net worth or
+    borrowings, restated pages first."""
     cand: list[int] = []
     for k in ("summary_financials", "offer_summary"):
         if k in sections:
             cand += list(range(sections[k]["from_page"], min(sections[k]["to_page"], sections[k]["from_page"] + 12) + 1))
-    if not cand:
-        cand = list(range(1, min(len(pages), 40) + 1))
+    extra = []
+    for pno, text in enumerate(pages, start=1):
+        low = text.lower()
+        if "revenue from operations" in low and ("net worth" in low or "borrowings" in low or "earnings per" in low):
+            extra.append((0 if "restated" in low or "summary" in low else 1, pno))
+    cand += [p for _r, p in sorted(extra) if p not in cand]
+    return cand or list(range(1, min(len(pages), 40) + 1))
+
+
+def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any]:
+    """Summary restated numbers, each {'values': {period: str}, 'unit', 'page'} in Rs crore (EPS in rupees). Read from the summary-financials or offer-summary pages,
+    then from other pages that hold the same rows."""
     out: dict[str, Any] = {}
-    for pno in cand:
+    for pno in _summary_candidates(pages, sections):
+        if all(k in out for k in _ROW_LABELS):
+            break
         text = pages[pno - 1]
         unit = page_unit(text)
         lines = text.splitlines()
@@ -187,10 +332,9 @@ def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dic
                     m = re.search(pat, low)
                     if not m:
                         continue
-                    tail = line[m.end():]
-                    vals = [v for v in (_num(t) for t in _VALUE.findall(tail)) if v is not None]
                     periods = _periods("\n".join(lines[:idx]))
-                    if not vals or not periods or len(vals) != len(periods):
+                    vals = _row_values(line[m.end():], len(periods)) if periods else None
+                    if vals is None:
                         continue
                     if key != "eps_diluted":
                         if unit is None:
@@ -202,6 +346,33 @@ def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dic
                                 "source_unit": unit, "page": pno}
                     break
     return out
+
+
+def row_from_quotes(key: str, header: str, row: str, page_text: str) -> dict[str, Any] | None:
+    """One restated row from two quotes the reader found on the same page (verified there): the header that names the periods and the row itself. The numbers
+    are read here by the same rules as above; None when they do not match the periods one to one or the page does not state its unit."""
+    periods = _periods(header)
+    if len(periods) < 2:
+        return None
+    low = row.lower()
+    for pat in _ROW_LABELS.get(key, ()):
+        m = re.search(pat, low)
+        if not m:
+            continue
+        vals = _row_values(row[m.end():], len(periods))
+        if vals is None:
+            return None
+        unit = page_unit(page_text)
+        if key != "eps_diluted":
+            if unit is None:
+                return None
+            conv = [to_crore(v, unit) for v in vals]
+            if any(v is None for v in conv):
+                return None
+            vals = conv  # type: ignore[assignment]
+        return {"values": {p: format(v.normalize(), "f") for p, v in zip(periods, vals)}, "unit": "rupees" if key == "eps_diluted" else "crore",
+                "source_unit": unit, "found_by": "reader_quote"}
+    return None
 
 
 def _fy(values: dict[str, str]) -> list[tuple[int, Decimal]]:

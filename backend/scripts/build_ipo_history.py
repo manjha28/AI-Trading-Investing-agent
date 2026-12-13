@@ -44,6 +44,7 @@ ap.add_argument("--listings", action="store_true", help="only the listing prices
 ap.add_argument("--read-drafts", type=int, default=0, metavar="N",
                 help="only drafts: NSE's offer-document list, then read up to N unread DRHPs, newest filing first (the AI reader too when AI is on), then stop")
 ap.add_argument("--chittorgarh", default="", metavar="YEARS", help="e.g. 2023-2026: day-wise bids from Chittorgarh's free articles for issues that closed in those years, then stop")
+ap.add_argument("--reread", default="", metavar="SYMBOL", help="read one issue's offer documents again now (the kept file) and print what was found, then stop")
 ap.add_argument("--chittorgarh-probe", type=int, default=0, metavar="YEAR", help="report what Chittorgarh's free pages give for one year, then stop")
 args = ap.parse_args()
 
@@ -73,6 +74,21 @@ if args.chittorgarh_probe or args.chittorgarh:
                 log("== Chittorgarh day-wise bids: " + json.dumps(CH.run(db, ch, years=years, log=log)))
     finally:
         ch.close()
+    sys.exit(0)
+
+if args.reread:
+    c = S.client()
+    try:
+        with Session(engine) as db:
+            for r in SV.reread(db, c, args.reread):
+                log(f"== {args.reread.upper()} {r['kind']}: {r['status']} ({r['pages']} pages){' - ' + r['error'] if r['error'] else ''}")
+                log("   chapters found: " + (", ".join(f"{k} {v}" for k, v in r["chapters"].items()) or "none"))
+                log("   chapters read by keywords instead: " + (", ".join(r["chapters_by_keywords"]) or "none"))
+                log("   restated rows (page): " + (json.dumps(r["rows"]) if r["rows"] else "none"))
+                log("   ratios: " + (json.dumps(r["derived"]) if r["derived"] else "none"))
+                log(f"   reader answers checked on their page: {r['answers_verified']} of {r['answers_asked']}")
+    finally:
+        c.close()
     sys.exit(0)
 
 if args.refresh_open:
