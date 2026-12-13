@@ -216,6 +216,31 @@ def offer_amounts(pages: list[str], sections: dict[str, dict[str, int]]) -> dict
     return out
 
 
+_PCT_IN_QUOTE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
+
+
+def pct_from_quote(quote: str) -> Decimal | None:
+    """The first percentage figure in a reader-verified quote, read here by code (the AI never computes it). None when the quote names no percentage."""
+    m = _PCT_IN_QUOTE.search(quote or "")
+    if not m:
+        return None
+    v = P.parse_decimal(m.group(1))
+    return v if v is not None and 0 <= v <= 100 else None
+
+
+_AMOUNT_WITH_UNIT = re.compile(r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d+)?)\s*(million|crores?|lakhs?|billion|cr)\b", re.I)
+
+
+def amount_cr_from_quote(quote: str) -> Decimal | None:
+    """A rupee amount with its own stated unit in a reader-verified quote ('₹ 78.74 million'), read here by code, in crore. None when the quote does not
+    state a unit right next to the figure (a bare number is not guessed at)."""
+    m = _AMOUNT_WITH_UNIT.search(quote or "")
+    if not m:
+        return None
+    v = P.parse_decimal(m.group(1))
+    return to_crore(v, m.group(2)) if v is not None else None
+
+
 _ROW_LABELS: dict[str, tuple[str, ...]] = {
     "revenue": (r"revenue from operations",),
     "total_income": (r"total income",),
@@ -226,6 +251,7 @@ _ROW_LABELS: dict[str, tuple[str, ...]] = {
     "ebitda": (r"ebitda",),
     "eps_diluted": (r"diluted (?:eps|earnings per (?:equity )?share)(?: \(in (?:₹|rs\.?)\))?", r"earnings per (?:equity )?share[^\n]{0,30}diluted(?: \(in (?:₹|rs\.?)\))?",
                     r"eps[^\n]{0,6}diluted(?: \(in (?:₹|rs\.?)\))?"),
+    "cfo": (r"net cash (?:flows?|flow) (?:used in|from|generated (?:from|in)) operating activities",),
 }
 _MONTHS = "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec"
 _PERIOD = re.compile(
@@ -383,15 +409,46 @@ def _row_values(tail: str, n_periods: int) -> list[Decimal] | None:
     return vals if vals and len(vals) == n_periods else None
 
 
-def _summary_candidates(pages: list[str], sections: dict[str, dict[str, int]]) -> list[int]:
+_DROP_NAME_WORDS = {"limited", "ltd", "the", "india", "pvt", "private", "co", "company", "and", "formerly", "known", "as"}
+
+
+def _name_key(text: str) -> str:
+    words = re.sub(r"[^a-z0-9 ]+", " ", text.lower()).split()
+    return " ".join(w for w in words if w not in _DROP_NAME_WORDS)
+
+
+_FOREIGN_ENTITY = re.compile(
+    r"(?:key financial indicators|financial (?:information|highlights|summary|statements)|results of operations)\s+of\s+"
+    r"(our (?:material )?subsidiary|[A-Z][A-Za-z&.]{1,30}(?:\s+[A-Z][A-Za-z&.]{1,30}){0,4})", re.I)
+
+
+def _is_other_entity_page(text: str, company_name: str | None) -> bool:
+    """True when a caption on the page ('certain key financial indicators of ESPL are set forth below') names an entity other than the issuer itself: a
+    subsidiary's or peer's own figures shown for context, which must not be read as the issuer's restated summary."""
+    if not company_name:
+        return False
+    own = _name_key(company_name)
+    for m in _FOREIGN_ENTITY.finditer(text):
+        named = m.group(1)
+        if named.lower().startswith("our "):
+            return True
+        key = _name_key(named)
+        if key and own and key not in own and own not in key:
+            return True
+    return False
+
+
+def _summary_candidates(pages: list[str], sections: dict[str, dict[str, int]], *, company_name: str | None = None) -> list[int]:
     """Pages to look for the restated summary on: the summary chapters first, then every page that names revenue from operations with net worth or
-    borrowings, restated pages first."""
+    borrowings, restated pages first. A page whose own caption names a different entity (a subsidiary's or peer's figures shown for context) is skipped."""
     cand: list[int] = []
     for k in ("summary_financials", "offer_summary"):
         if k in sections:
             cand += list(range(sections[k]["from_page"], min(sections[k]["to_page"], sections[k]["from_page"] + 12) + 1))
     extra = []
     for pno, text in enumerate(pages, start=1):
+        if _is_other_entity_page(text, company_name):
+            continue
         low = text.lower()
         if "revenue from operations" in low and ("net worth" in low or "borrowings" in low or "earnings per" in low):
             extra.append((0 if "restated" in low or "summary" in low else 1, pno))
@@ -399,9 +456,11 @@ def _summary_candidates(pages: list[str], sections: dict[str, dict[str, int]]) -
     return cand or list(range(1, min(len(pages), 40) + 1))
 
 
-def _page_rows(pages: list[str], pno: int, unit: str | None) -> dict[str, Any]:
-    """The summary rows one page holds, read by code. A label split over two lines ('Revenue from' over 'operations 9,123.45 ...') is joined first."""
+def _page_rows(pages: list[str], pno: int, unit: str | None, *, keys: tuple[str, ...] | None = None) -> dict[str, Any]:
+    """The summary rows one page holds, read by code. A label split over two lines ('Revenue from' over 'operations 9,123.45 ...') is joined first.
+    With ``keys``, only those row labels are tried (used to read one chapter for one row without picking up anything else on the page)."""
     out: dict[str, Any] = {}
+    labels = {k: _ROW_LABELS[k] for k in keys} if keys else _ROW_LABELS
     lines = pages[pno - 1].splitlines()
     for idx, line in enumerate(lines):
         cands = [line]
@@ -409,7 +468,7 @@ def _page_rows(pages: list[str], pno: int, unit: str | None) -> dict[str, Any]:
             cands.append(f"{line} {lines[idx + 1]}")
         for cand in cands:
             low = cand.lower()
-            for key, pats in _ROW_LABELS.items():
+            for key, pats in labels.items():
                 if key in out:
                     continue
                 for pat in pats:
@@ -457,15 +516,32 @@ def _consistent_pages(out: dict[str, Any]) -> set[int]:
     return {p for p in pages if pages.count(p) >= 2}
 
 
-def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any]:
+def _borrowings_from_indebtedness(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any]:
+    """'Total borrowings' read from the Financial Indebtedness chapter itself: the one place SEBI requires a combined figure, used when the restated
+    summary never states one (a lender's balance sheet often splits current and non-current borrowings with no combined row there)."""
+    rng = sections.get("indebtedness")
+    if not rng:
+        return {}
+    last_unit: str | None = None
+    for pno in range(rng["from_page"], min(rng["to_page"], rng["from_page"] + 12) + 1):
+        unit = page_unit(pages[pno - 1]) or last_unit
+        last_unit = unit
+        rows = _page_rows(pages, pno, unit, keys=("borrowings",))
+        if rows:
+            return rows
+    return {}
+
+
+def restated_lines(pages: list[str], sections: dict[str, dict[str, int]], *, company_name: str | None = None) -> dict[str, Any]:
     """Summary restated numbers, each {'values': {period: str}, 'unit', 'page'} in Rs crore (EPS in rupees). Read from the summary-financials or offer-summary pages
     (a page that does not restate its unit takes the unit of the page before, as a table running over two pages does), then from other pages only when the
-    page holds a summary table of its own (MIN_ROWS_OUTSIDE_SUMMARY rows), so a figure quoted in a risk factor or a single subsidiary's line is not taken."""
+    page holds a summary table of its own (MIN_ROWS_OUTSIDE_SUMMARY rows) and is not captioned as another entity's figures (``company_name``), so a figure
+    quoted in a risk factor or a single subsidiary's line is not taken. Borrowings still missing is read from the Financial Indebtedness chapter itself."""
     out: dict[str, Any] = {}
     summary = {p for k in ("summary_financials", "offer_summary") if k in sections
                for p in range(sections[k]["from_page"], min(sections[k]["to_page"], sections[k]["from_page"] + 12) + 1)}
     last_unit: str | None = None
-    for pno in _summary_candidates(pages, sections):
+    for pno in _summary_candidates(pages, sections, company_name=company_name):
         if all(k in out for k in _ROW_LABELS):
             break
         unit = page_unit(pages[pno - 1])
@@ -477,7 +553,10 @@ def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dic
             continue
         for k, v in rows.items():
             out.setdefault(k, v)
-    return _consistent(out)
+    out = _consistent(out)
+    if "borrowings" not in out:
+        out.update(_borrowings_from_indebtedness(pages, sections))
+    return out
 
 
 def row_from_quotes(key: str, header: str, row: str, page_text: str) -> dict[str, Any] | None:
@@ -529,6 +608,10 @@ def derived(facts: dict[str, Any], *, price_high: Decimal | None) -> dict[str, A
         out["loss_latest_year"] = bool(pat[-1][1] < 0)
         if rev and rev[-1][0] == pat[-1][0] and rev[-1][1] > 0:
             out["pat_margin_pct"] = round(float(pat[-1][1] / rev[-1][1]) * 100, 1)
+    ocf = _fy(fin.get("cfo", {}).get("values", {})) if fin.get("cfo") else []
+    if pat and ocf and pat[-1][0] == ocf[-1][0] and pat[-1][1] > 0:
+        out["latest_ocf_cr"] = format(ocf[-1][1].normalize(), "f")
+        out["pat_not_cash_backed"] = bool(ocf[-1][1] <= 0 or ocf[-1][1] < pat[-1][1] * Decimal("0.3"))
     nw = _fy(fin.get("net_worth", {}).get("values", {})) if fin.get("net_worth") else []
     debt = _fy(fin.get("borrowings", {}).get("values", {})) if fin.get("borrowings") else []
     if nw and debt and nw[-1][0] == debt[-1][0] and nw[-1][1] > 0:
@@ -567,10 +650,11 @@ def peer_text(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str
     return {"pages": used, "text": text} if used else None
 
 
-def read(pages: list[str], *, price_high: Decimal | None = None) -> dict[str, Any]:
-    """Sections and code-read facts of one document."""
+def read(pages: list[str], *, price_high: Decimal | None = None, company_name: str | None = None) -> dict[str, Any]:
+    """Sections and code-read facts of one document. ``company_name`` (the issuer's own registered name) keeps a subsidiary's or peer's own figures,
+    captioned as such, out of the issuer's restated summary."""
     sections = split_sections(pages)
-    facts: dict[str, Any] = {"offer": offer_amounts(pages, sections), "financials": restated_lines(pages, sections)}
+    facts: dict[str, Any] = {"offer": offer_amounts(pages, sections), "financials": restated_lines(pages, sections, company_name=company_name)}
     peers = peer_text(pages, sections)
     if peers:
         facts["peers"] = peers
@@ -593,6 +677,10 @@ def flags(facts: dict[str, Any], answers: dict[str, Any], *, issue: dict[str, An
         add("amber", "loss_earlier_year", "A loss in one of the earlier years shown (restated).", pat_page)
     if d.get("revenue_fell_last_year"):
         add("amber", "revenue_fell", "Revenue fell in the latest full year.", (fin.get("revenue") or {}).get("page"))
+    if d.get("pat_not_cash_backed"):
+        add("red", "profit_not_cash_backed",
+            f"Profit of ₹{d.get('latest_pat_cr')} crore in the latest year is not backed by operating cash flow (₹{d.get('latest_ocf_cr')} crore).",
+            (fin.get("cfo") or {}).get("page"))
     dnw = d.get("debt_to_net_worth")
     if dnw is not None:
         if dnw > 2:
@@ -605,6 +693,17 @@ def flags(facts: dict[str, Any], answers: dict[str, Any], *, issue: dict[str, An
     roe = d.get("roe_pct")
     if roe is not None and roe >= 20:
         add("good", "high_roe", f"Return on net worth {roe}% in the latest year.", pat_page)
+    lit = answers.get("litigation_amount_vs_networth") or {}
+    if lit.get("verified"):
+        amt = amount_cr_from_quote(lit.get("quote") or "")
+        nw = _fy((fin.get("net_worth") or {}).get("values", {})) if fin.get("net_worth") else []
+        if amt is not None and nw and nw[-1][1] > 0:
+            ratio = float(amt / nw[-1][1])
+            text = f"Outstanding litigation of ₹{amt.normalize():f} crore is {round(ratio * 100)}% of net worth."
+            if ratio >= 0.25:
+                add("red", "litigation_vs_networth", text, lit.get("page"))
+            elif ratio >= 0.1:
+                add("amber", "litigation_vs_networth", text, lit.get("page"))
     offer = facts.get("offer") or {}
     if (offer.get("ofs_only") or {}).get("value"):
         add("amber", "ofs_only", "The whole offer is existing shareholders selling; the company gets no new money.", offer["ofs_only"].get("page"))

@@ -885,6 +885,58 @@ def test_business_quality_score_from_the_document_with_parts_left_out_when_unrea
     assert doc["points"] == 1 and "85/100" in doc["text"]
 
 
+def test_litigation_amount_is_flagged_against_net_worth_only_with_a_stated_unit():
+    assert D.amount_cr_from_quote("the aggregate amount involved is ₹ 78.74 million") == Decimal("7.874")
+    assert D.amount_cr_from_quote("the aggregate amount involved is 78.74") is None        # no unit next to the figure: not guessed at
+
+    facts = {"derived": {}, "financials": {"net_worth": {"values": {"FY2026": "40"}}}, "offer": {}}
+    answers = {"litigation_amount_vs_networth": {"verified": True, "quote": "aggregate claims of ₹ 12 crore are outstanding", "page": 51}}
+    flags = D.flags(facts, answers)
+    red = next(f for f in flags if f["code"] == "litigation_vs_networth")
+    assert red["level"] == "red" and red["page"] == 51 and "30%" in red["text"]            # 12 / 40 = 30% of net worth
+
+    answers["litigation_amount_vs_networth"] = {"verified": True, "quote": "aggregate claims of ₹ 5 crore are outstanding", "page": 51}
+    amber = next(f for f in D.flags(facts, answers) if f["code"] == "litigation_vs_networth")
+    assert amber["level"] == "amber"                                                       # 5 / 40 = 12.5%: amber, not red
+
+    answers["litigation_amount_vs_networth"] = {"verified": False, "quote": "aggregate claims of ₹ 50 crore are outstanding"}
+    assert not [f for f in D.flags(facts, answers) if f["code"] == "litigation_vs_networth"]  # an unverified quote is never used
+
+
+def test_concentration_governance_loss_is_graded_by_the_quoted_percentage():
+    from app.research.ipo import quality as Q
+    cfg = Q.DEFAULT
+    none_quoted = {"customer_concentration_pct": {"verified": False}}
+    assert Q._governance_loss("customer_concentration", none_quoted, 2, cfg) == 2          # no percentage quoted: the flat rate
+    light = {"customer_concentration_pct": {"verified": True, "quote": "top ten customers contributed 55% of revenue"}}
+    assert Q._governance_loss("customer_concentration", light, 2, cfg) == 1                # just over half: lighter than the flat rate
+    full = {"customer_concentration_pct": {"verified": True, "quote": "top ten customers contributed 78% of revenue"}}
+    assert Q._governance_loss("customer_concentration", full, 2, cfg) == 3                 # 1.5x+ the 50% threshold: one point more than the flat rate
+    severe = {"customer_concentration_pct": {"verified": True, "quote": "top ten customers contributed 92% of revenue"}}
+    assert Q._governance_loss("customer_concentration", severe, 2, cfg) == 4               # 1.8x+ the threshold: two points more
+    rp_severe = {"related_party_pct": {"verified": True, "quote": "related party transactions were 18% of revenue"}}
+    assert Q._governance_loss("related_party_large", rp_severe, 2, cfg) == 4               # 1.8x+ the 10% threshold
+    assert "55%" in Q._gov_text("customer_concentration", light)
+    assert Q._gov_text("pending_approvals", {}) == Q.GOV_TEXT["pending_approvals"]          # no percentage question for this one
+
+
+def test_profit_not_backed_by_cash_lowers_the_profit_part_and_flags_red():
+    from app.research.ipo import quality as Q
+    facts = {"derived": {"loss_in_any_year": False, "loss_latest_year": False, "pat_margin_pct": 12.0, "latest_pat_cr": "50", "latest_ocf_cr": "-5",
+                         "pat_not_cash_backed": True},
+             "financials": {"pat": {"page": 41}, "cfo": {"page": 43}}, "offer": {}}
+    q = Q.score(facts, {})
+    parts = {p["key"]: p for p in q["parts"]}
+    assert parts["profit"]["points"] == 10 and "does not back the profit" in parts["profit"]["text"]     # 16 (12% margin band) - 6
+    red = next(f for f in D.flags(facts, {}) if f["code"] == "profit_not_cash_backed")
+    assert red["level"] == "red" and red["page"] == 43 and "50" in red["text"] and "-5" in red["text"]
+
+    backed = {**facts, "derived": {**facts["derived"], "pat_not_cash_backed": False}}
+    q2 = Q.score(backed, {})
+    assert {p["key"]: p for p in q2["parts"]}["profit"]["points"] == 16                                  # no deduction when cash backs the profit
+    assert not [f for f in D.flags(backed, {}) if f["code"] == "profit_not_cash_backed"]
+
+
 _ARTICLE = """<html><nav>QIB 99 times, retail 50x</nav><h1>Fixtech Labs IPO Subscribed 0.20x on Day 1</h1>
 <div>Published: Mar 9, 2026, 12:00 PM IST</div><div>Updated: Mar 9, 2026, 5:10 PM IST</div>
 <p>As of 5 PM on Day 1, the IPO has been subscribed 0.83 times. The Qualified Institutional Buyers (QIBs) segment subscribed 1.00 times, Non-Institutional
@@ -1064,6 +1116,53 @@ def test_restated_rows_drop_revenue_that_cannot_sit_beside_total_income():
     assert "revenue" not in out and "total_income" in out
 
 
+def test_borrowings_missing_from_the_summary_is_read_from_the_indebtedness_chapter():
+    """TEST FIXTURE: a lender's balance sheet splits current and non-current borrowings with no combined row, as real NBFC prospectuses do; the combined
+    figure is stated only in the Financial Indebtedness chapter."""
+    summary = ("SUMMARY OF FINANCIAL INFORMATION\n(₹ in million)\nParticulars Fiscal 2026 Fiscal 2025 Fiscal 2024\nRevenue from operations 9,123.45 6,012.34 5,201.23\n"
+               "Restated profit for the year 812.30 401.20 (900.10)\nNet worth 2,100.00 1,800.00 1,000.00\n"
+               "Non-current borrowings 1,200.00 1,000.00 800.00\nCurrent borrowings 900.00 700.00 600.00\n")
+    indebtedness = "FINANCIAL INDEBTEDNESS\n(₹ in million)\nParticulars Fiscal 2026 Fiscal 2025 Fiscal 2024\nTotal borrowings 2,100.00 1,700.00 1,400.00\n"
+    pages = [summary, "Text", "Text", "Text", indebtedness]
+    sections = D.split_sections(pages)
+    assert "indebtedness" in sections
+    fin = D.restated_lines(pages, sections)
+    assert "borrowings" not in D._page_rows(pages, 1, "million")           # the balance sheet alone states no combined total
+    assert fin["borrowings"] == {"values": {"FY2026": "210", "FY2025": "170", "FY2024": "140"}, "unit": "crore", "source_unit": "million", "page": 5}
+    assert fin["revenue"]["page"] == 1                                    # the ordinary summary-table rows are unaffected
+
+
+def test_a_subsidiarys_own_figures_captioned_as_such_are_not_read_as_the_issuers():
+    """TEST FIXTURE: a subsidiary's own revenue, net worth and EPS, captioned as such, must not be read as the issuer's restated summary."""
+    caption = "Certain key financial indicators of Subco Limited are set forth below:"
+    assert D._is_other_entity_page(caption, "Parentco Limited") is True
+    assert D._is_other_entity_page(caption, None) is False                 # no company name given: nothing is excluded by name
+    assert D._is_other_entity_page(caption, "Subco Limited") is False      # the issuer's own name: not excluded
+    assert D._is_other_entity_page("Results of operations of our Material Subsidiary are discussed below.", "Parentco Limited") is True
+
+    subco = (f"OUR BUSINESS\n{caption}\n(₹ in crore)\nParticulars Fiscal 2026 Fiscal 2025 Fiscal 2024\n"
+             "Revenue from operations 10.00 9.00 8.00\nNet worth 5.00 4.00 3.00\nEarnings per share (Diluted) (in ₹) 1.00 0.90 0.80\n")
+    own = ("RISK FACTORS\nOur business depends on revenue from operations and net worth, set forth below on a consolidated basis:\n(₹ in crore)\n"
+           "Particulars Fiscal 2026 Fiscal 2025 Fiscal 2024\nRevenue from operations 100.00 90.00 80.00\nNet worth 50.00 40.00 30.00\n"
+           "Earnings per share (Diluted) (in ₹) 10.00 9.00 8.00\n")
+    pages = [subco, own]
+    sections = D.split_sections(pages)
+    fin = D.restated_lines(pages, sections, company_name="Parentco Limited")
+    assert fin["revenue"]["page"] == 2 and fin["revenue"]["values"]["FY2026"] == "100"
+    without_name = D.restated_lines(pages, sections)
+    assert without_name["revenue"]["page"] == 1                            # without a company name, nothing is excluded by caption
+
+
+def test_operating_cash_flow_read_from_the_summary_feeds_the_cash_quality_check():
+    pages = ["SUMMARY OF FINANCIAL INFORMATION\n(₹ in crore)\nParticulars Fiscal 2026 Fiscal 2025\nRestated profit for the year 50.00 40.00\n"
+             "Net cash flow used in operating activities (10.00) 30.00\n"]
+    sections = D.split_sections(pages)
+    fin = D.restated_lines(pages, sections)
+    assert fin["cfo"]["values"]["FY2026"] == "-10"
+    d = D.derived({"financials": fin}, price_high=None)
+    assert d["pat_not_cash_backed"] is True and d["latest_ocf_cr"] == "-10"
+
+
 def test_percentages_are_not_read_as_amounts():
     assert D._columns("Particulars Fiscal 2026 Fiscal 2025", " 12.5% 10.1%") is None
 
@@ -1093,8 +1192,10 @@ def test_reader_asks_a_few_questions_per_call_and_tries_a_failed_call_once_more(
         return {"candidates": [{"content": {"parts": [{"text": json.dumps({"answers": []})}]}}]}
     answers, _ = reader.ask(pages, sections, call=flaky)
     risk_calls = [c for c in calls if "Section: risk_factors" in c]
+    n_risk = sum(1 for q in reader.QUESTIONS if q["section"] == "risk_factors")
+    batches = -(-n_risk // reader.QUESTIONS_PER_CALL)
     assert all(c.count("\n- ") <= reader.QUESTIONS_PER_CALL for c in calls)
-    assert len(risk_calls) == 3                     # six questions in two calls, the first tried twice
+    assert len(risk_calls) == batches + 1            # the first batch tried twice
     assert not any(a.get("error") for a in answers.values())
 
 

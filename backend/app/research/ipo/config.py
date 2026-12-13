@@ -87,6 +87,10 @@ class Quality:
     doc_plus: int = 70                  # the offer-document layer of the verdict: +1 at or above, 0 from doc_zero, -1 from doc_minus, -2 below
     doc_zero: int = 45
     doc_minus: int = 30
+    concentration_threshold_pct: float = 50.0    # the "yes" threshold reader.py's customer/supplier concentration questions ask about
+    related_party_threshold_pct: float = 10.0    # the "yes" threshold reader.py's related-party question asks about
+    severity_ratio_full: float = 1.5             # a quoted percentage at least this many times the threshold: the flat governance rate is lost in full
+    severity_ratio_severe: float = 1.8           # at least this many times the threshold: two points more are lost (2.0 would need 100% concentration)
 
 
 @dataclass(frozen=True)

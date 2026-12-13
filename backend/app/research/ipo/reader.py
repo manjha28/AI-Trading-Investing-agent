@@ -18,7 +18,11 @@ logger = logging.getLogger(__name__)
 QUESTIONS: list[dict[str, str]] = [
     {"id": "business_summary", "section": "business", "q": "In two sentences, what does the company sell, to whom, and where does most revenue come from?"},
     {"id": "customer_concentration", "section": "risk_factors", "q": "Do the top ten customers (or fewer) account for more than half of revenue in the latest period?"},
+    {"id": "customer_concentration_pct", "section": "risk_factors",
+     "q": "Quote the line stating what percentage of revenue the top customers (ten or fewer) contributed in the latest period, if a percentage is given."},
     {"id": "supplier_concentration", "section": "risk_factors", "q": "Do a few suppliers provide most of the key raw materials or services, with a stated dependence risk?"},
+    {"id": "supplier_concentration_pct", "section": "risk_factors",
+     "q": "Quote the line stating what percentage of purchases or raw material cost the largest suppliers account for, if a percentage is given."},
     {"id": "negative_operating_cash_flow", "section": "risk_factors", "q": "Has the company reported negative net cash flow from operating activities in any period shown?"},
     {"id": "auditor_remarks", "section": "risk_factors", "q": "Does any auditor report or CARO report in the periods shown contain a qualification, adverse remark or emphasis of matter?"},
     {"id": "pending_approvals", "section": "risk_factors", "q": "Are material licences, approvals or registrations needed for the business still pending or applied for?"},
@@ -34,7 +38,11 @@ QUESTIONS: list[dict[str, str]] = [
     {"id": "promoter_experience", "section": "promoters", "q": "Do the promoters have more than ten years of experience in this line of business, as stated?"},
     {"id": "criminal_or_regulatory_against_promoters", "section": "litigation", "q": "Are there criminal proceedings, or actions by SEBI or another regulator, against the company, its promoters or its directors?"},
     {"id": "litigation_summary", "section": "litigation", "q": "Summarise the outstanding litigation: how many cases of each kind and the total amount involved, as the document's own summary table states."},
+    {"id": "litigation_amount_vs_networth", "section": "litigation",
+     "q": "Quote the line giving the aggregate amount of outstanding litigation or the materiality threshold the document itself states, in rupees."},
     {"id": "related_party_large", "section": "related_party", "q": "Are related-party transactions more than 10% of revenue or of total expenses in any period shown?"},
+    {"id": "related_party_pct", "section": "related_party",
+     "q": "Quote the line stating related-party transactions as a percentage of revenue or of total expenses, if a percentage is given."},
     {"id": "order_book_disclosed", "section": "business", "q": "Does the document state an order book, backlog or contracted revenue figure?"},
     {"id": "industry_growth", "section": "industry", "q": "What growth rate does the industry report quote for the company's main market, and for which years?"},
     {"id": "mdna_drivers", "section": "mdna", "q": "What does management say drove the change in revenue and profit in the latest period?"},
@@ -198,6 +206,7 @@ FIN_ROWS: dict[str, str] = {
     "net_worth": "Net worth",
     "borrowings": "Total borrowings",
     "eps_diluted": "Diluted earnings per share",
+    "cfo": "Net cash flow from operating activities",
 }
 
 FIN_SCHEMA: dict[str, Any] = {

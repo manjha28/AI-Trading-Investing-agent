@@ -15,7 +15,7 @@ Decision support, not investment advice. Mainboard issues on NSE only; SME issue
 
 ## Document reader (`ipo-reader-0.4.0`)
 - Code splits the document into chapters (table-of-contents pages skipped) and reads the restated summary financials. A row is mapped to periods only when its count of numbers equals the count of period headers; otherwise it is left unread. Ratios (revenue growth, margin, return on net worth, debt to net worth, issue P/E at the upper band) are computed by code.
-- With AI enabled, Gemini answers 22 fixed questions section by section. Each answer must quote the document and name its page; an answer is used only when the quote is found on that page. The model never computes a number.
+- With AI enabled, Gemini answers 26 fixed questions section by section. Each answer must quote the document and name its page; an answer is used only when the quote is found on that page. The model never computes a number.
 - Chapter titles are matched on their letters only, so "SECTION II: RISK FACTORS", small capitals and letters printed twice for bold all count; a title that opens a page wins over one lower down. A contents page is one whose lines start with four or more chapter titles.
 - Restated rows: footnote marks after a label are dropped, a header split over two lines ("As at March 31," over "2025 2024 2023") is read, any period end other than 31 March is a stub period, and when the summary chapter is not found every page holding revenue from operations with net worth or borrowings is tried.
 - Reader 0.3: a table header split over several lines with part-year columns first ("Six months Six months Fiscal 2026 ..." over "period ended" over "September 30," over "2026 2025") is read as a whole; part-year columns are labelled stub, stub_2 (newest first) and full years FY. A page that does not restate its unit takes the unit of the summary page before it. A page outside the summary chapters counts only when it holds at least three summary rows, so a figure quoted in a risk factor or for a subsidiary is never taken as the company's results; numbers followed by % are never read as amounts; revenue above total income or below half of it (or profit above total income) is dropped.
@@ -28,6 +28,14 @@ Decision support, not investment advice. Mainboard issues on NSE only; SME issue
 - Rows the code still cannot read are asked of the reader as two quotes (the period header and the row). Both must be on the page named, and the numbers are read from the quotes by the same code rules.
 - Live issues' documents read by an older reader version are read again from the kept file. `build-ipo-history.sh --reread SYMBOL` does this for one issue and prints the chapters, rows and checked answers found.
 - Flags (red, amber, good) come from code facts and verified answers only.
+- Reader 0.4: borrowings still missing from the summary is read once more from the Financial Indebtedness chapter itself, the one place SEBI requires a
+  combined figure (a lender's balance sheet often splits current and non-current borrowings with no total row). A page captioned for a different entity
+  ("certain key financial indicators of ESPL are set forth below") is skipped, so a subsidiary's or peer's own figures are never read as the issuer's.
+- Reader 0.4: operating cash flow is read alongside the summary rows; profit in the latest year that is not backed by it (cash flow negative, or under 30%
+  of the profit shown) is flagged red and costs the profit part of the business quality score. Customer concentration, supplier concentration and large
+  related-party dealings each have a sibling question asking to quote the actual percentage; when the reader's quote is verified and code reads a figure
+  from it, the governance deduction is graded by how far past the yes/no threshold it sits, rather than a flat rate. The aggregate litigation amount the
+  document itself states is compared in code to net worth: amber from 10%, red from 25%.
 
 ## Model (`ipo-model-0.1.0`)
 - Label: listing-day close above the issue price. Withdrawn issues count as not listing higher (gain 0).
@@ -56,7 +64,14 @@ The verdict adds up points from separate layers, all computed by code (settings 
 - Points: the projected median is judged like closing numbers, but an early reading can add at most +1 and never goes below 0.
 
 ## Business quality score (`quality.py`, settings `Quality`)
-Seven parts from the offer document, out of 100: growth 20 (revenue growth a year, a fall in the last year costs points), profit 20 (losses, margin), debt 15 (debt to net worth), returns 15 (return on equity), price 15 (issue P/E against the median P/E of listed peers the document names, from stored valuations), money use 5 (share sold by existing holders, loan repayment), governance 10 (deductions for verified red answers: criminal cases, auditor remarks, negative operating cash flow, pledged promoter shares, large related-party dealings, customer concentration, shares issued well below the offer price, pending approvals). A part that could not be read shows "—" and is left out; the score is points earned over the points of the parts read. It needs at least 50 known points and both growth and profit. Bands: strong from 70, fair from 50, weak below.
+Seven parts from the offer document, out of 100: growth 20 (revenue growth a year, a fall in the last year costs points), profit 20 (losses, margin, and
+a deduction when the latest year's profit is not backed by operating cash flow), debt 15 (debt to net worth), returns 15 (return on equity), price 15
+(issue P/E against the median P/E of listed peers the document names, from stored valuations), money use 5 (share sold by existing holders, loan
+repayment), governance 10 (deductions for verified red answers: criminal cases, auditor remarks, negative operating cash flow, pledged promoter shares,
+large related-party dealings, customer concentration, supplier concentration, shares issued well below the offer price, pending approvals). Customer
+concentration, supplier concentration and related-party dealings are graded by the reader's quoted percentage when there is one (1.5x the yes/no
+threshold loses the flat rate in full, 1.8x loses two points more), else the flat rate. A part that could not be read shows "—" and is left out; the score
+is points earned over the points of the parts read. It needs at least 50 known points and both growth and profit. Bands: strong from 70, fair from 50, weak below.
 
 ## Chittorgarh articles (training history only)
 `build-ipo-history.sh --chittorgarh 2023-2026` reads Chittorgarh's free subscription news articles for past mainboard issues (3 s between pages, pages cached). Figures are taken from the article body only. An issue's articles are kept only when its final-day article agrees with NSE's stored closing numbers on QIB and total (within 5%, or 0.05x), and each kept article must add up (total within its QIB, NII and retail). Kept articles are stored as non-final readings with source `chittorgarh_news`; live bids always come from NSE. Run `--chittorgarh-probe YEAR` first to see how many issues it finds. Chittorgarh's day-wise category table needs an IPOMatrix login and is not used.

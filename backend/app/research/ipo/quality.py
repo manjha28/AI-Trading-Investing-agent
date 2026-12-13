@@ -17,16 +17,53 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.research.ipo import documents as D
 from app.research.ipo.config import DEFAULT, IpoConfig
 
 GOVERNANCE = {"criminal_or_regulatory_against_promoters": 5, "auditor_remarks": 4, "negative_operating_cash_flow": 3, "promoter_pledge": 3,
-              "related_party_large": 2, "customer_concentration": 2, "recent_allotment_below_price": 2, "pending_approvals": 1}
+              "related_party_large": 2, "customer_concentration": 2, "supplier_concentration": 2, "recent_allotment_below_price": 2, "pending_approvals": 1}
 GOV_TEXT = {"criminal_or_regulatory_against_promoters": "proceedings against promoters or directors", "auditor_remarks": "auditor remarks",
             "negative_operating_cash_flow": "negative operating cash flow", "promoter_pledge": "pledged promoter shares",
             "related_party_large": "large related-party dealings", "customer_concentration": "a few customers bring most revenue",
+            "supplier_concentration": "a few suppliers provide most of the key materials or services",
             "recent_allotment_below_price": "shares issued recently well below the offer price", "pending_approvals": "approvals still pending"}
 LABELS = {"growth": "Growth", "profit": "Profit", "debt": "Debt", "returns": "Returns", "price": "Price against peers", "money_use": "Use of the money",
           "governance": "Governance"}
+
+# A yes/no governance question with a sibling question asking to quote the actual percentage, and the threshold reader.py's yes/no wording asks about.
+_CONCENTRATION_QIDS = {"customer_concentration": "customer_concentration_pct", "supplier_concentration": "supplier_concentration_pct",
+                        "related_party_large": "related_party_pct"}
+
+
+def _pct_quoted(qid: str, answers: dict[str, Any]) -> float | None:
+    pct_qid = _CONCENTRATION_QIDS.get(qid)
+    if pct_qid is None:
+        return None
+    a = answers.get(pct_qid) or {}
+    if not a.get("verified"):
+        return None
+    pct = D.pct_from_quote(a.get("quote") or "")
+    return float(pct) if pct is not None else None
+
+
+def _governance_loss(qid: str, answers: dict[str, Any], base_pts: int, cfg: IpoConfig) -> int:
+    """GOVERNANCE[qid]'s points lost: graded by the quoted percentage (code-parsed from a reader-verified quote) when there is one, else the flat rate."""
+    pct = _pct_quoted(qid, answers)
+    if pct is None:
+        return base_pts
+    Q = cfg.quality
+    threshold = Q.related_party_threshold_pct if qid == "related_party_large" else Q.concentration_threshold_pct
+    ratio = pct / threshold
+    if ratio >= Q.severity_ratio_severe:
+        return base_pts + 2
+    if ratio >= Q.severity_ratio_full:
+        return base_pts + 1
+    return max(1, base_pts - 1)
+
+
+def _gov_text(qid: str, answers: dict[str, Any]) -> str:
+    pct = _pct_quoted(qid, answers)
+    return f"{GOV_TEXT[qid]} ({pct:g}%)" if pct is not None else GOV_TEXT[qid]
 
 
 def _part(key: str, points: int, max_points: int, text: str, page: int | None = None) -> dict[str, Any]:
@@ -67,11 +104,12 @@ def score(facts: dict[str, Any] | None, answers: dict[str, Any] | None, *, ofs_s
         parts.append(_part("profit", 6, 20, "Profitable in the latest year, with a loss in an earlier year shown.", pat_page))
     else:
         m = d.get("pat_margin_pct")
-        if m is None:
-            parts.append(_part("profit", 12, 20, "Profitable in every year shown (margin not read).", pat_page))
-        else:
-            pts = 20 if m >= 15 else 16 if m >= 8 else 12 if m >= 3 else 8
-            parts.append(_part("profit", pts, 20, f"Profitable in every year shown; {m}% net margin in the latest year.", pat_page))
+        cash_gap = bool(d.get("pat_not_cash_backed"))
+        pts = (12 if m is None else 20 if m >= 15 else 16 if m >= 8 else 12 if m >= 3 else 8) - (6 if cash_gap else 0)
+        text = "Profitable in every year shown (margin not read)." if m is None else f"Profitable in every year shown; {m}% net margin in the latest year."
+        if cash_gap:
+            text += " But operating cash flow in the latest year does not back the profit shown."
+        parts.append(_part("profit", pts, 20, text, pat_page))
 
     dnw = d.get("debt_to_net_worth")
     if dnw is None:
@@ -115,8 +153,8 @@ def score(facts: dict[str, Any] | None, answers: dict[str, Any] | None, *, ofs_s
         parts.append(_missing("governance", 10, "The document's risk, litigation and capital chapters have not been read by the reader yet."))
     else:
         found = [q for q in GOVERNANCE if (answers.get(q) or {}).get("verified") and (answers.get(q) or {}).get("answer") == "yes"]
-        lost = sum(GOVERNANCE[q] for q in found)
-        text = ("Checked findings: " + "; ".join(GOV_TEXT[q] for q in found) + ".") if found else f"No checked finding in the {len(answered)} questions answered."
+        lost = sum(_governance_loss(q, answers, GOVERNANCE[q], cfg) for q in found)
+        text = ("Checked findings: " + "; ".join(_gov_text(q, answers) for q in found) + ".") if found else f"No checked finding in the {len(answered)} questions answered."
         parts.append(_part("governance", 10 - lost, 10, text))
 
     known = [p for p in parts if p["points"] is not None]

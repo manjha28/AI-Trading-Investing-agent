@@ -298,7 +298,7 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         doc.status, doc.error = "read", None
         db.commit()
         return doc.status
-    got = D.read(pages, price_high=issue.price_high if issue else None)
+    got = D.read(pages, price_high=issue.price_high if issue else None, company_name=issue.company_name if issue else None)
     answers, ai_model = reader.ask(pages, got["sections"], call=ai_call) if use_ai else ({}, None)
     if use_ai:
         pulled = EX.financials(pages, got["sections"], call=ai_call)      # Gemini copies the restated table; each figure checked on its page by code
