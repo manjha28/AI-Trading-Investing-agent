@@ -1,6 +1,7 @@
 """The AI reader: fixed questions, asked section by section, answered by Gemini as JSON with a verbatim quote and the page it is on.
 
-The answer is kept only when its quote is found, word for word (spaces aside), on the page it names: ``verified``. The model computes nothing; any figure shown is parsed by
+The answer is kept only when its quote is found on the page it names (or the page next to it): letters and digits in order, punctuation aside, and every figure exactly
+as written: ``verified`` (see ``locate``). The model computes nothing; any figure shown is parsed by
 code from the verified quote. With AI off (AI_ENABLED false, no key, or IPO_AI_READER_ENABLED false) nothing is asked and the code-read facts and flags still stand."""
 from __future__ import annotations
 
@@ -76,13 +77,56 @@ def verify(answer: dict[str, Any], pages: list[str]) -> bool:
     return _squash(quote) in _squash(pages[page - 1])
 
 
+_ELLIPSIS = re.compile(r"\.\.\.+|…|\[\s*\.\.\.\s*\]")
+
+
+def _alnum(s: str) -> str:
+    return re.sub(r"[^0-9a-z]+", "", s.lower())
+
+
+def locate(quote: str, page: Any, pages: list[str]) -> int | None:
+    """The page a text answer's quote is on, or None. Looser than ``verify`` and used only for answers in words (never for figures read into numbers): letters
+    and digits must match in order, punctuation, dashes, bullets and line breaks aside; a quote the model shortened with '...' matches when each part is on the
+    page in order; a quote running over a page break matches across the two pages; and a page number off by one is corrected to the page the quote is on."""
+    if not isinstance(page, int) or page < 1 or page > len(pages):
+        return None
+    parts = [_alnum(x) for x in _ELLIPSIS.split(quote)]
+    parts = [x for x in parts if x]
+    if not parts or sum(len(x) for x in parts) < 12:
+        return None
+
+    numbers = re.findall(r"\d[\d,.]*\d|\d", quote)
+
+    def on(text: str) -> bool:
+        squashed = re.sub(r"\s+", "", text)
+        if any(n not in squashed for n in numbers):          # every figure in the quote is on the page exactly as written
+            return False
+        hay, at = _alnum(text), 0
+        for part in parts:
+            at = hay.find(part, at)
+            if at < 0:
+                return False
+            at += len(part)
+        return True
+    for p in (page, page - 1, page + 1):
+        if 1 <= p <= len(pages) and on(pages[p - 1]):
+            return p
+    for p in (page - 1, page):
+        if 1 <= p < len(pages) and on(pages[p - 1] + "\n" + pages[p]):
+            return p
+    return None
+
+
+QUESTIONS_PER_CALL = 3      # a few questions per call keeps each answer list well inside the output limit
+
+
 def _request(section_key: str, text: str, qs: list[dict[str, str]]) -> dict[str, Any]:
     from app.services import ai_analyst
     questions = "\n".join(f"- {q['id']}: {q['q']}" for q in qs)
     return {
         "systemInstruction": {"parts": [{"text": SYSTEM}]},
         "contents": [{"role": "user", "parts": [{"text": f"Section: {section_key}\nQuestions:\n{questions}\n\nSection text:\n{text}"}]}],
-        "generationConfig": {"responseMimeType": "application/json", "responseSchema": ai_analyst._gemini_schema(ANSWER_SCHEMA), "maxOutputTokens": 4096, "temperature": 0.0},
+        "generationConfig": {"responseMimeType": "application/json", "responseSchema": ai_analyst._gemini_schema(ANSWER_SCHEMA), "maxOutputTokens": 8192, "temperature": 0.0},
     }
 
 
@@ -112,29 +156,38 @@ def ask(pages: list[str], sections: dict[str, dict[str, int]], *, call: Any = No
                 answers[q["id"]] = {"answer": "not_stated", "summary": "This section was not found in the document.", "quote": "", "page": None, "verified": False,
                                     "section_missing": True}
             continue
-        payload = _request(key, text, qs)
-        try:
-            body = call(payload) if call is not None else ai_analyst._call_gemini(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
-            parsed = json.loads(_text_of(body) or "{}")
-        except Exception as exc:  # noqa: BLE001 - one failed section leaves its questions unanswered; the rest go on
-            logger.warning("ipo_reader_section_failed section=%s error_class=%s", key, type(exc).__name__)
-            for q in qs:
-                answers[q["id"]] = {"answer": "not_stated", "summary": "The reader could not answer this section.", "quote": "", "page": None, "verified": False, "error": True}
-            continue
-        wanted = {q["id"] for q in qs}
-        for a in parsed.get("answers") or []:
-            if not isinstance(a, dict) or a.get("id") not in wanted:
+        for start in range(0, len(qs), QUESTIONS_PER_CALL):
+            chunk = qs[start:start + QUESTIONS_PER_CALL]
+            payload = _request(key, text, chunk)
+            parsed = None
+            for attempt in range(2):                 # one more try: a cut-off or malformed reply is often fine the second time
+                try:
+                    body = call(payload) if call is not None else ai_analyst._call_gemini(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
+                    parsed = json.loads(_text_of(body) or "{}")
+                    break
+                except Exception as exc:  # noqa: BLE001 - one failed call leaves its questions unanswered; the rest go on
+                    logger.warning("ipo_reader_section_failed section=%s attempt=%d error_class=%s", key, attempt + 1, type(exc).__name__)
+            if parsed is None:
+                for q in chunk:
+                    answers[q["id"]] = {"answer": "not_stated", "summary": "The reader could not answer this section.", "quote": "", "page": None, "verified": False, "error": True}
                 continue
-            clean = {"answer": a.get("answer") if a.get("answer") in {"yes", "no", "not_stated", "text"} else "not_stated", "summary": str(a.get("summary") or "")[:300],
-                     "quote": str(a.get("quote") or "")[:300], "page": a.get("page") if isinstance(a.get("page"), int) else None}
-            clean["verified"] = verify(clean, pages)
-            if by_hint:
-                clean["found_by"] = "keywords"          # the chapter heading was not found; these pages mention the section's phrases most
-            if not clean["verified"] and clean["answer"] in {"yes", "no", "text"}:
-                clean["note"] = "The quote was not found on the page given, so this answer is not used."
-            answers[a["id"]] = clean
-        for q in qs:
-            answers.setdefault(q["id"], {"answer": "not_stated", "summary": "", "quote": "", "page": None, "verified": False})
+            wanted = {q["id"] for q in chunk}
+            for a in parsed.get("answers") or []:
+                if not isinstance(a, dict) or a.get("id") not in wanted:
+                    continue
+                clean = {"answer": a.get("answer") if a.get("answer") in {"yes", "no", "not_stated", "text"} else "not_stated", "summary": str(a.get("summary") or "")[:300],
+                         "quote": str(a.get("quote") or "")[:300], "page": a.get("page") if isinstance(a.get("page"), int) else None}
+                found = locate(clean["quote"], clean["page"], pages) if clean["answer"] != "not_stated" else None
+                clean["verified"] = found is not None
+                if found is not None and found != clean["page"]:
+                    clean["page_given"], clean["page"] = clean["page"], found
+                if by_hint:
+                    clean["found_by"] = "keywords"          # the chapter heading was not found; these pages mention the section's phrases most
+                if not clean["verified"] and clean["answer"] in {"yes", "no", "text"}:
+                    clean["note"] = "The quote was not found on the page given, so this answer is not used."
+                answers[a["id"]] = clean
+            for q in chunk:
+                answers.setdefault(q["id"], {"answer": "not_stated", "summary": "", "quote": "", "page": None, "verified": False})
     return answers, f"gemini:{model}" if call is None else "test"
 
 

@@ -14,7 +14,7 @@ from typing import Any
 
 from app.research.ipo import parse as P
 
-READER_VERSION = "ipo-reader-0.2.0"
+READER_VERSION = "ipo-reader-0.3.0"
 
 CHAPTERS: dict[str, tuple[str, ...]] = {
     "offer_summary": ("OFFER DOCUMENT SUMMARY", "SUMMARY OF THE OFFER DOCUMENT", "SUMMARY OF THE DRAFT RED HERRING PROSPECTUS", "SUMMARY OF THE RED HERRING PROSPECTUS",
@@ -288,11 +288,97 @@ def _periods(text_before: str) -> list[str]:
     return []
 
 
+_STUB_WORDS = re.compile(r"\b(?:\d{1,2}|three|six|nine)\s+months?\b", re.I)
+_OTHER_MONTH = re.compile(r"\b(?:january|february|april|may|june|july|august|september|october|november|december|jan|feb|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b\.?", re.I)
+_FISCAL_TOKEN = re.compile(r"(?:fiscal(?:\s+year)?|financial\s+year|fy)\s*'?\s*((?:19|20)\d{2}|\d{2})\b", re.I)
+_MARCH_DATE = re.compile(r"march\s*31\s*,?\s*((?:19|20)\d{2})|31(?:st)?\s*march\s*,?\s*((?:19|20)\d{2})", re.I)
+_ANY_DATE = re.compile(rf"(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s*(?:19|20)\d{{2}}|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTHS})\.?,?\s*(?:19|20)\d{{2}}", re.I)
+_PCT_AFTER = re.compile(r"\d\s*%")
+_MONTH_DAY = re.compile(rf"(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTHS})\b|\b(?:\d{{1,2}}|three|six|nine)\s+months?\b", re.I)
+
+
+def _is_data_line(line: str) -> bool:
+    """A table row: at least two numbers that are not bare years."""
+    line = _MONTH_DAY.sub(" ", line)
+    toks = [t for t in _VALUE.findall(line) if not _BARE_YEAR.fullmatch(t.strip("()-"))]
+    return len(toks) >= 2 and any(ch.isalpha() for ch in line)
+
+
+def _header_periods(lines_above: list[str], n: int) -> list[str]:
+    """The period columns of a table whose header is split over several lines, read from the header block as a whole, for a row with ``n`` numbers.
+
+    Indian offer documents put part-year (stub) columns first and full years after, newest first: 'Six months Six months Fiscal 2026 Fiscal 2025 Fiscal 2024'
+    over 'period ended period ended' over 'September 30, September 30,' over '2026 2025'. Stub columns are counted from their month names or 'N months'; full years
+    from 'Fiscal YYYY' or 'March 31, YYYY', else (when the block names March 31 or fiscal years) from bare years. The columns are used only when stubs plus years
+    add up to ``n``; otherwise none (the row is left unread rather than guessed)."""
+    block: list[str] = []
+    i = len(lines_above) - 1
+    while i >= 0 and (_is_data_line(lines_above[i]) or not lines_above[i].strip()):
+        i -= 1                                    # rows of the same table above this one
+    while i >= 0 and len(block) < 8 and not _is_data_line(lines_above[i]):
+        block.insert(0, lines_above[i])
+        i -= 1
+    text = " ".join(block)
+    if not text.strip():
+        return []
+    fiscal = [m.group(1) for m in _FISCAL_TOKEN.finditer(text)]
+    years = [f"FY{2000 + int(y) if len(y) == 2 else int(y)}" for y in fiscal]
+    years += [f"FY{m.group(1) or m.group(2)}" for m in _MARCH_DATE.finditer(text)]
+    if not fiscal and re.search(r"march|fiscal|financial year|year ended", text, re.I):
+        consumed = [m.span() for m in _ANY_DATE.finditer(text)]
+        years += [f"FY{m.group(0)}" for m in _BARE_YEAR.finditer(text) if not any(a <= m.start() < b for a, b in consumed)]
+    fys: list[str] = []
+    for y in years:
+        if y not in fys:
+            fys.append(y)
+    stubs = max(len(_STUB_WORDS.findall(text)), len(_OTHER_MONTH.findall(text)))
+    if stubs + len(fys) != n or not fys:
+        return []
+    first_stub = min([m.start() for m in _STUB_WORDS.finditer(text)] + [m.start() for m in _OTHER_MONTH.finditer(text)] or [len(text)])
+    first_fy = min([m.start() for m in _FISCAL_TOKEN.finditer(text)] + [m.start() for m in _MARCH_DATE.finditer(text)] + [m.start() for m in _BARE_YEAR.finditer(text)]
+                   or [len(text)])
+    stub_cols = ["stub" if k == 0 else f"stub_{k + 1}" for k in range(stubs)]
+    return stub_cols + fys if first_stub <= first_fy else fys + stub_cols
+
+
+def _columns(text_before: str, tail: str) -> tuple[list[str], list[Decimal]] | None:
+    """Periods and values of one row, matched one to one: the nearest header line first, then the header block read as a whole. None when they do not match
+    or the row's numbers are percentages."""
+    if _PCT_AFTER.search(tail):
+        return None
+    toks = _VALUE.findall(tail)
+    periods = _periods(text_before)
+    vals = _row_values(tail, len(periods)) if periods else None
+    if vals is not None:
+        return _dedupe_stubs(periods), vals
+    for n in sorted({len(toks), len(toks) - 1}, reverse=True):
+        if n < 2:
+            continue
+        cols = _header_periods(text_before.splitlines()[-40:], n)
+        if cols:
+            vals = _row_values(tail, n)
+            if vals is not None:
+                return cols, vals
+    return None
+
+
+def _dedupe_stubs(periods: list[str]) -> list[str]:
+    out: list[str] = []
+    for p in periods:
+        if p == "stub" and "stub" in out:
+            p = f"stub_{sum(1 for q in out if q.startswith('stub')) + 1}"
+        out.append(p)
+    return out
+
+
 def _row_values(tail: str, n_periods: int) -> list[Decimal] | None:
-    """The row's numbers, one per period. Footnote marks like '(1)' right after the label are dropped first; None when the count still does not match."""
+    """The row's numbers, one per period. Footnote marks like '(1)' right after the label, or a note number before figures with decimals, are dropped first;
+    None when the count still does not match."""
     toks = _VALUE.findall(tail)
     while len(toks) > n_periods and toks and _FOOTNOTE.match(toks[0]):
         toks = toks[1:]
+    if len(toks) == n_periods + 1 and re.fullmatch(r"\d{1,2}", toks[0]) and all("." in t for t in toks[1:]):
+        toks = toks[1:]                                  # a note number column: 'Revenue from operations 21 9,123.45 6,012.34 ...'
     vals = [v for v in (_num(t) for t in toks) if v is not None]
     return vals if vals and len(vals) == n_periods else None
 
@@ -313,18 +399,16 @@ def _summary_candidates(pages: list[str], sections: dict[str, dict[str, int]]) -
     return cand or list(range(1, min(len(pages), 40) + 1))
 
 
-def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any]:
-    """Summary restated numbers, each {'values': {period: str}, 'unit', 'page'} in Rs crore (EPS in rupees). Read from the summary-financials or offer-summary pages,
-    then from other pages that hold the same rows."""
+def _page_rows(pages: list[str], pno: int, unit: str | None) -> dict[str, Any]:
+    """The summary rows one page holds, read by code. A label split over two lines ('Revenue from' over 'operations 9,123.45 ...') is joined first."""
     out: dict[str, Any] = {}
-    for pno in _summary_candidates(pages, sections):
-        if all(k in out for k in _ROW_LABELS):
-            break
-        text = pages[pno - 1]
-        unit = page_unit(text)
-        lines = text.splitlines()
-        for idx, line in enumerate(lines):
-            low = line.lower()
+    lines = pages[pno - 1].splitlines()
+    for idx, line in enumerate(lines):
+        cands = [line]
+        if idx + 1 < len(lines) and not _VALUE.search(line):
+            cands.append(f"{line} {lines[idx + 1]}")
+        for cand in cands:
+            low = cand.lower()
             for key, pats in _ROW_LABELS.items():
                 if key in out:
                     continue
@@ -332,36 +416,82 @@ def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dic
                     m = re.search(pat, low)
                     if not m:
                         continue
-                    periods = _periods("\n".join(lines[:idx]))
-                    vals = _row_values(line[m.end():], len(periods)) if periods else None
-                    if vals is None:
+                    got = _columns("\n".join(lines[:idx]), cand[m.end():])
+                    if got is None:
                         continue
+                    periods, vals = got
                     if key != "eps_diluted":
                         if unit is None:
                             continue
-                        vals = [to_crore(v, unit) for v in vals]       # type: ignore[misc]
-                        if any(v is None for v in vals):
+                        conv = [to_crore(v, unit) for v in vals]
+                        if any(v is None for v in conv):
                             continue
+                        vals = conv  # type: ignore[assignment]
                     out[key] = {"values": {p: format(v.normalize(), "f") for p, v in zip(periods, vals)}, "unit": "rupees" if key == "eps_diluted" else "crore",
                                 "source_unit": unit, "page": pno}
                     break
     return out
 
 
+MIN_ROWS_OUTSIDE_SUMMARY = 3      # a page outside the summary chapters counts only when it holds at least this many summary rows (a real summary table)
+
+
+def _consistent(out: dict[str, Any]) -> dict[str, Any]:
+    """Drops a row that cannot be right beside the others for the same year: revenue above total income or below half of it, or profit larger than total
+    income. The row read from the other page is dropped (or revenue when both are from one page)."""
+    def common(a: str, b: str) -> list[str]:
+        return [p for p in out[a]["values"] if p.startswith("FY") and p in out[b]["values"]] if a in out and b in out else []
+    for key, test in (("revenue", lambda r, t: r > t * Decimal("1.05") or r < t * Decimal("0.5")), ("pat", lambda r, t: abs(r) > t * Decimal("1.05"))):
+        yrs = common(key, "total_income")
+        if not yrs:
+            continue
+        r, t = Decimal(out[key]["values"][yrs[-1]]), Decimal(out["total_income"]["values"][yrs[-1]])
+        if t > 0 and test(r, t):
+            drop = "total_income" if out["total_income"]["page"] != out[key]["page"] and out[key]["page"] in _consistent_pages(out) else key
+            out.pop(drop, None)
+    return out
+
+
+def _consistent_pages(out: dict[str, Any]) -> set[int]:
+    pages = [v["page"] for v in out.values()]
+    return {p for p in pages if pages.count(p) >= 2}
+
+
+def restated_lines(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any]:
+    """Summary restated numbers, each {'values': {period: str}, 'unit', 'page'} in Rs crore (EPS in rupees). Read from the summary-financials or offer-summary pages
+    (a page that does not restate its unit takes the unit of the page before, as a table running over two pages does), then from other pages only when the
+    page holds a summary table of its own (MIN_ROWS_OUTSIDE_SUMMARY rows), so a figure quoted in a risk factor or a single subsidiary's line is not taken."""
+    out: dict[str, Any] = {}
+    summary = {p for k in ("summary_financials", "offer_summary") if k in sections
+               for p in range(sections[k]["from_page"], min(sections[k]["to_page"], sections[k]["from_page"] + 12) + 1)}
+    last_unit: str | None = None
+    for pno in _summary_candidates(pages, sections):
+        if all(k in out for k in _ROW_LABELS):
+            break
+        unit = page_unit(pages[pno - 1])
+        if unit is None and pno in summary and pno - 1 in summary:
+            unit = last_unit
+        last_unit = unit if pno in summary else last_unit
+        rows = _page_rows(pages, pno, unit)
+        if pno not in summary and len(rows) < MIN_ROWS_OUTSIDE_SUMMARY:
+            continue
+        for k, v in rows.items():
+            out.setdefault(k, v)
+    return _consistent(out)
+
+
 def row_from_quotes(key: str, header: str, row: str, page_text: str) -> dict[str, Any] | None:
     """One restated row from two quotes the reader found on the same page (verified there): the header that names the periods and the row itself. The numbers
     are read here by the same rules as above; None when they do not match the periods one to one or the page does not state its unit."""
-    periods = _periods(header)
-    if len(periods) < 2:
-        return None
     low = row.lower()
     for pat in _ROW_LABELS.get(key, ()):
         m = re.search(pat, low)
         if not m:
             continue
-        vals = _row_values(row[m.end():], len(periods))
-        if vals is None:
+        got = _columns(header, row[m.end():])
+        if got is None or len(got[0]) < 2:
             return None
+        periods, vals = got
         unit = page_unit(page_text)
         if key != "eps_diluted":
             if unit is None:
@@ -415,10 +545,35 @@ def derived(facts: dict[str, Any], *, price_high: Decimal | None) -> dict[str, A
     return out
 
 
+PEER_TEXT_MAX = 8000
+_PEER_PAGE = re.compile(r"peer", re.I)
+_PE_WORD = re.compile(r"p\s*/\s*e|price\s*(?:to|/)?\s*earnings?", re.I)
+
+
+def peer_text(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any] | None:
+    """The pages of the comparison with listed industry peers (in the Basis for Offer Price chapter, else wherever a page names peers and P/E), kept as text so
+    the listed peers can be matched to stored companies by name in code. None when no such page is found."""
+    rng = sections.get("basis_price")
+    span = range(rng["from_page"], rng["to_page"] + 1) if rng else range(1, len(pages) + 1)
+    hits = [p for p in span if _PEER_PAGE.search(pages[p - 1]) and _PE_WORD.search(pages[p - 1])]
+    if not hits and rng:
+        hits = [p for p in range(1, len(pages) + 1) if "listed industry peers" in pages[p - 1].lower() and _PE_WORD.search(pages[p - 1])]
+    text, used = "", []
+    for p in hits[:4]:
+        if len(text) >= PEER_TEXT_MAX:
+            break
+        text += pages[p - 1][: PEER_TEXT_MAX - len(text)] + "\n"
+        used.append(p)
+    return {"pages": used, "text": text} if used else None
+
+
 def read(pages: list[str], *, price_high: Decimal | None = None) -> dict[str, Any]:
     """Sections and code-read facts of one document."""
     sections = split_sections(pages)
     facts: dict[str, Any] = {"offer": offer_amounts(pages, sections), "financials": restated_lines(pages, sections)}
+    peers = peer_text(pages, sections)
+    if peers:
+        facts["peers"] = peers
     facts["derived"] = derived(facts, price_high=price_high)
     return {"sections": sections, "facts": facts, "pages": len(pages)}
 

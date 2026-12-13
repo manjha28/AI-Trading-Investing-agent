@@ -38,11 +38,12 @@ type PageResp = { groups: Record<'open' | 'upcoming' | 'drhp_filed' | 'listed', 
   sources: { nse_enabled: boolean; watch_enabled?: boolean; last_bid_reading: string | null; ai_reader: boolean }; disclaimer: string;
   totals?: { drhp_filed: number; listed: number; upcoming_later?: number; drafts_unread?: number; upcoming_days?: number };
   market?: { listings: number; avg_gain_pct: number | null } };
+type Reading = { ai: boolean; asked: number; checked: number; unchecked: number; not_stated: number; no_chapter: number; failed: number };
 type KeyPoint = { id: string; question: string; answer: string; summary: string; quote: string; page: number | null };
 type Detail = IpoCard & {
   by_day: ({ day: string } & NonNullable<Subscription>)[]; timeline: { what: string; date: string }[];
   documents: { kind: string; url: string; status: string; pages: number | null; error: string | null }[];
-  analysis: { document_kind: string; built_at: string; ai_model: string | null; flags: Flag[]; key_points: KeyPoint[];
+  analysis: { document_kind: string; built_at: string; ai_model: string | null; flags: Flag[]; key_points: KeyPoint[]; reading?: Reading;
     facts: { derived?: Record<string, number | boolean | string | null>; financials?: Record<string, { values: Record<string, string>; page?: number | null }> }; changes_from_draft?: { what: string; draft: unknown; red_herring: unknown; page: number | null }[] } | null;
   similar: { symbol: string | null; company_name: string; listing_date: string | null; qib: number | null; total: number | null; gain_close_pct: number | null;
     sector?: string | null; industry?: string | null; match?: 'sector_and_demand' | 'demand' }[];
@@ -510,21 +511,57 @@ function Timeline({ items }: { items: Detail['timeline'] }) {
   return <div className="ipo-time">{items.map((t) => <div key={t.what} className={t.date < today ? 'done' : t.date === today ? 'now' : ''}>{t.what}<b>{day(t.date)}</b></div>)}</div>;
 }
 
-function Results({ fin }: { fin: NonNullable<Detail['analysis']>['facts']['financials'] }) {
+const ROWS: [string, string][] = [['revenue', 'Revenue'], ['total_income', 'Total income'], ['pat', 'Profit after tax'], ['net_worth', 'Net worth'],
+  ['borrowings', 'Borrowings'], ['eps_diluted', 'Diluted EPS (₹)']];
+
+/** A period key as read from the document: FY2026, or stub / stub_2 for part-year columns (newest first). */
+export function periodLabel(p: string): string {
+  if (p === 'stub') return 'Part year';
+  if (p === 'stub_2') return 'Earlier part year';
+  const m = /^stub_(\d+)$/.exec(p);
+  return m ? `Part year ${m[1]}` : p;
+}
+
+export function Results({ fin }: { fin: NonNullable<Detail['analysis']>['facts']['financials'] }) {
   const rev = fin?.revenue?.values ?? {};
   const pat = fin?.pat?.values ?? {};
-  const periods = Object.keys(rev);
-  if (!periods.length) return <p className="ui-muted ipo-small">The restated results table has not been read from the document.</p>;
-  const vals = periods.map((p) => [num(rev[p]), num(pat[p])] as const);
+  const fy = (k: string) => k.startsWith('FY');
+  const bars = Object.keys(rev).filter(fy).sort();
+  const shown = ROWS.filter(([k]) => fin?.[k]);
+  if (!shown.length) return <p className="ui-muted ipo-small">The restated results table has not been read from the document.</p>;
+  const cols = Array.from(new Set(shown.flatMap(([k]) => Object.keys(fin?.[k]?.values ?? {}))));
+  cols.sort((a, b) => (fy(a) === fy(b) ? (fy(a) ? a.localeCompare(b) : b.localeCompare(a)) : fy(a) ? -1 : 1));
+  const vals = bars.map((p) => [num(rev[p]), num(pat[p])] as const);
   const max = Math.max(1, ...vals.flatMap(([r, q]) => [Math.abs(r ?? 0), Math.abs(q ?? 0)]));
+  const cell = (k: string, p: string) => { const v = num(fin?.[k]?.values?.[p]); return v == null ? dash : v.toLocaleString('en-IN', { maximumFractionDigits: k === 'eps_diluted' ? 2 : 0 }); };
   return (
-    <div className="ipo-fin" role="table" aria-label="Restated results">
-      {periods.map((p, n) => { const [r, q] = vals[n];
-        return (<div role="row" key={p}><div className="ipo-fpair" aria-hidden="true">
-          <i className="ipo-rev" style={{ height: `${((r ?? 0) / max) * 100}%` }} /><i className={q != null && q < 0 ? 'ipo-loss' : 'ipo-pat'} style={{ height: `${(Math.abs(q ?? 0) / max) * 100}%` }} /></div>
-          <span role="rowheader">{p}</span><span role="cell" className="ipo-small">{r == null ? dash : r.toLocaleString('en-IN', { maximumFractionDigits: 0 })} · <b className={gainTone(q)}>{q == null ? dash : q.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</b></span></div>); })}
-    </div>
+    <>
+      {bars.length > 0 && <div className="ipo-fin" role="table" aria-label="Revenue and profit by year">
+        {bars.map((p, n) => { const [r, q] = vals[n];
+          return (<div role="row" key={p}><div className="ipo-fpair" aria-hidden="true">
+            <i className="ipo-rev" style={{ height: `${((r ?? 0) / max) * 100}%` }} /><i className={q != null && q < 0 ? 'ipo-loss' : 'ipo-pat'} style={{ height: `${(Math.abs(q ?? 0) / max) * 100}%` }} /></div>
+            <span role="rowheader">{p}</span><span role="cell" className="ipo-small">{r == null ? dash : r.toLocaleString('en-IN', { maximumFractionDigits: 0 })} · <b className={gainTone(q)}>{q == null ? dash : q.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</b></span></div>); })}
+      </div>}
+      <div className="ipo-scroll">
+        <table className="ipo-table" aria-label="Restated results">
+          <thead><tr><th>₹ crore</th>{cols.map((c) => <th key={c}>{periodLabel(c)}</th>)}<th>Page</th></tr></thead>
+          <tbody>{ROWS.map(([k, label]) => <tr key={k}><td className="ipo-name">{label}</td>{cols.map((c) => <td key={c}>{fin?.[k] ? cell(k, c) : dash}</td>)}
+            <td>{fin?.[k]?.page ?? dash}</td></tr>)}</tbody>
+        </table>
+      </div>
+    </>
   );
+}
+
+/** One line on how the reader's questions came out, so a short list of answers is explained. */
+export function ReadingLine({ r }: { r?: Reading }) {
+  if (!r || !r.ai) return null;
+  const parts = [`${r.checked} of ${r.asked} questions answered and checked on the page`];
+  if (r.not_stated) parts.push(`${r.not_stated} not stated in the document`);
+  if (r.unchecked) parts.push(`${r.unchecked} left out because the quote was not on the page given`);
+  if (r.no_chapter) parts.push(`${r.no_chapter} in a chapter that was not found`);
+  if (r.failed) parts.push(`${r.failed} not answered because the reader's call failed`);
+  return <p className="ui-muted ipo-small">{parts.join('; ')}.</p>;
 }
 
 function Similar({ d }: { d: Detail }) {
@@ -533,7 +570,9 @@ function Similar({ d }: { d: Detail }) {
   const basis = d.sector
     ? sameSector ? `Same sector (${d.sector.sector}) first, then closest bids and issue size.` + (sameSector < d.similar.length ? ' Rows marked "other sector" match on bids only.' : '')
       : `No past issue in ${d.sector.sector} with stored bids yet, so these match on bids and issue size only.`
-    : "Matched on bids and issue size only, not on business: this company's sector is not known until its offer document is read.";
+    : d.analysis
+      ? "Matched on bids and issue size only, not on business: none of the listed peers named in the offer document is a company the app has a sector for."
+      : "Matched on bids and issue size only, not on business: this company's sector is not known until its offer document is read.";
   return (
     <>
       <p className="ipo-small ipo-basis">{basis}{d.sector?.basis === 'peers' ? ` Sector taken from the listed peers named in the offer document (${d.sector.peers.join(', ')}).` : ''}</p>
@@ -586,6 +625,7 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
             {d.analysis ? (
               <>
                 <p className="ui-muted ipo-small">Read from the {d.analysis.document_kind.toUpperCase()} on {formatIST(d.analysis.built_at)}{d.analysis.ai_model ? `; answers checked against the page they quote (${d.analysis.ai_model})` : '; numbers read by code only'}.</p>
+                <ReadingLine r={d.analysis.reading} />
                 {d.analysis.flags.length > 0 ? <ul className="ipo-flags ipo-flags-boxed">{d.analysis.flags.map((f) => <FlagRow key={f.code} f={f} />)}</ul> : <p className="ui-muted ipo-small">The document reader found no flags.</p>}
                 {d.analysis.key_points.length > 0 && (
                   <details open><summary>Answers from the document ({d.analysis.key_points.length})</summary>
@@ -604,7 +644,7 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
         </div>
         <div className="ipo-cols">
           <section className="ipo-sub" aria-label="Restated results">
-            <div className="ipo-sech"><h3>Restated results</h3><span className="ipo-cnt">₹ cr · revenue and profit</span></div>
+            <div className="ipo-sech"><h3>Restated results</h3><span className="ipo-cnt">₹ crore, as restated in the offer document</span></div>
             {d.analysis ? <Results fin={d.analysis.facts.financials} /> : <p className="ui-muted ipo-small">Shown once the offer document is read.</p>}
             {d.analysis && <dl className="ipo-facts">
               <div><dt>Revenue growth a year</dt><dd>{pct(derived.revenue_cagr_pct as number | null)}</dd></div>

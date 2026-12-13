@@ -73,16 +73,19 @@ def peers_named(db: Session, text: str) -> list[str]:
     return out
 
 
-def issue_sector(db: Session, symbol: str | None, status: str, answers: dict[str, Any] | None) -> dict[str, Any] | None:
-    """{"sector", "industry", "basis": "listed" | "peers", "peers": [symbols]} or None when the sector is not known."""
+def issue_sector(db: Session, symbol: str | None, status: str, answers: dict[str, Any] | None, facts: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """{"sector", "industry", "basis": "listed" | "peers", "peers": [symbols]} or None when the sector is not known. The peers are matched in the reader's checked
+    answer and in the peer-comparison pages the code kept from the document (documents.peer_text)."""
     if symbol and status == "listed":
         own = classify(db, {symbol}).get(symbol.upper())
         if own and own.get("sector"):
             return {**own, "basis": "listed", "peers": []}
     a = (answers or {}).get("peer_pe") or {}
-    if not a.get("verified"):
+    text = f"{a.get('summary') or ''} {a.get('quote') or ''}" if a.get("verified") else ""
+    text += " " + str(((facts or {}).get("peers") or {}).get("text") or "")
+    if not text.strip():
         return None
-    peers = [p for p in peers_named(db, f"{a.get('summary') or ''} {a.get('quote') or ''}") if not symbol or p != symbol.upper()]
+    peers = [p for p in peers_named(db, text) if not symbol or p != symbol.upper()]
     known = classify(db, set(peers))
     votes = Counter(v["sector"] for v in known.values() if v.get("sector"))
     if not votes:

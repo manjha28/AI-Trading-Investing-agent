@@ -233,7 +233,8 @@ def refresh_open_details(db: Session, c: PoliteNse, *, now: datetime | None = No
 
 
 READ_RETRY_AFTER = timedelta(hours=12)     # a live issue's document that could not be read is tried again after this
-READ_STUCK_AFTER = timedelta(hours=2)      # a read still marked "reading" this long after it started never finished (the server stopped it or ran out of memory)
+READ_STUCK_AFTER = timedelta(hours=1)      # a read still marked "reading" this long after it started never finished (the server stopped it or ran out of memory)
+OPEN_RETRY_AFTER = timedelta(hours=2)      # an open issue's document that could not be read is tried again sooner: bidding lasts only three days
 
 
 def read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime | None = None, use_ai: bool = True, ai_call: Any = None) -> str:
@@ -273,7 +274,7 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         return doc.status
     doc.sha256, doc.fetched_at = hashlib.sha256(content).hexdigest(), now
     try:
-        pages = pdftext.pages(content)
+        pages = pdftext.pages_isolated(content)
     except pdftext.PdfUnreadable as exc:
         doc.status, doc.error = "failed", str(exc)[:300]
         db.commit()
@@ -320,6 +321,28 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
     return doc.status
 
 
+def reading_summary(answers: dict[str, Any] | None, ai_model: str | None) -> dict[str, Any]:
+    """How the reader's questions came out: answered and checked on the page, answered but the quote not found on the page given, not stated in the document,
+    chapter not found, or the call failed. ``ai`` is False when the reader was off (no answers asked)."""
+    answers = answers or {}
+    out = {"ai": bool(ai_model), "asked": len(reader.QUESTIONS) if ai_model else 0, "checked": 0, "unchecked": 0, "not_stated": 0, "no_chapter": 0, "failed": 0}
+    for q in reader.QUESTIONS:
+        a = answers.get(q["id"])
+        if not a or not ai_model:
+            continue
+        if a.get("verified"):
+            out["checked"] += 1
+        elif a.get("error"):
+            out["failed"] += 1
+        elif a.get("section_missing"):
+            out["no_chapter"] += 1
+        elif a.get("answer") in {"yes", "no", "text"}:
+            out["unchecked"] += 1
+        else:
+            out["not_stated"] += 1
+    return out
+
+
 def reread(db: Session, c: PoliteNse, symbol: str, *, now: datetime | None = None, use_ai: bool = True) -> list[dict[str, Any]]:
     """Reads one issue's offer documents again now (the kept file, no new download) and says what each reading found: chapters, restated rows, answers."""
     now = now or datetime.now(timezone.utc)
@@ -337,6 +360,11 @@ def reread(db: Session, c: PoliteNse, symbol: str, *, now: datetime | None = Non
                     "rows": {k: v.get("page") for k, v in (((row.facts if row else {}) or {}).get("financials") or {}).items()},
                     "derived": ((row.facts if row else {}) or {}).get("derived") or {},
                     "answers_verified": sum(1 for a in ans.values() if a.get("verified")), "answers_asked": len(ans),
+                    "reading": reading_summary(ans, row.ai_model if row else None),
+                    "peer_pages": (((row.facts if row else {}) or {}).get("peers") or {}).get("pages"),
+                    "sector": SECT.issue_sector(db, issue.symbol, issue.status, ans, row.facts if row else None),
+                    "unchecked": {k: {"page": a.get("page"), "quote": (a.get("quote") or "")[:120]} for k, a in ans.items()
+                                  if not a.get("verified") and a.get("answer") in {"yes", "no", "text"}},
                     "chapters_by_keywords": sorted({k for k, a in ans.items() if a.get("found_by") == "keywords"})})
     return out
 
@@ -373,11 +401,13 @@ def _live_filter(today: date) -> Any:
 def live_document_queue(db: Session, *, now: datetime | None = None) -> list[IpoDocument]:
     """Offer documents of live mainboard issues waiting to be read, in reading order: open issues first, then just-closed, then upcoming; the red herring
     prospectus or prospectus before a draft (a draft is skipped once the issue has one of those); waiting documents before ones that failed (tried again after
-    READ_RETRY_AFTER)."""
+    READ_RETRY_AFTER, or OPEN_RETRY_AFTER while the issue is open)."""
     now = now or datetime.now(timezone.utc)
     today = now_ist(now).date()
     final = select(IpoDocument.issue_id).where(IpoDocument.kind.in_(("rhp", "prospectus")))
-    retry = and_(IpoDocument.status.in_(("failed", "unavailable")), or_(IpoDocument.fetched_at.is_(None), IpoDocument.fetched_at < now - READ_RETRY_AFTER))
+    retry = and_(IpoDocument.status.in_(("failed", "unavailable")),
+                 or_(IpoDocument.fetched_at.is_(None), IpoDocument.fetched_at < now - READ_RETRY_AFTER,
+                     and_(IpoIssue.status == "open", IpoDocument.fetched_at < now - OPEN_RETRY_AFTER)))
     current = select(IpoDocumentAnalysis.document_id).where(IpoDocumentAnalysis.reader_version == D.READER_VERSION)
     older = and_(IpoDocument.status == "read", IpoDocument.id.not_in(current))      # read by an older reader: read again (the file is kept, so no new download)
     q = (select(IpoDocument, IpoIssue.status).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id)
@@ -576,7 +606,7 @@ def quality_for(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentA
     if a is None:
         return None
     d_, an = a
-    sector = SECT.issue_sector(db, issue.symbol, issue.status, an.answers)
+    sector = SECT.issue_sector(db, issue.symbol, issue.status, an.answers, an.facts)
     peers = (sector or {}).get("peers") or []
     med, n = SECT.peer_pe(db, peers) if peers else (None, 0)
     return QL.score(an.facts, an.answers, ofs_share_pct=_ofs_share(issue), peer_pe_median=med, peers_with_pe=n, kind=d_.kind, cfg=cfg)
@@ -871,8 +901,11 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
     card["documents"] = [{"kind": d.kind, "url": d.url, "status": d.status, "pages": d.pages, "error": d.error} for d in docs]
     if a:
         d_, an = a
-        card["analysis"] = {"document_kind": d_.kind, "built_at": an.built_at.isoformat(), "ai_model": an.ai_model, "flags": an.flags, "facts": an.facts,
-                            "sections": an.sections,
+        facts = {k: v for k, v in (an.facts or {}).items() if k != "peers"}
+        if (an.facts or {}).get("peers"):
+            facts["peer_pages"] = an.facts["peers"].get("pages")
+        card["analysis"] = {"document_kind": d_.kind, "built_at": an.built_at.isoformat(), "ai_model": an.ai_model, "flags": an.flags, "facts": facts,
+                            "sections": an.sections, "reading": reading_summary(an.answers, an.ai_model),
                             "key_points": [{"id": q["id"], "question": q["q"], **an.answers[q["id"]]} for q in reader.QUESTIONS
                                            if q["id"] in an.answers and an.answers[q["id"]].get("verified")]}
         drhp = next((x for x in docs if x.kind == "drhp"), None)
@@ -885,7 +918,7 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
     card["quality"] = (card.get("verdict") or {}).get("quality") if card.get("verdict") else quality_for(db, issue, a)
     fsnap = store.latest_snapshot(db, issue.id, final_only=True) or snap
     analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
-    card["sector"] = SECT.issue_sector(db, issue.symbol, issue.status, a[1].answers if a else None)
+    card["sector"] = SECT.issue_sector(db, issue.symbol, issue.status, a[1].answers if a else None, a[1].facts if a else None)
     card["similar"] = similar(db, issue, issue_features(db, issue, fsnap, analysis=analysis, nifty=nifty), sector=card["sector"]) if fsnap else []
     card["disclaimer"] = DISCLAIMER
     return card

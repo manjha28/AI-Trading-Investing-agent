@@ -600,6 +600,9 @@ def test_similar_past_issues_put_the_same_sector_first_and_say_which_match_on_bi
         known = SV.similar(db, current, feats, sector=sector)
         assert [r["symbol"] for r in known] == ["FINFIXA", "FINFIXB", "FINFIXC"] and {r["match"] for r in known} == {"sector_and_demand"}
         assert SECT.issue_sector(db, "NEWFIX", "open", {"peer_pe": {**answers["peer_pe"], "verified": False}}) is None    # an unchecked answer names no sector
+        # the peer-comparison pages kept by code name the peer even when the reader's answer was not checked
+        facts = {"peers": {"pages": [120], "text": "Comparison with listed industry peers\nName of the company P/E\nPeerfix Finance Limited 10 22.4"}}
+        assert SECT.issue_sector(db, "NEWFIX", "open", {}, facts)["peers"] == ["PEERFIX"]
 
 
 # --- drafts, the layered verdict and the Upcoming list ------------------------------------------------------------------
@@ -989,3 +992,110 @@ def test_documents_read_by_an_older_reader_are_read_again_for_live_issues(test_e
         db.add(IpoDocumentAnalysis(document_id=doc.id, reader_version=D.READER_VERSION, built_at=now, sections={}, facts={}, answers={}, flags=[]))
         db.commit()
         assert SV.live_document_queue(db, now=now) == []
+
+
+# --- reader 0.3: split headers, pages outside the summary, looser quote checks for words, peers by code -------------------------------------------------------
+
+def _fixture_split_header() -> list[str]:
+    """TEST FIXTURE: made-up pages. The summary table has two part-year columns whose header runs over four lines; a risk factor quotes a subsidiary's revenue."""
+    p_and_l = ("SUMMARY OF FINANCIAL INFORMATION\nSummary of Restated Consolidated Statement of Profit and Loss\n(₹ in million, except per share data)\n"
+               "Particulars Six months Six months Fiscal 2026 Fiscal 2025 Fiscal 2024\nperiod ended period ended\nSeptember 30, September 30,\n2026 2025\nIncome\n"
+               "Revenue from operations 9,123.45 6,012.34 14,567.89 10,234.56 5,201.23\nTotal income 9,133.45 6,032.34 14,597.89 10,274.56 5,251.23\n"
+               "Restated profit/(loss) for the period/year 812.30 401.20 1,200.50 (300.40) (900.10)\n"
+               "Earnings per equity share – Basic and Diluted (in ₹) 1.20 0.60 1.80 (0.45) (1.40)\n")
+    balance = ("Particulars As at September 30, 2026 As at March 31, 2026 2025 2024\nNet worth 21,858.11 20,100.00 17,059.57 10,383.64\n"
+               "Total borrowings (as per balance sheet) 50,000.00 45,000.00 30,000.00 20,000.00\n")
+    risk = ("RISK FACTORS\n(₹ in million)\nParticulars Fiscal 2024 Fiscal 2025\nRevenue from operations 520.22 121.20\nOur net worth borrowings earnings per share\n")
+    pages = ["Cover page"] * 3 + [risk] + ["Text"] * 6 + [p_and_l, balance] + ["Text"] * 4
+    return pages
+
+
+def test_restated_rows_read_a_header_split_over_lines_and_skip_a_figure_quoted_elsewhere():
+    pages = _fixture_split_header()
+    fin = D.restated_lines(pages, {"summary_financials": {"from_page": 11, "to_page": 12}})
+    assert fin["revenue"]["page"] == 11 and fin["revenue"]["values"] == {"stub": "912.345", "stub_2": "601.234", "FY2026": "1456.789", "FY2025": "1023.456",
+                                                                          "FY2024": "520.123"}
+    assert fin["pat"]["values"]["FY2025"] == "-30.04" and fin["eps_diluted"]["values"]["FY2026"] == "1.8"
+    assert fin["net_worth"]["values"] == {"stub": "2185.811", "FY2026": "2010", "FY2025": "1705.957", "FY2024": "1038.364"}   # unit from the page before
+    assert fin["borrowings"]["page"] == 12
+    alone = D.restated_lines(pages, {})            # summary chapter not found: page 11 holds a whole summary table, page 4 only one quoted row
+    assert alone["revenue"]["page"] == 11
+    only_risk = D.restated_lines(pages[:4], {})
+    assert "revenue" not in only_risk               # a single row on a risk-factor page is not taken as the company's results
+
+
+def test_restated_rows_drop_revenue_that_cannot_sit_beside_total_income():
+    # TEST FIXTURE: made-up rows; revenue read from a page of its own disagrees with the summary table's total income
+    out = D._consistent({"revenue": {"values": {"FY2025": "12.12"}, "page": 395}, "total_income": {"values": {"FY2025": "1000"}, "page": 85},
+                         "pat": {"values": {"FY2025": "50"}, "page": 85}})
+    assert "revenue" not in out and "total_income" in out
+
+
+def test_percentages_are_not_read_as_amounts():
+    assert D._columns("Particulars Fiscal 2026 Fiscal 2025", " 12.5% 10.1%") is None
+
+
+def test_quote_check_for_words_allows_punctuation_ellipsis_and_a_page_off_by_one_but_never_a_changed_figure():
+    pages = ["Page one.", "We have experienced negative cash flows from operating activities in Fiscal 2026 – and Fiscal 2025.",
+             "Our top ten customers contributed 62.5% of our revenue from operations in Fiscal 2026."]
+    assert reader.locate("negative cash flows from operating activities in Fiscal 2026 - and Fiscal 2025", 2, pages) == 2
+    assert reader.locate("We have experienced negative cash flows ... Fiscal 2025.", 2, pages) == 2
+    assert reader.locate("top ten customers contributed 62.5% of our revenue", 2, pages) == 3        # page given was off by one
+    assert reader.locate("top ten customers contributed 6.25% of our revenue", 3, pages) is None      # a figure must match as written
+    assert reader.locate("customers contributed 625% of our revenue", 3, pages) is None
+    assert reader.verify({"quote": "negative cash flows from operating activities in Fiscal 2026 - and", "page": 2}, pages) is False  # figures' check stays exact
+
+
+def test_reader_asks_a_few_questions_per_call_and_tries_a_failed_call_once_more():
+    pages = _fixture_doc()
+    sections = D.split_sections(pages)
+    calls: list[str] = []
+
+    def flaky(payload: dict[str, Any]) -> dict[str, Any]:
+        text = payload["contents"][0]["parts"][0]["text"]
+        calls.append(text)
+        if "Section: risk_factors" in text and sum("Section: risk_factors" in c for c in calls) == 1:
+            raise TimeoutError("made-up failure")
+        import json
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps({"answers": []})}]}}]}
+    answers, _ = reader.ask(pages, sections, call=flaky)
+    risk_calls = [c for c in calls if "Section: risk_factors" in c]
+    assert all(c.count("\n- ") <= reader.QUESTIONS_PER_CALL for c in calls)
+    assert len(risk_calls) == 3                     # six questions in two calls, the first tried twice
+    assert not any(a.get("error") for a in answers.values())
+
+
+def test_peer_pages_are_kept_and_reading_summary_counts_outcomes():
+    pages = ["Text"] * 5 + ["BASIS FOR OFFER PRICE\nComparison with listed industry peers\nName P/E\nPeerfix Finance Limited 22.4"] + ["Text"] * 3
+    got = D.peer_text(pages, {"basis_price": {"from_page": 6, "to_page": 8}})
+    assert got["pages"] == [6] and "Peerfix Finance Limited" in got["text"]
+    assert D.peer_text(["Text"] * 4, {}) is None
+    summary = SV.reading_summary({"a": {"verified": True}, "b": {"answer": "yes", "verified": False}, "c": {"answer": "not_stated", "verified": False},
+                                  "d": {"answer": "not_stated", "section_missing": True}, "e": {"answer": "not_stated", "error": True}}, "gemini:x")
+    assert summary["asked"] == len(reader.QUESTIONS) and summary["checked"] == 0      # ids not among the questions are not counted
+    qid = [q["id"] for q in reader.QUESTIONS]
+    s2 = SV.reading_summary({qid[0]: {"verified": True}, qid[1]: {"answer": "yes"}, qid[2]: {"answer": "not_stated"}, qid[3]: {"section_missing": True},
+                             qid[4]: {"error": True}}, "gemini:x")
+    assert (s2["checked"], s2["unchecked"], s2["not_stated"], s2["no_chapter"], s2["failed"]) == (1, 1, 1, 1, 1)
+    assert SV.reading_summary({}, None)["ai"] is False
+
+
+def test_pdf_pages_are_read_in_a_separate_process():
+    from app.research.ipo import pdftext
+    # TEST FIXTURE: a two-page PDF written by hand
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>"]
+    for i, t in enumerate(["Revenue from operations 1,234.56", "page two"]):
+        stream = f"BT /F1 12 Tf 72 720 Td ({t}) Tj ET"
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {4 + 2 * i} 0 R /Resources << /Font << /F1 7 0 R >> >> >>")
+        objs.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+    objs.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out, offs = "%PDF-1.4\n", []
+    for i, o in enumerate(objs):
+        offs.append(len(out))
+        out += f"{i + 1} 0 obj\n{o}\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offs)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    assert pdftext.pages_isolated(out.encode()) == ["Revenue from operations 1,234.56", "page two"]
+    with pytest.raises(pdftext.PdfUnreadable):
+        pdftext.pages_isolated(b"not a pdf")

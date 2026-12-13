@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock } from './Ipos';
+import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock, Results, ReadingLine, periodLabel } from './Ipos';
 
 const mockApi = vi.hoisted(() => vi.fn());
 vi.mock('../api', () => ({ apiRequest: mockApi }));
@@ -204,5 +204,22 @@ describe('day weighting and business quality', () => {
     expect(screen.getByText('Day 1 of 3 · early')).toBeTruthy();
     expect(screen.getByText('to hold')).toBeTruthy();
     expect(screen.getByText('Quality 74/100: worth holding after listing.')).toBeTruthy();
+  });
+});
+
+describe('restated results and reading line', () => {
+  it('shows every row read, part years labelled, and a dash where a row was not read', () => {
+    // TEST FIXTURE: made-up figures
+    const fin = { revenue: { values: { stub: '912', FY2025: '1023', FY2026: '1456' }, page: 11 }, pat: { values: { stub: '81', FY2025: '-30', FY2026: '120' }, page: 11 } };
+    render(<Results fin={fin} />);
+    expect(screen.getByText('Part year')).toBeTruthy();
+    expect(screen.getByText('Net worth')).toBeTruthy();
+    expect(screen.getByText('Diluted EPS (₹)')).toBeTruthy();
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0);
+    expect(periodLabel('stub_2')).toBe('Earlier part year');
+  });
+  it('explains how the questions came out', () => {
+    render(<ReadingLine r={{ ai: true, asked: 22, checked: 9, unchecked: 2, not_stated: 10, no_chapter: 1, failed: 0 }} />);
+    expect(screen.getByText(/9 of 22 questions answered and checked on the page; 10 not stated in the document; 2 left out/)).toBeTruthy();
   });
 });
