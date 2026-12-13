@@ -381,7 +381,9 @@ def _issue_card(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, now: d
 def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     doc = M.load()
-    issues = list(db.scalars(select(IpoIssue).where(IpoIssue.board == "mainboard").order_by(IpoIssue.open_date.desc().nulls_first(), IpoIssue.updated_at.desc()).limit(400)))
+    # Nulls LAST: a drhp_filed issue usually has no open_date yet, and there can be hundreds of them. Sorting nulls first
+    # let that backlog consume the whole limit before any dated (open/upcoming/listed) issue was ever reached.
+    issues = list(db.scalars(select(IpoIssue).where(IpoIssue.board == "mainboard").order_by(IpoIssue.open_date.desc().nulls_last(), IpoIssue.updated_at.desc()).limit(400)))
     groups: dict[str, list[dict[str, Any]]] = {"open": [], "upcoming": [], "drhp_filed": [], "listed": []}
     for issue in issues:
         g = {"open": "open", "closed": "open", "upcoming": "upcoming", "drhp_filed": "drhp_filed", "listed": "listed", "withdrawn": "listed"}.get(issue.status)
