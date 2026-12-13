@@ -2,9 +2,10 @@
 # Run ON THE SERVER, from anywhere:   bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh [options for the builder, e.g. --start-year 2015]
 #   first, to see what NSE returns:   bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --probe [SYMBOL]
 #   open and upcoming issues now:     bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --refresh-open   (runs in the foreground)
+#   listing prices as traded on NSE:  bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh --listings   (re-checks every stored listing against NSE's daily file, then retrains)
 # (or from the Codespace: ssh -i ~/.ssh/nexus_vm user@address 'bash /opt/nexus/repo/deploy/vm/build-ipo-history.sh')
 #
-# Builds the IPO analyser's history (past mainboard issues, their closing category bids, offer documents read by code, listing prices from Dhan) into the database,
+# Builds the IPO analyser's history (past mainboard issues, their closing category bids, offer documents read by code, listing-day and day-30 prices as traded, from NSE's daily file, with Dhan's candles to find the dates) into the database,
 # trains the apply-or-skip model and saves it to /opt/nexus/var/ipo_model.json (which the app reads first), then restarts the API.
 # Runs in the background and logs to /opt/nexus/ipo_history/build.log. Polite to NSE (one request every 2.2 s or more, stops after 5 failures in a row). Every download is kept
 # in /opt/nexus/ipo_history/raw, so running this again carries on where it left off. IPO_NSE_ENABLED is set for this one run only. Places no orders, applies for nothing.

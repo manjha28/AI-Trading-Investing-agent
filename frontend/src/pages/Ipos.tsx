@@ -80,7 +80,7 @@ export function IposPage() {
   return (
     <section aria-label="IPOs" className="ipo-page">
       <header className="ipo-head">
-        <p className="ui-muted">Mainboard issues on NSE. Bids are read from the exchange during bidding; listing prices come from Dhan.
+        <p className="ui-muted">Mainboard issues on NSE. Bids are read from the exchange during bidding; listing-day prices are as traded on NSE that day.
           {data.sources.last_bid_reading ? ` Last bid reading ${formatIST(data.sources.last_bid_reading)}.` : ' No bid reading stored yet.'}</p>
         <Chip tone={data.model.state === 'passed' ? 'positive' : 'caution'} title={data.model.reason ?? undefined}>{data.model.state === 'passed' ? 'Model passed' : data.model.state === 'learning' ? 'Learning mode' : 'Model not trained'}</Chip>
       </header>

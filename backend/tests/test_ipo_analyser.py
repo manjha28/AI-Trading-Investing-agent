@@ -456,3 +456,100 @@ def test_page_lists_each_group_on_its_own_in_a_few_queries(test_engine):  # noqa
         assert bad["outcome"]["gain_close_pct"] is None and bad["outcome"]["listing_close"] is None and "split or bonus" in bad["outcome"]["note"]
         assert good["outcome"]["gain_close_pct"] == 20.0 and good["subscription"]["categories"]["qib"]["times"] == 20.0
         assert len(statements) < 25, len(statements)
+
+
+# --- listing prices as traded (NSE's daily file) ------------------------------------------------------------------------
+
+BHAV_LEGACY = ("SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN,\n"     # TEST FIXTURE: legacy shape, made-up values
+               "LISTFIXA,EQ,665.00,700.00,600.00,618.75,619.00,446.00,1000,618750,09-MAY-2016,10,INE000X01011,\n"
+               "LISTFIXA,BE,1.00,1.00,1.00,1.00,1.00,1.00,1,1,09-MAY-2016,1,INE000X01011,\n"
+               "LISTFIXB,N1,100.00,100.00,100.00,100.00,100.00,100.00,1,100,09-MAY-2016,1,INE000X01029,\n")
+BHAV_UDIFF = ("TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,LwPric,"
+              "ClsPric,LastPric,PrvsClsgPric\n"                                                                   # TEST FIXTURE: UDIFF shape, made-up values
+              "2025-01-10,2025-01-10,CM,NSE,STK,1,INE000X01037,LISTFIXC,BE,,,,,Listfix C Ltd,130.00,140.00,120.00,135.50,135.00,100.00\n"
+              "2025-01-10,2025-01-10,CM,NSE,IDX,2,,NIFTYFIX,EQ,,,,,Index,1.00,1.00,1.00,1.00,1.00,1.00\n")
+
+
+def test_bhavcopy_day_reads_both_formats_and_prefers_the_eq_series():
+    from app.research.ipo import listing_prices as LP
+    legacy = LP.parse_day(BHAV_LEGACY)
+    assert legacy == {"LISTFIXA": (Decimal("665.00"), Decimal("618.75"))}          # the BE row and the N1 (debt) series are left out
+    assert LP.parse_day(BHAV_UDIFF) == {"LISTFIXC": (Decimal("130.00"), Decimal("135.50"))}
+
+
+def test_listing_prices_as_traded_replace_dhans_adjusted_ones():
+    got = outcomes.outcome_from_bars([_bar(date(2016, 5, 9), "221.67", "206.25")], date(2016, 5, 9), Decimal("446"))     # Dhan: a later 2:1 bonus divides by 3
+    assert got["gain_close_pct"] < -50                                             # looks like a crash, though the stock opened 49% above its price
+    fixed = outcomes.with_exchange_prices(got, dhan_close=Decimal("206.25"), dhan_close30=Decimal("200"), nse_first=(Decimal("665.00"), Decimal("618.75")),
+                                          nse_30=(Decimal("600.30"), Decimal("600.00")), issue_price=Decimal("446"))
+    assert fixed["listing_close"] == Decimal("618.75") and fixed["listing_open"] == Decimal("665.00") and fixed["day30_close"] == Decimal("600.00")
+    assert fixed["gain_close_pct"] == round(float((Decimal("618.75") - 446) / 446 * 100), 2) and fixed["gain_close_pct"] > 0
+    split_between = outcomes.with_exchange_prices(got, dhan_close=Decimal("206.25"), dhan_close30=Decimal("200"), nse_first=(None, Decimal("618.75")),
+                                                  nse_30=(Decimal("300"), Decimal("300.00")), issue_price=Decimal("446"))
+    assert split_between["day30_close"] is None and split_between["listing_open"] == (Decimal("221.67") * 3).quantize(Decimal("0.01"))
+    assert outcomes.with_exchange_prices(got, dhan_close=Decimal("206.25"), dhan_close30=None, nse_first=None, nse_30=None, issue_price=Decimal("446")) is None
+
+
+def test_daily_file_is_fetched_once_and_a_missing_day_is_remembered(tmp_path):
+    from app.research.ipo import listing_prices as LP
+    calls: list[date] = []
+
+    class FakeNse:
+        def equity_bhavcopy(self, day: date) -> Any:
+            calls.append(day)
+            if day.weekday() >= 5:
+                raise FileNotFoundError("404 no file for a holiday")
+            p = tmp_path / f"bhav{day:%Y%m%d}.csv"
+            p.write_text(BHAV_LEGACY)
+            return p
+    c = PoliteNse(tmp_path / "raw", nse=FakeNse(), sleep=lambda s: None, min_interval=0)
+    assert LP.price_on(c, "listfixa", date(2016, 5, 9)) == (Decimal("665.00"), Decimal("618.75"))
+    assert LP.price_on(c, "LISTFIXA", date(2016, 5, 9)) == (Decimal("665.00"), Decimal("618.75"))
+    assert LP.day_prices(c, date(2016, 5, 8)) is None and LP.day_prices(c, date(2016, 5, 8)) is None
+    assert calls == [date(2016, 5, 9), date(2016, 5, 8)]
+
+
+def test_outcomes_on_dhans_prices_are_looked_up_again_in_nses_file(test_engine, monkeypatch):  # noqa: F811
+    from app.research.ipo import listing_prices as LP
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    listing = date(2016, 5, 9)
+    bars = [_bar(listing + timedelta(days=i), "221.67" if i == 0 else "200", "206.25" if i == 0 else "200") for i in range(25)]
+    files = {listing: {"LISTFIXA": (Decimal("665.00"), Decimal("618.75"))}, (listing + timedelta(days=21)): {"LISTFIXA": (None, Decimal("600.00"))}}
+    monkeypatch.setattr(outcomes, "instrument_for", lambda db, uid, sym, provider=None: SimpleNamespace(id=None, symbol=sym))
+    monkeypatch.setattr(outcomes, "_bars", lambda db, iid, start, limit=40: bars)
+    monkeypatch.setattr(LP, "day_prices", lambda c, day: files.get(day, {}))
+    with Session(test_engine) as db:
+        issue = store.upsert_issue(db, {"symbol": "LISTFIXA", "company_name": "Listfix A Ltd", "status": "listed", "listing_date": listing,
+                                        "issue_price": Decimal("446")}, source="t", now=now)
+        db.add(IpoOutcome(issue_id=issue.id, listing_date=listing, issue_price=Decimal("446"), listing_open=Decimal("221.67"), listing_close=Decimal("206.25"),
+                          day30_close=Decimal("200"), gain_close_pct=-53.76, withdrawn=False, source="dhan", recorded_at=now))
+        db.commit()
+        assert SV.record_outcomes(db, None, now=now) == 0                          # without NSE, a stored outcome with its day-30 close is left as it is
+        assert SV.record_outcomes(db, None, now=now, nse=object()) == 1
+        row = db.get(IpoOutcome, issue.id)
+        assert row.source == "dhan_nse" and row.listing_close == Decimal("618.75") and row.day30_close == Decimal("600.00") and row.gain_close_pct > 38
+        assert SV.outcome_ok(row, issue) and SV._outcome_view(row, issue)["note"] is None
+        assert SV.record_outcomes(db, None, now=now, nse=object()) == 0            # checked once, not again
+        files.clear()
+        row.source = "dhan"
+        db.commit()
+        assert SV.record_outcomes(db, None, now=now, nse=object()) == 1 and db.get(IpoOutcome, issue.id).source == "dhan_unmatched"
+        assert SV.record_outcomes(db, None, now=now, nse=object()) == 0            # a symbol NSE's file does not hold is not looked up every evening
+
+
+def test_issue_size_text_in_rupees_shares_and_anchor_allocation_wording():
+    rupees = {"issueInfo": {"dataList": [{"title": "Issue Size", "value": "Fresh Issue aggregating up to Rs. 6,800 million and Offer for Sale aggregating upto "   # TEST FIXTURE
+                                                                             "Rs. 2,870 million. (Including Anchor allocation portion of 68,74,405 Equity Shares)"}]}}
+    f = P.detail_fields(rupees)
+    assert f["fresh_cr"] == Decimal("680.00") and f["ofs_cr"] == Decimal("287.00") and f["ofs_shares"] is None and f["anchor_shares"] == 6874405
+    shares = {"issueInfo": {"dataList": [{"title": "Issue Size", "value": "Fresh Issue aggregating upto Rs. 7,500 million and Offer for Sale up to 3,73,40,400 "    # TEST FIXTURE
+                                                                             "Equity Shares (Including Eligible Employee Reservation portion aggregating up to Rs 40.00 million and "
+                                                                             "Anchor Allocation portion of 2,37,04,912 Equity Shares)"}]}, "activeCat": FIXTURE_ACTIVE_CATEGORY}
+    f = P.detail_fields(shares)
+    assert f["ofs_shares"] == 37340400 and f["ofs_cr"] is None and f["anchor_shares"] == 23704912 and f["offered_shares"] == 3510000
+    issue = IpoIssue(company_name="Sizefix Ltd", price_high=Decimal("179"), sources={})
+    SV.apply_detail(issue, shares, now=datetime(2026, 12, 13, tzinfo=timezone.utc))
+    assert issue.shares_offered == 3510000 and issue.anchor_cr == Decimal("424.32") and issue.issue_size_cr == Decimal("487.15")
+    issue = IpoIssue(company_name="Sizefix Two Ltd", price_high=Decimal("422"), sources={})
+    SV.apply_detail(issue, rupees, now=datetime(2026, 12, 13, tzinfo=timezone.utc))
+    assert issue.issue_size_cr == Decimal("967.00") and issue.ofs_cr == Decimal("287.00") and "as stated" in issue.sources["issue_size_cr"]["source"]

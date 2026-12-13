@@ -301,7 +301,8 @@ def detail_fields(data: Any) -> dict[str, Any]:
     """What the NSE issue page states about an issue: bid lot, price band, the fresh-issue amount, the shares on sale by existing holders, the anchor portion in shares,
     and its offer documents by their own titles. A value the page does not state is None (or absent)."""
     rows = _info_rows(data)
-    out: dict[str, Any] = {"lot_size": None, "price_low": None, "price_high": None, "fresh_cr": None, "ofs_shares": None, "anchor_shares": None, "documents": []}
+    out: dict[str, Any] = {"lot_size": None, "price_low": None, "price_high": None, "fresh_cr": None, "ofs_shares": None, "ofs_cr": None, "anchor_shares": None,
+                           "offered_shares": None, "documents": []}
     for title, value in rows:
         t = title.lower()
         if t == "bid lot" or (out["lot_size"] is None and t.startswith("minimum order")):
@@ -313,12 +314,25 @@ def detail_fields(data: Any) -> dict[str, Any]:
         elif t == "issue size":
             fresh = re.search(r"fresh issue[^.;]*?(?:rs\.?|₹|inr)\s*[\d,.]+\s*(?:million|mn|crores?|cr|lakhs?|billion)", value, flags=re.I)
             out["fresh_cr"] = _amount_cr(fresh.group(0)) if fresh else None
-            out["ofs_shares"] = _shares_after(value, r"offer for sale of (?:up to|upto)?")
-            out["anchor_shares"] = _shares_after(value, r"anchor (?:investor )?(?:reservation )?portion of (?:up to|upto)?")
+            # the sale by existing holders is written either in shares ('Offer for Sale (of) up to 3,73,40,400 Equity Shares') or in rupees ('Offer for Sale
+            # aggregating upto Rs. 2,870 million'); the anchor part as 'Anchor reservation/allocation portion of N Equity Shares'
+            ofs = re.search(r"offer for sale(?P<rest>[^;()]*?)(?=\(|$|;|\band\b anchor)", value, flags=re.I)
+            ofs_text = ofs.group("rest") if ofs else ""
+            out["ofs_shares"] = _shares_after(ofs_text, r"^") if ofs_text else None
+            out["ofs_cr"] = _amount_cr(ofs_text) if ofs_text and out["ofs_shares"] is None else None
+            out["anchor_shares"] = _shares_after(value, r"anchor (?:investor )?(?:reservation |allocation )?portion of (?:up ?to)?")
         for needle, kind in _DOC_TITLES:
             if needle in t and re.match(r"^https://", value):
                 out["documents"].append((kind, value))
                 break
+    table, _ = detail_categories(data)
+    if table:
+        try:
+            total = categories_from_rows(table).get("total") or {}
+        except FormatUnrecognised:
+            total = {}
+        if total.get("offered"):
+            out["offered_shares"] = int(total["offered"])      # shares open to bids, without the anchor part
     return out
 
 

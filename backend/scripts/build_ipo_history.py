@@ -4,9 +4,11 @@ Run from backend/ (deploy/vm/build-ipo-history.sh runs it on the server in the b
     python scripts/build_ipo_history.py --out /out/ipo_model.json [--start-year 2012] [--end-year 2026] [--no-documents] [--train-only]
     python scripts/build_ipo_history.py --probe [SYMBOL]          # one call to each NSE IPO endpoint; prints what each returned (use this first)
     python scripts/build_ipo_history.py --refresh-open            # open and upcoming issues now: issue pages (lot, size, documents, latest bids) and their offer documents
+    python scripts/build_ipo_history.py --listings                # listing prices of every stored listed issue again, as traded (NSE's daily file), then retrain
 
 What it does, per past mainboard issue in NSE's past-issues list: closing category bids (the NSE issue page, else the Basis of Allotment notice), the red herring
-prospectus read by code (no AI unless --ai), and the listing-day and day-30 prices from Dhan (the owner's Dhan connection, through the app's own history path).
+prospectus read by code (no AI unless --ai), and the listing-day and day-30 prices: the trading days from Dhan (the owner's Dhan connection, through the app's
+own history path) and the prices as traded from NSE's daily file for those days (Dhan's history is adjusted for later splits and bonuses).
 Polite to NSE (one request every 2.2 s or more, stops after 5 failures in a row) and every download is kept under IPO_RAW_DIR, so running it again carries on where it
 stopped. Needs IPO_NSE_ENABLED=true (the wrapper sets it for this one run). Writes the ipo_* tables and the model file; places no orders and applies for nothing."""
 import argparse
@@ -34,6 +36,7 @@ ap.add_argument("--ai", action="store_true", help="also ask the AI reader on pas
 ap.add_argument("--train-only", action="store_true", help="skip fetching; train on what is stored")
 ap.add_argument("--probe", nargs="?", const="", default=None, metavar="SYMBOL", help="report what each NSE IPO endpoint returns, then stop")
 ap.add_argument("--refresh-open", action="store_true", help="only the open and upcoming issues: calendar, issue pages, latest bids and their offer documents, then stop")
+ap.add_argument("--listings", action="store_true", help="only the listing prices of stored listed issues, as traded (NSE's daily file), then train")
 args = ap.parse_args()
 
 
@@ -62,7 +65,16 @@ if args.refresh_open:
 
 with Session(engine) as db:
     owner = db.scalar(select(User.id).where(User.email_verified.is_(True)).order_by(User.created_at).limit(1))
-    if not args.train_only:
+    if args.listings:
+        if owner is None:
+            sys.exit("No verified user, so Dhan's trading days cannot be read.")
+        c = S.client()
+        try:
+            n = SV.record_outcomes(db, owner, limit=100000, nse=c)
+            log(f"== listing prices stored for {n} issues ({c.requests} NSE requests)")
+        finally:
+            c.close()
+    elif not args.train_only:
         if not settings.ipo_nse_enabled:
             sys.exit("IPO_NSE_ENABLED is off; run through deploy/vm/build-ipo-history.sh, which turns it on for this run only.")
         c = S.client()

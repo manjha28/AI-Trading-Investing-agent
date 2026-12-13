@@ -179,7 +179,13 @@ def apply_detail(issue: IpoIssue, data: Any, *, now: datetime) -> list[str]:
     put("price_low", f["price_low"], "nse_detail (price range)")
     put("price_high", f["price_high"], "nse_detail (price range)")
     put("fresh_cr", f["fresh_cr"], "nse_detail (issue size text)")
+    put("ofs_cr", f["ofs_cr"], "nse_detail (issue size text)")
+    put("shares_offered", f["offered_shares"], "nse_detail (category table total, without the anchor part)")
+    has_ofs = "offer for sale" in str(data).lower()
     hi = issue.price_high
+    if f["fresh_cr"] is not None and (f["ofs_cr"] is not None or not has_ofs):
+        # the page states the whole issue in rupees: that is the size
+        put("issue_size_cr", (f["fresh_cr"] + (f["ofs_cr"] or Decimal(0))).quantize(Decimal("0.01")), "nse_detail (fresh issue + sale by holders, as stated)")
     if hi is not None and hi > 0:
         if f["ofs_shares"]:
             put("ofs_cr", (Decimal(f["ofs_shares"]) * hi / CRORE).quantize(Decimal("0.01")), "nse_detail (shares on sale x upper price)")
@@ -188,8 +194,8 @@ def apply_detail(issue: IpoIssue, data: Any, *, now: datetime) -> list[str]:
         if f["anchor_shares"] and issue.shares_offered:
             put("issue_size_cr", (Decimal(issue.shares_offered + f["anchor_shares"]) * hi / CRORE).quantize(Decimal("0.01")),
                 "nse_detail ((shares offered + anchor portion) x upper price)")
-        elif f["fresh_cr"] is not None and (f["ofs_shares"] or "offer for sale" not in str(data).lower()):
-            put("issue_size_cr", (f["fresh_cr"] + (Decimal(f["ofs_shares"]) * hi / CRORE if f["ofs_shares"] else Decimal(0))).quantize(Decimal("0.01")),
+        elif f["fresh_cr"] is not None and f["ofs_shares"]:
+            put("issue_size_cr", (f["fresh_cr"] + Decimal(f["ofs_shares"]) * hi / CRORE).quantize(Decimal("0.01")),
                 "nse_detail (fresh issue + shares on sale x upper price)")
     if done:
         issue.sources = sources
@@ -301,19 +307,25 @@ def read_pending_documents(db: Session, c: PoliteNse, *, limit: int = 3, now: da
     return out
 
 
-def record_outcomes(db: Session, user_id: UUID, *, now: datetime | None = None, limit: int = 30) -> int:
-    """Listing outcomes for listed mainboard issues that do not have one yet (Dhan candles)."""
+def record_outcomes(db: Session, user_id: UUID, *, now: datetime | None = None, limit: int = 30, nse: PoliteNse | None = None) -> int:
+    """Listing outcomes for listed mainboard issues that do not have one yet, or whose day-30 close is still to come. With ``nse`` (a PoliteNse client), outcomes
+    stored on Dhan's adjusted prices alone are also looked up again in NSE's daily file (see outcomes.record), so a later split or bonus no longer shows as a loss."""
     now = now or datetime.now(timezone.utc)
     done = 0
+    todo = (IpoOutcome.issue_id.is_(None)) | (IpoOutcome.day30_close.is_(None) & (IpoOutcome.source != "dhan_nse"))
+    if nse is not None:
+        todo = todo | ((IpoOutcome.source == "dhan") & IpoOutcome.withdrawn.is_(False))
     q = (select(IpoIssue).outerjoin(IpoOutcome, IpoOutcome.issue_id == IpoIssue.id)
-         .where(IpoIssue.board == "mainboard", IpoIssue.listing_date.is_not(None), IpoIssue.listing_date <= now.date(),
-                (IpoOutcome.issue_id.is_(None)) | (IpoOutcome.day30_close.is_(None)))
+         .where(IpoIssue.board == "mainboard", IpoIssue.listing_date.is_not(None), IpoIssue.listing_date <= now.date(), todo)
          .order_by(IpoIssue.listing_date.desc()).limit(limit))
     for issue in list(db.scalars(q)):
         try:
-            if outcomes.record(db, user_id, issue, now=now) is not None:
+            if outcomes.record(db, user_id, issue, now=now, nse=nse) is not None:
                 done += 1
             db.commit()
+        except NseBlocked:
+            db.rollback()
+            raise
         except Exception as exc:  # noqa: BLE001 - one stock's history failure never stops the others
             db.rollback()
             logger.info("ipo_outcome_failed symbol=%s error_class=%s", issue.symbol, type(exc).__name__)
@@ -399,11 +411,15 @@ def issue_features(db: Session, issue: IpoIssue, snap: IpoSubscriptionSnapshot |
                          analysis=analysis if isinstance(analysis, dict) else None)
 
 
+UNCHECKED_SOURCES = {"dhan", "dhan_unmatched"}       # listing prices from Dhan's adjusted history only, not NSE's file for the day
+
+
 def outcome_ok(out: IpoOutcome, issue: IpoIssue) -> bool:
-    """A Dhan outcome counts only when its first candle is plausible against the issue price (see outcomes.plausible); an exchange-recorded withdrawal always counts."""
+    """An outcome on NSE's prices as traded ('dhan_nse') counts. One on Dhan's adjusted prices alone counts only when its first candle is plausible against the
+    issue price (see outcomes.plausible); an exchange-recorded withdrawal always counts."""
     if out.withdrawn:
         return True
-    return out.source != "dhan" or outcomes.plausible(out.listing_open, out.issue_price or issue.issue_price)
+    return out.source not in UNCHECKED_SOURCES or outcomes.plausible(out.listing_open, out.issue_price or issue.issue_price)
 
 
 def dataset(db: Session) -> pd.DataFrame:

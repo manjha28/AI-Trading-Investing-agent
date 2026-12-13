@@ -1,7 +1,10 @@
-"""Listing outcome from Dhan daily candles (the owner's data source): listing-day open and close, and the close about 30 days later, against the final issue price.
+"""Listing outcome: listing-day open and close, and the close about 30 days later, against the final issue price.
 
-Uses the app's existing Dhan history path (sync_history through the Dhan-only provider), so the candles are stored in market_bars like any other stock's. Nothing is estimated:
-no candle on the listing day means no outcome."""
+Dhan's daily candles (the owner's data source, through the app's existing history path) give the trading days. Dhan's history is adjusted for later splits and
+bonuses, which Dhan cannot undo, so when NSE can be reached the prices themselves come from NSE's own daily file for those dates (listing_prices): the prices as
+they traded. Such an outcome is stored with source 'dhan_nse'; one on Dhan's prices alone stays 'dhan' and is checked again later ('dhan_unmatched' when NSE's
+file for the day does not hold the symbol). Nothing is estimated: no candle
+on the listing day means no outcome."""
 from __future__ import annotations
 
 import logging
@@ -100,7 +103,35 @@ def outcome_from_bars(bars: list[MarketBar], listing: date, issue_price: Decimal
     return out
 
 
-def record(db: Session, user_id: UUID, issue: IpoIssue, *, provider: Any = None, now: datetime | None = None) -> IpoOutcome | None:
+# NSE's close divided by Dhan's close is the adjustment Dhan applied. When it differs by more than this between the listing day and day 30, a split or bonus fell
+# in between, so the day-30 close cannot be set against the issue price and is left out.
+SAME_ADJUSTMENT = Decimal("0.02")
+
+
+def with_exchange_prices(got: dict[str, Any], *, dhan_close: Decimal, dhan_close30: Decimal | None, nse_first: tuple[Decimal | None, Decimal] | None,
+                         nse_30: tuple[Decimal | None, Decimal] | None, issue_price: Decimal | None) -> dict[str, Any] | None:
+    """Pure: the outcome with NSE's listing-day open and close as traded, and NSE's day-30 close when no split or bonus came in between. None when NSE has no
+    price for the listing day (the outcome then stays on Dhan's prices)."""
+    if nse_first is None or not dhan_close:
+        return None
+    op, cl = nse_first
+    factor = cl / Decimal(dhan_close)
+    out = dict(got)
+    out["listing_close"] = cl
+    out["listing_open"] = op if op is not None else (Decimal(got["listing_open"]) * factor).quantize(Decimal("0.01"))
+    out["day30_close"] = None
+    if nse_30 is not None and dhan_close30:
+        if abs((nse_30[1] / Decimal(dhan_close30)) / factor - 1) <= SAME_ADJUSTMENT:
+            out["day30_close"] = nse_30[1]
+    out["gain_open_pct"] = out["gain_close_pct"] = None
+    if issue_price is not None and issue_price > 0:
+        out["gain_open_pct"] = pct(out["listing_open"], issue_price)
+        out["gain_close_pct"] = pct(out["listing_close"], issue_price)
+    return out
+
+
+def record(db: Session, user_id: UUID, issue: IpoIssue, *, provider: Any = None, now: datetime | None = None, nse: Any = None) -> IpoOutcome | None:
+    """Stores the issue's listing outcome. With ``nse`` (a PoliteNse client) the prices are NSE's as traded on those dates; without it, Dhan's."""
     now = now or datetime.now(timezone.utc)
     if issue.status == "withdrawn":
         row = db.get(IpoOutcome, issue.id) or IpoOutcome(issue_id=issue.id, source="exchange", recorded_at=now)
@@ -119,10 +150,22 @@ def record(db: Session, user_id: UUID, issue: IpoIssue, *, provider: Any = None,
     got = outcome_from_bars(bars, issue.listing_date, issue.issue_price)
     if got is None:
         return None
-    row = db.get(IpoOutcome, issue.id) or IpoOutcome(issue_id=issue.id, source="dhan", recorded_at=now)
+    source = "dhan"
+    if nse is not None:
+        from app.research.ipo import listing_prices as LP
+        bar30 = bars[21] if len(bars) > 21 else None
+        first_day = LP.day_prices(nse, _bar_day(bars[0]))
+        if first_day is not None:
+            sym = (issue.symbol or "").upper()
+            day30 = LP.day_prices(nse, _bar_day(bar30)) if bar30 is not None else None
+            checked = with_exchange_prices(got, dhan_close=Decimal(str(bars[0].close)), dhan_close30=Decimal(str(bar30.close)) if bar30 is not None else None,
+                                           nse_first=first_day.get(sym), nse_30=day30.get(sym) if day30 else None, issue_price=issue.issue_price)
+            # NSE's file for the day was read but does not hold the symbol (renamed since): the outcome stays on Dhan's prices and is not looked up again
+            got, source = (checked, "dhan_nse") if checked is not None else (got, "dhan_unmatched")
+    row = db.get(IpoOutcome, issue.id) or IpoOutcome(issue_id=issue.id, source=source, recorded_at=now)
     for k, v in got.items():
         setattr(row, k, v)
-    row.issue_price, row.withdrawn, row.source, row.recorded_at = issue.issue_price, False, "dhan", now
+    row.issue_price, row.withdrawn, row.source, row.recorded_at = issue.issue_price, False, source, now
     db.add(row)
     db.flush()
     return row

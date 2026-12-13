@@ -56,7 +56,7 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
                 out["documents"] = SV.read_pending_documents(db, c, limit=4, now=now)
                 owner = _owner_id(db)
                 if owner is not None:
-                    out["outcomes"] = SV.record_outcomes(db, owner, now=now)
+                    out["outcomes"] = SV.record_outcomes(db, owner, now=now, nse=c)
                 _state["evening_done"] = local.date()
         except NseBlocked as exc:
             out["stopped"] = str(exc)[:160]

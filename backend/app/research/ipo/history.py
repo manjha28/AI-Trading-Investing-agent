@@ -81,7 +81,7 @@ def build(db: Session, c: PoliteNse, user_id: UUID | None, *, start_year: int, e
                 if outcomes_too and user_id is not None and issue.symbol:
                     from app.research.ipo import outcomes
                     try:
-                        if outcomes.record(db, user_id, issue, now=now) is not None:
+                        if outcomes.record(db, user_id, issue, now=now, nse=c) is not None:
                             stats["outcomes"] += 1
                         db.commit()
                     except Exception as exc:  # noqa: BLE001 - a missing Dhan history for one stock never stops the build

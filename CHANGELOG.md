@@ -1,3 +1,4 @@
+- IPO analyser: listing-day and day-30 prices taken as traded from NSE's daily file (Dhan's are adjusted for later bonuses and splits, which showed false listing losses); issue size and anchor now read from NSE's rupee and "anchor allocation" wording; `build-ipo-history.sh --listings` re-checks stored listings.
 - Delta scanner: paper-only "9 EMA + VWAP retest" strategy on 3-minute candles, built as shown in the reel the owner shared (30 Nov 2026); not on the live allowlist, labelled Unproven.
 - Fly.io hosting for forward testing: deploy/fly (API + web apps, Managed Postgres, Singapore); live execution stays off.
 - Market watch: equity stream is built in memory (no DB per tick), pushed per row at most once a second, ticks and latest quote saved in batches; feed frames decoded inline; first tick in ~10 s.
