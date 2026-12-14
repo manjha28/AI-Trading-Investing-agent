@@ -22,7 +22,7 @@ from typing import Any
 
 from app.research.ipo import documents as D
 
-NOTES_VERSION = "ipo-notes-1"
+NOTES_VERSION = "ipo-notes-2"
 
 _MON = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
 _MON_NAME = {v: k.capitalize() for k, v in _MON.items()}
@@ -84,8 +84,8 @@ def _split_row(line: str) -> tuple[str, list[str]] | None:
         vals.insert(0, toks.pop())
     if len(vals) < 2 or not toks or not any(ch.isalpha() for ch in " ".join(toks)):
         return None
-    if all(_dec(v) is None for v in vals):
-        return None
+    if all(_dec(v) is None for v in vals) or any(v.endswith(",") or re.fullmatch(r"(?:19|20)\d\d", v) for v in vals):
+        return None                                    # a header of dates ('March 31, 2026 2025'), not a row
     return " ".join(toks), vals
 
 
@@ -175,6 +175,7 @@ def table_rows(pages: list[str], page_nos: list[int]) -> list[Row]:
     for pno in page_nos:
         if not 1 <= pno <= len(pages):
             continue
+        punit = D.page_unit(pages[pno - 1])
         lines = pages[pno - 1].splitlines()
         cur: tuple[list[Period], int, int] | None = None      # columns, figure count, index of the table's last row
         last_data = -1
@@ -218,7 +219,7 @@ def table_rows(pages: list[str], page_nos: list[int]) -> list[Row]:
             if unit == "cr":
                 nums = [D.to_crore(v, money) if v is not None else None for v in nums]
             if clean and len(clean) >= 3:
-                out.append(Row(clean, unit, nums, periods, pno, money))
+                out.append(Row(clean, unit, nums, periods, pno, money, {"page_unit": punit} if punit and not unit else {}))
             i = j
     return out
 
@@ -261,6 +262,11 @@ METRICS: dict[str, tuple[str, str, str]] = {
     "debt_equity": (r"debt[ -]?(?:to[ -]?)?equity|debt ?/ ?equity|gearing", "", "Debt to equity"),
     "working_capital_days": (r"working capital (?:days|cycle)|cash conversion cycle|net working capital days", "", "Working capital days"),
     "exceptional": (r"^exceptional items?", "cr", "Exceptional items"),
+    "secured_share": (r"(?<!un)secured loans?\b.*(?:%|aum|book)|(?<!un)secured (?:share|portion)", "%", "Secured share of the book"),
+    "onbook_share": (r"on-?book.*(?:percentage|% of|of total aum)", "%", "On-book share of AUM"),
+    "impairment": (r"^impairment (?:on|of) financial|^impairment (?:losses|allowance)|^provisions? (?:and|&) write-?offs|^(?:expected )?credit (?:loss|impairment)", "cr",
+                   "Impairment on loans"),
+    "interest_income": (r"^interest (?:income )?on loans|^interest income(?: on loans)?$", "cr", "Interest on loans"),
 }
 
 
@@ -273,8 +279,14 @@ def _pick(rows: list[Row]) -> dict[str, Row]:
                 continue
             if key == "current_borrowings_share" and "non-current" in low:
                 continue
+            if key == "gs3_amount" and r.unit == "" and not r.extra.get("page_unit"):
+                continue
             if re.search(pat, low) and (not unit or r.unit == unit):
                 out[key] = r
+                break
+            if unit == "cr" and r.unit == "" and r.extra.get("page_unit") and re.search(pat, low):     # the page states the unit: '(₹ in million)'
+                vals = [D.to_crore(v, r.extra["page_unit"]) if v is not None else None for v in r.values]
+                out[key] = Row(r.label, "cr", vals, r.periods, r.page, r.extra["page_unit"])
                 break
     return out
 
@@ -560,6 +572,9 @@ _SENTENCE_RULES: list[tuple[str, str, str, str]] = [
     ("fraud", "amber", "Fraud cases are reported", r"(?:\d+|several|certain) (?:instances|cases|incidents) of (?:fraud|frauds)|frauds? (?:amounting|aggregating) to"),
     ("perquisite", "amber", "The company paid tax on someone's behalf", r"perquisite tax"),
     ("negative_cash", "amber", "Cash flow from operations was negative", r"negative (?:net )?cash flows? (?:from|in|used in) operating"),
+    ("paid_report", "info", "The industry report was paid for by the company", r"(?:commissioned and paid for|paid for and commissioned|paid for) by (?:our company|the company|us)\b"),
+    ("funds_to_subsidiary", "info", "New money goes into a subsidiary",
+     r"(?:investment in|infusion of (?:capital|funds) (?:in|into)|augment\w* (?:the )?capital base of|(?:capital|funds) (?:in|into))[^.]{0,60}(?:material )?subsidiar"),
     ("related_party_large", "amber", "Large related-party dealings", r"related party transactions[^.]{0,80}\b(?:[2-9]\d|1\d\d)(?:\.\d+)?\s?% of (?:our )?(?:total )?(?:revenue|income|expenses)"),
 ]
 _NEGATED = re.compile(r"\b(?:there (?:is|are|has been|have been|were|was) no|has not been|have not been|no (?:such )?(?:instances?|outstanding|penalt\w*|action|default)|"
@@ -594,6 +609,91 @@ def _sentences(pages: list[str], nos: list[int]) -> list[dict[str, Any]]:
     return out
 
 
+def _doc_year(pages: list[str]) -> int | None:
+    """The year the document is dated: the latest year in a date on its first pages."""
+    years = [int(m.group(0)[-4:]) for t in pages[:3] for m in D._ANY_DATE.finditer(t)]
+    return max(years) if years else None
+
+
+_DATE_AT_START = re.compile(r"^\s*(?:\d{1,3}\.?\s+)?(" + D._ANY_DATE.pattern + r")", re.I)
+_PRICE_AT = re.compile(r"(?:at|price of|issue price of|for)\s*(?:a price of\s*)?(?:₹|rs\.?|inr)\s?(\d+(?:\.\d+)?)\s*(?:each|per)", re.I)
+
+
+def _cheap_allotments(pages: list[str], sections: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
+    """Shares allotted for under ₹1 each in the year before the document (a conversion or allotment at a token price, such as ₹0.01): from rows of the share
+    capital history that start with their date, and from sentences that say so. Bonus shares (allotted for nothing) are left out."""
+    year = _doc_year(pages)
+    if year is None:
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    cap = _pages_of(sections, "capital_structure", 40)
+    for p in range(1, len(pages) + 1):
+        lines = pages[p - 1].splitlines()
+        for i, ln in enumerate(lines):
+            if "bonus" in ln.lower():
+                continue
+            m = _DATE_AT_START.match(ln) if p in cap else None
+            if m and int(m.group(1)[-4:]) >= year - 1:
+                rest = ln[m.end():].split()
+                prices = [d for t in rest if re.fullmatch(r"0\.\d{1,4}", t) and (d := _dec(t)) is not None and d > 0]
+                count = next((int(t.replace(",", "")) for t in rest if re.fullmatch(r"\d{1,3}(?:,\d{2,3})+|\d{5,}", t)), None)
+                if prices and count:
+                    k = f"{m.group(1)}-{count}"
+                    if k not in seen:
+                        seen.add(k)
+                        tail = " ".join(x.strip() for x in lines[i + 1:i + 2] if not _DATE_AT_START.match(x))
+                        out.append({"date": m.group(1).strip(), "shares": count, "price": _s(prices[0]), "how": re.sub(r"[\d,.]+", " ", " ".join(rest[-6:]) + " " + tail).strip()[:120],
+                                    "page": p})
+        flat = re.sub(r"\s+", " ", pages[p - 1])
+        for sent in re.split(r"(?<=[.;])\s+(?=[A-Z(“])", flat):
+            if "allot" not in sent.lower() or "bonus" in sent.lower():
+                continue
+            pm = _PRICE_AT.search(sent)
+            dm = D._ANY_DATE.search(sent)
+            if not pm or not dm or int(dm.group(0)[-4:]) < year - 1:
+                continue
+            price = _dec(pm.group(1))
+            if price is None or not 0 < price < 1:
+                continue
+            cm = re.search(r"(\d{1,3}(?:,\d{2,3})+|\d{5,})\s+(?:equity )?shares", sent, re.I)
+            k = f"{dm.group(0)}-{cm.group(1).replace(',', '') if cm else ''}"
+            if any(k.startswith(f"{x['date']}-") and (not cm or k.endswith(str(x['shares']))) for x in out) or k in seen:
+                continue
+            seen.add(k)
+            out.append({"date": dm.group(0), "shares": int(cm.group(1).replace(",", "")) if cm else None, "price": _s(price), "how": sent.strip()[:200], "page": p})
+    return out[:6]
+
+
+_TIER1_SENT = re.compile(r"tier[ -]?(?:i|1)\b(?: capital)?(?: (?:adequacy )?ratio)?[^.%]{0,60}?(\d{1,2}\.\d{1,2})\s?%", re.I)
+
+
+def _capital_figures(pages: list[str], rows: list[Row]) -> list[dict[str, Any]]:
+    """Every tier I capital ratio the document prints for one date, from its tables and its sentences, so that two different figures for the same date show."""
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        if re.search(METRICS["tier1"][0], r.label.lower()) and r.unit == "%":
+            for p_, v in zip(r.periods, r.values):
+                if v is not None:
+                    out.append({"period": p_.key, "label": p_.label, "value": _s(v), "page": r.page})
+    for p in range(1, len(pages) + 1):
+        flat = re.sub(r"\s+", " ", " ".join(ln for ln in pages[p - 1].splitlines() if _split_row(ln) is None))
+        for sent in re.split(r"(?<=[.;])\s+(?=[A-Z(“])", flat):
+            hits = list(_TIER1_SENT.finditer(sent))
+            if len(hits) != 1:
+                continue
+            near = sent[max(0, hits[0].start() - 150):hits[0].start()]
+            dates = list(D._ANY_DATE.finditer(near))           # the date the sentence gives the figure for: the nearest one before it
+            if not dates or re.search(r"\b(?:and|to|between|from)\b", near[dates[-1].end():dates[-1].end() + 6]):
+                continue
+            d = dates[-1].group(0)
+            y = int(d[-4:])
+            mon = next((_MON[w[:3].lower()] for w in re.findall(r"[A-Za-z]+", d) if w[:3].lower() in _MON), 0)
+            key = f"FY{y}" if mon == 3 else f"{y}-{mon:02d}"
+            out.append({"period": key, "label": f"FY{str(y)[2:]}" if mon == 3 else f"{_MON_NAME.get(mon, '')} {y}", "value": _s(_dec(hits[0].group(1))), "page": p})
+    return out
+
+
 # --- putting it together -------------------------------------------------------------------------------------------------
 
 def _pages_of(sections: dict[str, dict[str, int]], key: str, cap: int) -> list[int]:
@@ -619,14 +719,16 @@ def read(pages: list[str], sections: dict[str, dict[str, int]] | None = None) ->
     risk_nos = _pages_of(sections, "risk_factors", 60)
     other_nos = [p for k in ("offer_summary", "summary_financials") for p in _pages_of(sections, k, 15)]
     kpi_rows = table_rows(pages, kpi_nos)
-    rows = kpi_rows + table_rows(pages, [p for p in risk_nos + other_nos if p not in kpi_nos])
+    mdna_nos = _pages_of(sections, "mdna", 40)
+    rows = kpi_rows + table_rows(pages, [p for p in dict.fromkeys(risk_nos + other_nos + mdna_nos) if p not in kpi_nos])
     picked = _pick(rows)
     basis = _range_lines(pages, _pages_of(sections, "basis_price", 25) or list(range(1, len(pages) + 1)))
     offer = _range_lines(pages, [p for k in ("offer_summary", "capital_structure") for p in _pages_of(sections, k, 40)])
     waca = _waca(basis)
     for k, v in _waca(offer).items():
         waca.setdefault(k, v)
-    sentence_nos = sorted(set(risk_nos + _pages_of(sections, "litigation", 40) + _pages_of(sections, "mdna", 60) + _pages_of(sections, "capital_structure", 40)))
+    sentence_nos = sorted(set(risk_nos + _pages_of(sections, "litigation", 40) + _pages_of(sections, "mdna", 60) + _pages_of(sections, "capital_structure", 40)
+                              + _pages_of(sections, "objects", 20) + _pages_of(sections, "industry", 5)))
     return {
         "version": NOTES_VERSION,
         "kpi_table": [r.as_dict() for r in kpi_rows][:40],
@@ -641,6 +743,8 @@ def read(pages: list[str], sections: dict[str, dict[str, int]] | None = None) ->
         "litigation": _litigation(pages, sections),
         "risks": _risk_headings(pages, sections),
         "sentences": _sentences(pages, sentence_nos),
+        "cheap_allotments": _cheap_allotments(pages, sections),
+        "tier1_figures": _capital_figures(pages, rows),
     }
 
 
@@ -656,6 +760,43 @@ def _fy_part(d: dict[str, Any] | None) -> tuple[list[tuple[str, str, Decimal]], 
     fy = sorted([x for x in vals if x[0].startswith("FY")], reverse=True)
     part = sorted([x for x in vals if not x[0].startswith("FY")], reverse=True)
     return fy, part
+
+
+def _months_of(key: str) -> int:
+    """Months a period covers: 12 for a full year; for a part year ending in month M, the months since April."""
+    if key.startswith("FY"):
+        return 12
+    mon = int(key[5:7]) if len(key) >= 7 and key[5:7].isdigit() else 0
+    return (mon - 3) % 12 or 12
+
+
+def _prev_key(key: str) -> str | None:
+    """The balance date a period starts from: the March before it."""
+    if key.startswith("FY"):
+        return f"FY{int(key[2:]) - 1}"
+    y, mon = int(key[:4]), int(key[5:7]) if key[5:7].isdigit() else 0
+    return f"FY{y if mon > 3 else y - 1}"
+
+
+def _annual_series(flow: list[tuple[str, str, Decimal]], stock: list[tuple[str, str, Decimal]]) -> list[tuple[str, Decimal]]:
+    """A flow for a period, made a year's worth, over the average of a balance at the period's start and end, in % (newest first)."""
+    bal = {k: v for k, _l, v in stock}
+    out: list[tuple[str, str, Decimal]] = []
+    for k, lbl, v in flow:
+        prev = _prev_key(k)
+        if k in bal and prev in bal and bal[k] + bal[prev] > 0:
+            out.append((k, lbl, v * 12 / _months_of(k) / ((bal[k] + bal[prev]) / 2) * 100))
+    out.sort(key=lambda t: (t[0][2:] + "-03") if t[0].startswith("FY") else t[0], reverse=True)
+    return [(lbl, x.quantize(Decimal("0.1"))) for _k, lbl, x in out]
+
+
+def _annual_ratio(flow: list[tuple[str, str, Decimal]], stock: list[tuple[str, str, Decimal]]) -> tuple[str, Decimal] | None:
+    got = _annual_series(flow, stock)
+    return got[0] if got else None
+
+
+def kpi_text(v: Decimal, unit: str) -> str:
+    return _pct(v) if unit == "%" else _cr(v) if unit == "cr" else f"{v.normalize():f}"
 
 
 def _pct(x: Decimal) -> str:
@@ -725,10 +866,11 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
     sellers = notes.get("selling_costs") or []
     costed = [s for s in sellers if s.get("avg_cost") and Decimal(s["avg_cost"]) > 0]
     if costed and ph:
-        low = min(costed, key=lambda s: Decimal(s["avg_cost"]))
-        mult = ph / Decimal(low["avg_cost"])
-        if mult >= 5:
-            add("amber", "seller_low_cost", f"{low['name']} sells at {mult.quantize(Decimal('0.1'))}x its average cost of ₹{low['avg_cost']} a share.", low.get("page"))
+        big = sorted([(ph / Decimal(x["avg_cost"]), x) for x in costed if ph / Decimal(x["avg_cost"]) >= 5], key=lambda t: t[0])
+        if big:
+            names = ", ".join(f"{x['name']} (cost ₹{x['avg_cost']})" for _m, x in big[:4]) + (f" and {len(big) - 4} more" if len(big) > 4 else "")
+            span = f"{big[0][0].quantize(Decimal('1'))}x" if len(big) == 1 else f"{big[0][0].quantize(Decimal('1'))}x to {big[-1][0].quantize(Decimal('1'))}x"
+            add("amber", "seller_low_cost", f"Selling shareholders exit at {span} their average cost at the upper band: {names}.", big[0][1].get("page"))
     if notes.get("no_promoter_page"):
         add("info", "no_promoter", "The company has no identifiable promoter; no shares are locked in as promoter's contribution.", notes["no_promoter_page"])
     for a in notes.get("corporate_actions") or []:
@@ -759,12 +901,18 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
         z = latest("pcr")
         add("red" if x[2] >= 5 else "amber" if x[2] >= 3 else "info", "gs3_ratio",
             f"Gross stage 3 (bad loans) {_pct(x[2])} at {x[1]}" + (f", net {_pct(y[2])}" if y else "") + (f", provision cover {_pct(z[2])}" if z else "") + ".", m["gs3_ratio"]["page"])
-    x = latest("unsecured_share")
+    x, page, how = latest("unsecured_share"), (m.get("unsecured_share") or {}).get("page"), ""
+    if x is None and latest("secured_share"):
+        sx = latest("secured_share")
+        x, page, how = (sx[0], sx[1], 100 - sx[2]), m["secured_share"]["page"], f", as 100% less the {_pct(sx[2])} secured"   # type: ignore[index]
     if x and x[2] >= 50:
-        add("amber" if x[2] >= 75 else "info", "unsecured", f"{_pct(x[2])} of the loan book is unsecured ({x[1]}).", m["unsecured_share"]["page"])
-    x = latest("offbook_share")
+        add("red" if x[2] >= 90 else "amber" if x[2] >= 75 else "info", "unsecured", f"{_pct(x[2])} of the loan book is unsecured ({x[1]}{how}); such books suffer first in a slowdown.", page)
+    x, page, how = latest("offbook_share"), (m.get("offbook_share") or {}).get("page"), ""
+    if x is None and latest("onbook_share"):
+        ox = latest("onbook_share")
+        x, page, how = (ox[0], ox[1], 100 - ox[2]), m["onbook_share"]["page"], f", as 100% less the {_pct(ox[2])} on its books"   # type: ignore[index]
     if x and x[2] >= 20:
-        add("info", "offbook", f"{_pct(x[2])} of AUM sits off the balance sheet with partner lenders ({x[1]}).", m["offbook_share"]["page"])
+        add("info", "offbook", f"{_pct(x[2])} of AUM sits off the balance sheet with partner lenders ({x[1]}{how}).", page)
     gl = m.get("guarantee_losses")
     if gl:
         fy, part = _fy_part(gl)
@@ -783,6 +931,41 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
     x = latest("credit_cost")
     if x and x[0].startswith("FY") and x[2] >= 3:
         add("amber" if x[2] < 6 else "red", "credit_cost", f"Credit cost {_pct(x[2])} in {x[1]}.", m["credit_cost"]["page"])
+    book = m.get("aum") or m.get("gross_loans")
+    if not latest("credit_cost") and m.get("impairment") and book:
+        cc = _annual_ratio(_row(m["impairment"]), _row(book))
+        if cc:
+            lvl = "red" if cc[1] >= 5 else "amber" if cc[1] >= 3 else None
+            if lvl:
+                add(lvl, "credit_cost", f"Credit cost about {_pct(cc[1])} a year in {cc[0]}: impairment on loans over the average {'AUM' if m.get('aum') else 'loan book'}, worked out by code.",
+                    m["impairment"]["page"])
+    if not nim and m.get("interest_income") and m.get("finance_costs") and m.get("gross_loans"):
+        fc = {k: v for k, _l, v in _row(m["finance_costs"])}
+        net = [(k, lbl, v - fc[k]) for k, lbl, v in _row(m["interest_income"]) if k in fc]
+        nims = _annual_series(net, _row(m["gross_loans"]))
+        if len(nims) >= 2 and nims[0][1] < nims[-1][1] - 1:
+            add("amber", "nim_falling", f"Margin on loans fell from about {_pct(nims[-1][1])} in {nims[-1][0]} to {_pct(nims[0][1])} in {nims[0][0]} (interest on loans less finance costs, over the average "
+                f"loan book, worked out by code).", m["interest_income"]["page"])
+    cac = m.get("acquisition_cost")
+    if cac:
+        fy, part = _fy_part(cac)
+        pair = part if len(part) >= 2 else fy
+        if len(pair) >= 2 and pair[1][2] > 0 and pair[0][2] / pair[1][2] >= Decimal("1.2"):
+            add("amber", "acquisition_cost_up", f"Customer acquisition cost rose from {kpi_text(pair[1][2], cac['unit'])} ({pair[1][1]}) to {kpi_text(pair[0][2], cac['unit'])} ({pair[0][1]}).", cac["page"])
+    t1 = notes.get("tier1_figures") or []
+    by: dict[str, list[dict[str, Any]]] = {}
+    for f in t1:
+        by.setdefault(f["period"], []).append(f)
+    for per, fs in by.items():
+        vals = sorted({Decimal(f["value"]) for f in fs if f.get("value")})
+        if len(vals) >= 2 and vals[-1] - vals[0] > Decimal("0.3"):
+            a_, b_ = next(f for f in fs if Decimal(f["value"]) == vals[-1]), next(f for f in fs if Decimal(f["value"]) == vals[0])
+            add("amber", "tier1_mismatch", f"Two different tier I capital ratios for {a_['label']}: {_pct(vals[-1])} (p.{a_['page']}) and {_pct(vals[0])} (p.{b_['page']}).", b_["page"])
+            break
+    for c in notes.get("cheap_allotments") or []:
+        if ph and Decimal(c["price"]) < ph / 10:
+            who = f"{c['shares']:,} shares" if c.get("shares") else "Shares"
+            add("red", "cheap_allotment", f"{who} were allotted at ₹{c['price']} each on {c['date']}, against an upper band of ₹{ph.normalize():f}.", c["page"])
     crar, tier1 = latest("crar"), latest("tier1")
     if crar:
         add("amber" if crar[2] < 18 else "good", "crar", f"Capital adequacy {_pct(crar[2])} at {crar[1]}" + (f" (tier I {_pct(tier1[2])})" if tier1 else "") + ".", m["crar"]["page"])
@@ -837,3 +1020,29 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
     pts.sort(key=lambda p: order.get(p["level"], 4))
     _ = (ofs_shares, pb)
     return {"valuation": val, "points": pts}
+
+
+def is_lender(notes: dict[str, Any] | None) -> bool:
+    m = (notes or {}).get("metrics") or {}
+    return any(k in m for k in ("gs3_ratio", "gs3_amount", "ns3_ratio", "crar", "pcr"))
+
+
+def merge_flags(flags: list[dict[str, Any]] | None, notes: dict[str, Any] | None, worked: dict[str, Any]) -> list[dict[str, Any]]:
+    """The reading's flags with the notes' red, amber and good points counted among them (codes 'note_...'), replacing those of an earlier merge. For a lender,
+    'profit not backed by operating cash flow' is left out: money lent out counts as an operating outflow, so it says nothing about a lender's profit; the
+    lender's own figures (bad loans, credit cost, margin, capital) are judged instead."""
+    keep = [f for f in flags or [] if not str(f.get("code", "")).startswith("note_")]
+    if is_lender(notes):
+        keep = [f for f in keep if f.get("code") != "profit_not_cash_backed"]
+    seen: set[str] = set()
+    for p in worked.get("points") or []:
+        if p["level"] not in {"red", "amber", "good"}:
+            continue
+        code, n = f"note_{p['key']}", 2
+        if code in seen and p["key"] not in {"litigation", "cheap_allotment", "regulator_inspection", "suspension", "penalty", "show_cause", "default", "auditor", "fraud"}:
+            continue
+        while code in seen:
+            code, n = f"note_{p['key']}_{n}", n + 1
+        seen.add(code)
+        keep.append({"level": p["level"], "code": code, "text": p["text"], "page": p.get("page")})
+    return keep

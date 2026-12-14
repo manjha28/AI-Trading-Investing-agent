@@ -173,7 +173,7 @@ def test_points_worked_out_from_the_band():
     assert "10% below" in v["secondary_waca"]
     p = {x["key"]: x for x in out["points"]}
     assert p["guarantee_losses"]["level"] == "red" and "FY26" in p["guarantee_losses"]["text"]     # 150 cr paid against 120 cr profit
-    assert p["seller_low_cost"]["text"].startswith("Sample Ventures")
+    assert "Sample Ventures (cost ₹10.7)" in p["seller_low_cost"]["text"] and "17x" in p["seller_low_cost"]["text"]
     assert p["subsidiary_revenue_share"]["level"] == "amber" and p["no_promoter"]["level"] == "info"
     assert p["bad_loans_faster"]["level"] == "red"           # bad loans +50% from FY26 to Sep 2026, loans +25%
     assert out["points"][0]["level"] == "red"
@@ -257,4 +257,68 @@ def test_a_reading_made_before_the_notes_gets_them_from_its_kept_text(test_engin
         assert any(p["key"] == "guarantee_losses" for p in inv["points"])
         db.refresh(an)
         assert an.facts["notes"]["version"] == N.NOTES_VERSION                    # kept with the reading
+        assert any(f["code"] == "note_guarantee_losses" for f in an.flags) and any(f["code"] == "note_unsecured" and f["level"] == "red" for f in an.flags)   # counted among the reading's flags
         assert SV.document_summary(db, i, (doc, an))["investor"] is None          # the list view leaves them out
+
+
+# TEST FIXTURE: more of a lender's document: the cover date, a results summary whose unit is on the page, a capital table, a sentence giving another tier I
+# figure for the same date, an allotment at a token price in the share capital history, and the paid-for industry report.
+COVER = "RED HERRING PROSPECTUS\nDated December 1, 2026\nFixture Finance Limited"
+SUMMARY = """SUMMARY OF FINANCIAL INFORMATION
+(₹ in million, unless otherwise stated)
+Particulars For the six For the six Fiscal 2026 Fiscal 2025 Fiscal 2024
+months months
+period ended period ended
+September September
+30, 2026 30, 2025
+Interest on loans 6,000.00 3,500.00 8,500.00 6,000.00 4,000.00
+Impairment on financial instruments 1,300.00 200.00 1,800.00 1,500.00 900.00
+"""
+CAPITAL_TABLE = """Particulars As of September 30, 2026 As of March 31, 2026 As of March 31, 2025
+Tier I capital ratio 23.10% 24.00% 26.00%
+Total Gross Loans (on-book) as a percentage of Total AUM (in %) 58.00% 60.00% 65.00%
+As of September 30, 2026, the Tier I capital ratio of our Material Subsidiary was 21.70%, against the regulatory minimum.
+The industry report has been commissioned and paid for by our Company for the purposes of the Offer.
+"""
+HISTORY = """CAPITAL STRUCTURE
+Date of allotment Number of Equity Shares Face value (₹) Issue price (₹) Nature of consideration Nature of allotment
+November 22, 2026 4,300,000 5 0.01 Cash Conversion of CCPS
+March 3, 2019 10,000 10 10.00 Cash Further issue
+"""
+
+
+def test_the_rest_of_the_lender_checks():
+    pages = [COVER, "x", "x", RISKS, CAPITAL + HISTORY, BASIS, KPI_LENDER, LITIGATION, SUMMARY, CAPITAL_TABLE]
+    sections = {"risk_factors": {"from_page": 4, "to_page": 4}, "capital_structure": {"from_page": 5, "to_page": 5},
+                "basis_price": {"from_page": 6, "to_page": 7}, "litigation": {"from_page": 8, "to_page": 8},
+                "summary_financials": {"from_page": 9, "to_page": 9}, "mdna": {"from_page": 10, "to_page": 10}}
+    n = N.read(pages, sections)
+    assert n["metrics"]["impairment"]["values"][0]["value"] == "130"          # ₹ million on the page, read as ₹ crore
+    assert n["cheap_allotments"][0]["shares"] == 4_300_000 and n["cheap_allotments"][0]["price"] == "0.01"
+    assert {f["value"] for f in n["tier1_figures"] if f["period"] == "2026-09"} == {"23.1", "21.7"}
+    fin = {"pat": {"values": {"FY2026": "120", "FY2025": "50"}}}
+    out = N.points(n, price_high=Decimal("180"), fin=fin, fresh_cr=Decimal("750"))
+    p = {x["key"]: x for x in out["points"]}
+    assert p["unsecured"]["level"] == "red" and "98%" in p["unsecured"]["text"]        # 100% less the 2% secured
+    assert p["offbook"]["text"].startswith("42%")
+    assert p["credit_cost"]["level"] == "red" and "5.8%" in p["credit_cost"]["text"]   # 130 cr x 2 over the average of 5,000 and 4,000 cr AUM
+    assert p["tier1_mismatch"]["level"] == "amber" and "23.1%" in p["tier1_mismatch"]["text"] and "21.7%" in p["tier1_mismatch"]["text"]
+    assert p["cheap_allotment"]["level"] == "red" and "₹0.01" in p["cheap_allotment"]["text"]
+    assert p["paid_report"]["level"] == "info"
+    flags = N.merge_flags([{"level": "red", "code": "profit_not_cash_backed", "text": "x", "page": 1}, {"level": "red", "code": "note_old", "text": "old", "page": 1}], n, out)
+    codes = [f["code"] for f in flags]
+    assert "profit_not_cash_backed" not in codes and "note_old" not in codes          # a lender is judged on its own figures; an earlier merge is replaced
+    assert {"note_unsecured", "note_credit_cost", "note_cheap_allotment", "note_guarantee_losses", "note_bad_loans_faster"} <= set(codes)
+    assert "note_paid_report" not in codes and len(codes) == len(set(codes))
+
+
+def test_nim_worked_out_when_the_document_prints_none():
+    n = {"metrics": {
+        "interest_income": {"page": 9, "unit": "cr", "values": [{"period": "2026-09", "label": "Sep 2026", "value": "600"}, {"period": "FY2026", "label": "FY26", "value": "900"},
+                                                                {"period": "FY2025", "label": "FY25", "value": "700"}]},
+        "finance_costs": {"page": 4, "unit": "cr", "values": [{"period": "2026-09", "label": "Sep 2026", "value": "200"}, {"period": "FY2026", "label": "FY26", "value": "250"},
+                                                              {"period": "FY2025", "label": "FY25", "value": "150"}]},
+        "gross_loans": {"page": 7, "unit": "cr", "values": [{"period": "2026-09", "label": "Sep 2026", "value": "4000"}, {"period": "FY2026", "label": "FY26", "value": "3200"},
+                                                            {"period": "FY2025", "label": "FY25", "value": "2000"}, {"period": "FY2024", "label": "FY24", "value": "1500"}]}}}
+    p = {x["key"]: x for x in N.points(n, price_high=None)["points"]}
+    assert p["nim_falling"]["level"] == "amber" and "31.4%" in p["nim_falling"]["text"] and "22.2%" in p["nim_falling"]["text"]

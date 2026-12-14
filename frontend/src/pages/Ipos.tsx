@@ -557,6 +557,8 @@ export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
   const kpis = n.kpis.filter((r) => r.values.length === periods.length && r.values.every((v, i) => v.label === periods[i]));
   const lit = n.litigation?.rows ?? [];
   const litCols = LIT_COLS.filter(([c]) => lit.some((r) => r[c] != null && r[c] !== ''));
+  const info = n.points.filter((p) => p.level === 'info');
+  const counted = n.points.length - info.length;
   const empty = !n.valuation.length && !n.points.length && !kpis.length && !n.sellers.length && !lit.length && !n.risks;
   return (
     <section className="ipo-notes" aria-label="Investor notes">
@@ -564,8 +566,9 @@ export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
       {empty && <p className="ui-muted ipo-small">Nothing of these was found in this document yet.</p>}
       {n.valuation.length > 0 && <><h4 className="ipo-h4">Price check</h4>
         <ul className="ipo-flags">{n.valuation.map((v) => <li key={v.key} className="ipo-flag"><span className="ipo-dot" aria-hidden="true" /><span>{v.text}</span>{v.page ? <span className="ipo-pg">p. {v.page}</span> : <span />}</li>)}</ul></>}
-      {n.points.length > 0 && <><h4 className="ipo-h4">Points to weigh</h4>
-        <ul className="ipo-flags ipo-flags-boxed">{n.points.map((p, i) => <li key={`${p.key}-${i}`} className="ipo-flag"><span className={`ipo-dot ipo-dot-${p.level}`} aria-label={p.level === 'info' ? 'note' : `${p.level} point`} /><span>{p.text}</span>{p.page ? <span className="ipo-pg">p. {p.page}</span> : <span />}</li>)}</ul></>}
+      {counted > 0 && <p className="ui-muted ipo-small">{counted} red, amber and good {counted === 1 ? 'point' : 'points'} from these notes {counted === 1 ? 'is' : 'are'} counted in the flags above.</p>}
+      {info.length > 0 && <><h4 className="ipo-h4">Also worth knowing</h4>
+        <ul className="ipo-flags ipo-flags-boxed">{info.map((p, i) => <li key={`${p.key}-${i}`} className="ipo-flag"><span className={`ipo-dot ipo-dot-${p.level}`} aria-label={p.level === 'info' ? 'note' : `${p.level} point`} /><span>{p.text}</span>{p.page ? <span className="ipo-pg">p. {p.page}</span> : <span />}</li>)}</ul></>}
       {n.sellers.length > 0 && <><h4 className="ipo-h4">Who is selling and what they paid</h4>
         <div className="ipo-scroll"><table className="ipo-table" aria-label="Selling shareholders' average cost">
           <thead><tr><th>Selling shareholder</th><th>Shares held</th><th>Average cost (₹)</th><th>Page</th></tr></thead>

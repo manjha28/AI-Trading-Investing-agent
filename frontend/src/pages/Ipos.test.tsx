@@ -326,7 +326,9 @@ describe('InvestorNotes', () => {
     render(<InvestorNotes n={n} />);
     const box = screen.getByRole('region', { name: 'Investor notes' });
     expect(within(box).getByText(/Price to book at the upper band: 2.25x/)).toBeTruthy();
-    expect(within(box).getByLabelText('red point')).toBeTruthy();
+    expect(within(box).getByText('1 red, amber and good point from these notes is counted in the flags above.')).toBeTruthy();
+    expect(within(box).getByLabelText('note')).toBeTruthy();
+    expect(within(box).queryByLabelText('red point')).toBeNull();
     expect(within(box).getByRole('table', { name: "Selling shareholders' average cost" }).textContent).toContain('80,00,000');
     const kpi = within(box).getByRole('table', { name: 'Key performance indicators' });
     expect(kpi.textContent).toContain('Sep 2026');

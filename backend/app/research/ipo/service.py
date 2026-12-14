@@ -319,6 +319,9 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         logger.exception("ipo investor notes failed for %s", doc.url)
     issue_ctx = {"ofs_share_pct": _ofs_share(issue)} if issue else None
     flags = D.flags(got["facts"], answers, issue=issue_ctx)
+    if got["facts"].get("notes"):
+        flags = N.merge_flags(flags, got["facts"]["notes"], N.points(got["facts"]["notes"], price_high=issue.price_high if issue else None,
+                                                                    fin=got["facts"].get("financials") or {}, fresh_cr=issue.fresh_cr if issue else None))
     row = db.scalar(select(IpoDocumentAnalysis).where(IpoDocumentAnalysis.document_id == doc.id, IpoDocumentAnalysis.reader_version == D.READER_VERSION))
     if row is None:
         row = IpoDocumentAnalysis(document_id=doc.id, reader_version=D.READER_VERSION, built_at=now, sections={}, facts={}, answers={}, flags=[])
@@ -583,9 +586,9 @@ def _fresh_facts(issue: IpoIssue | None, facts: dict[str, Any]) -> dict[str, Any
     return {**facts, "derived": {**(facts.get("derived") or {}), **D.derived(facts, price_high=issue.price_high)}}
 
 
-def _notes_for(db: Session, doc: IpoDocument, an: IpoDocumentAnalysis) -> dict[str, Any] | None:
+def _notes_for(db: Session, doc: IpoDocument, an: IpoDocumentAnalysis, issue: IpoIssue | None = None) -> dict[str, Any] | None:
     """The investor notes of a reading. A reading made before this version of the notes gets them from the page text kept with it (no new download and no
-    re-read), and they are stored with the reading."""
+    re-read); they are stored with the reading and their red, amber and good points are counted among its flags."""
     have = (an.facts or {}).get("notes")
     if have and have.get("version") == N.NOTES_VERSION:
         return have
@@ -599,6 +602,8 @@ def _notes_for(db: Session, doc: IpoDocument, an: IpoDocumentAnalysis) -> dict[s
         return have
     try:
         an.facts = {**(an.facts or {}), "notes": got}
+        an.flags = N.merge_flags(an.flags, got, N.points(got, price_high=issue.price_high if issue else None, fin=(an.facts or {}).get("financials") or {},
+                                                         fresh_cr=issue.fresh_cr if issue else None))
         db.commit()
     except Exception:
         db.rollback()
@@ -648,7 +653,7 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
         "peer_pe_median": round(med, 1) if med is not None else None, "peers_with_pe": n, "peer_pe_from": pe_from,
         "peers": [p for p in facts.get("peer_table") or [] if not p.get("is_company")][:6],
         "figures_checked": checked, "reading": reading_summary(answers, an.ai_model),
-        "investor": investor_notes(issue, _notes_for(db, d_, an), facts) if investor else None,
+        "investor": investor_notes(issue, _notes_for(db, d_, an, issue), facts) if investor else None,
     }
 
 
@@ -929,6 +934,10 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     }
     with_bids = [i.id for g in ("open", "upcoming", "listed") for i in lists[g]]
     snaps = latest_snapshots(db, with_bids)
+    for i in lists["open"] + [x for x in lists["upcoming"] if x.board == "mainboard"]:
+        a_ = best_analysis(db, i.id)
+        if a_:
+            _notes_for(db, a_[0], a_[1], i)           # once per reading: the notes' points are counted among the flags shown on the cards
     flags = flags_by_issue(db, [i.id for g in lists.values() for i in g])
     listed_ids = [i.id for i in lists["listed"]]
     outs = {o.issue_id: o for o in db.scalars(select(IpoOutcome).where(IpoOutcome.issue_id.in_(listed_ids)))} if listed_ids else {}
@@ -1067,6 +1076,8 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
     doc = M.load()
     snap = store.latest_snapshot(db, issue.id)
     a = best_analysis(db, issue.id)
+    if a:
+        _notes_for(db, a[0], a[1], issue)            # counts the notes' points among the flags before the verdict is worked out
     nifty: dict[Any, float | None] = {}
     card = _card(issue, snap=snap, flags=a[1].flags if a else None, outcome=db.get(IpoOutcome, issue.id),
                  verdict=verdict_for(db, issue, doc, now=now, snap=snap, nifty=nifty) if issue.status not in {"drhp_filed"} else None)
