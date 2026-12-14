@@ -221,6 +221,9 @@ async def lifespan(_app: FastAPI):
     if run_background:
         from app.universe_quote_refresh import universe_quote_refresh_loop
         _leader(universe_quote_refresh_loop, 'universe_quotes')       # today's price for every Market watch stock, one bulk request a minute in market hours
+    if settings.buy_band_alerts_enabled and run_background:
+        from app.buy_band_alerts import buy_band_alert_loop
+        _leader(buy_band_alert_loop, 'buy_band_alerts')              # Telegram: Buy now / Buy on trigger stocks trading in their buy band (15-minute checks) and the 3:15 PM table
     if run_background:
         from app.zone_live_refresh import zone_live_refresh_loop
         _leader(zone_live_refresh_loop, 'zone_live')                 # session hours: newest completed 1-minute candles for the zone board's stocks, once a minute

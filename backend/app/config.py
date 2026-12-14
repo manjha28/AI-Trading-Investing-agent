@@ -304,6 +304,7 @@ class Settings(BaseSettings):
     delta_api_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None          # owner alerts; backend secret, never logged or returned
     telegram_chat_id: str | None = None
+    buy_band_alerts_enabled: bool = True                 # Telegram: a Ready to buy / Buy on trigger stock trading inside its buy band (15-minute checks) and the 3:15 PM table; needs the two values above
     delta_api_secret: SecretStr | None = None
     forward_test_enabled: bool = True
     master_bar_refresh_enabled: bool = True
