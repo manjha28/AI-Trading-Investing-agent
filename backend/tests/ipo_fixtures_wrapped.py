@@ -179,3 +179,123 @@ preference share (Face value per share INR
 - Diluted earning/(loss) per share (INR)* 0.22 0.19 0.63 0.17 0.16
 * not annualised for the period ended June 30, 2026 and June 30, 2025.
 """
+
+
+# A part year whose label starts the header ("For the three") but whose date is printed on the last header line (taken from a filed red herring prospectus).
+PART_YEAR_LABEL_FIRST = """SUMMARY OF RESTATED CONSOLIDATED STATEMENT OF PROFIT AND LOSS
+(₹ in million, unless otherwise stated)
+For the three
+For the year For the year For the year
+months
+Particulars ended March ended March ended March 31,
+period ended
+31, 2026 31, 2025 2024
+June 30, 2026
+Income
+I. Revenue from Operations 867.92 3,291.45 2,561.18 1,950.30
+II. Other Income 7.37 11.29 14.04 5.49
+III. Total Income (I + II) 875.29 3,302.74 2,575.22 1,955.79
+IV. Expenses
+Cost of Material Consumed 593.20 2,116.91 1,563.02 1,361.02
+XI. Restated Profit/(Loss) for
+43.16 119.78 185.29 66.14
+the year (IX-X)
+"""
+
+
+# A long statement: diluted EPS sits some fifty lines below its header (taken from a filed red herring prospectus).
+LONG_STATEMENT = """SUMMARY OF RESTATED CONSOLIDATED INFORMATION OF PROFIT AND LOSS
+(all amounts are in ₹ million, unless otherwise stated)
+For the For the For the For the
+period year ended year ended year ended
+Particulars
+ended June March 31, March 31, March 31,
+30, 2026 2026 2025 2024
+Income
+Revenue from Operations 2,855.66 8,169.85 6,076.50 5,111.51
+Other Income 22.56 171.10 64.60 43.05
+Total Income 2,878.23 8,340.95 6,141.10 5,154.56
+Expenses
+Cost of material consumed 2,629.25 7,478.55 5,816.47 4,840.02
+Purchase of Stock-in-Trade - - - -
+Changes in Inventories (27.66) (91.20) (246.96) (60.77)
+Employee Benefits Expense 8.01 29.89 26.59 29.51
+Finance Costs 4.00 15.85 11.39 5.70
+Depreciation and Amortisation Expense 13.51 50.98 44.82 33.60
+Other Expenses 46.73 199.62 196.61 149.36
+Total Expenses 2,673.84 7,683.69 5,848.91 4,997.42
+Profit before share of profit/(loss) of Associate 204.39 657.26 292.19 157.14
+Share of profit/(loss) of Associate - (0.04) - -
+Profit before tax 204.39 657.22 292.19 157.14
+Tax Expense:
+Current Tax 50.64 157.13 86.40 54.12
+Tax Expense relating to earlier Years - 4.68 - -
+Deferred Tax 1.52 (3.82) 2.04 9.97
+Total Tax Expense 52.16 157.99 88.44 64.09
+Profit / (Loss) for the year 152.23 499.23 203.75 93.05
+Other Comprehensive Income (OCI)
+(A) Items that will be reclassified to profit or loss
+Exchange differences on translation of financial
+- (3.32) 0.97 0.05
+statements of foreign operations
+Income tax effect on above
+(B) Items that will not be reclassified to profit or loss
+Re-measurement gains/(losses) on defined benefit plans (0.46) 0.48 0.32 0.33
+Income tax effect on above 0.12 (0.12) 0.02 (0.12)
+Net other comprehensive income that will not be
+(0.35) (2.96) 1.31 0.27
+reclassified to profit or loss
+Total comprehensive income for the year 151.88 496.27 205.06 93.32
+Net profit attributable to:
+(a) Owners of the company 152.23 498.31 225.93 101.15
+(b) Non controlling interest - 0.92 (22.18) (8.10)
+Other comprehensive income attributable to:
+(a) Owners of the company (0.35) (1.63) 0.92 0.25
+(b) Non controlling interest - (1.33) 0.39 0.02
+Total comprehensive income attributable to:
+(a) Owners of the company 151.88 496.68 226.85 101.40
+(b) Non controlling interest - (0.41) (21.79) (8.08)
+Earnings per Share (Face Value of ₹ 10/ each):
+Basic and Diluted Earnings per equity share (in ₹) 2.26 7.39 3.35 1.50
+82
+"""
+
+
+# A KPI table whose year-end dates wrap over lines out of order (taken from a filed red herring prospectus).
+JUMBLED_YEARS = """A list of our KPIs for the three-month period ended June 30, 2026 and Fiscals 2026, 2025, and 2024, is
+set out below:
+(₹ in million except for %)
+Particulars For the three- For the period For the period For the
+months period ended March 31, ended March period
+ended June 30, 2026 31, 2025 ended
+2026 March 31,
+2024
+GAAP measures
+Revenue from operations (₹ in 2,855.66 8,169.85 6,076.50 5,111.51
+Million)(1)
+Operating Cash Flows(10) 49.79 (328.08) 185.03 193.62
+PAT (₹ in million) (3) 152.23 499.23 203.75 93.05
+Non-GAAP measures
+EBITDA (₹ in million) (2) 199.33 552.95 283.79 153.39
+EBITDA margin (%)(4) 6.98 6.77 4.67 3.00
+Net worth (₹ in million) (6) 1,489.53 1,342.54 870.09 643.24
+"""
+
+
+# An associate's own figures, shown on its own page (taken from a filed red herring prospectus).
+ASSOCIATE_PAGE = """Buntingwa Resources Limited ("BRL Zambia")
+Corporate Information
+BRL Zambia was incorporated on December 07, 2022, as a private company limited by shares. The registered office of BRL Zambia
+is situated at Paklands, Kitwe, Copperbelt Province, Zambia.
+The shareholding pattern of BRL Zambia is as follows:
+Financial Information
+(₹ in million except shares figures.)
+Particulars Three-month period Financial year ended
+ended
+June 30, 2026 March 31, 2026 March 31, 2025 March 31, 2024
+Share Capital 0.08 0.08 0.07 0.07
+Revenue from operations 30.42 3.97 1037.02 Nil
+Earnings per share – diluted 893.59 (337.58) 14379.79 (315.43)
+Borrowings 938.95 887.47 437.89 392.47
+Net worth 22.04 20.25 20.87 (0.61)
+"""

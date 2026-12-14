@@ -222,6 +222,29 @@ def test_training_tests_each_year_against_the_rule_and_reports_a_state():
     assert sc is not None and 0 <= sc["p_higher"] <= 1
 
 
+def test_a_feature_known_for_only_a_few_past_issues_is_left_out_and_inputs_are_held_in_range():
+    df = _fixture_frame()
+    few = df.index[:3]                                   # only three past issues had their offer document read
+    df.loc[few, ["doc_red", "doc_amber", "doc_good"]] = [[0.0, 1.0, 9.0], [1.0, 2.0, 8.0], [0.0, 0.0, 10.0]]
+    doc = M.train(df)
+    assert "doc_good" in doc["left_out"] and "doc_missing" in doc["left_out"] and "log_qib" in doc["features"]
+    middling = {"qib": {"times": 2}, "total": {"times": 1.5}, "retail": {"times": 0.8}, "nii": {"times": 1}}
+    with_doc = M.feature_row(categories=middling, open_date=date(2026, 12, 1), size_cr=Decimal("800"), nifty_30d_pct=None,
+                             analysis={"flags": [{"level": "good"}] * 10 + [{"level": "red"}] * 5, "facts": {}})
+    without = M.feature_row(categories=middling, open_date=date(2026, 12, 1), size_cr=Decimal("800"), nifty_30d_pct=None, analysis=None)
+    assert M.score(doc, with_doc) == M.score(doc, without)
+    # an older model that still weighs every feature: the far-out document counts are held within 3 standard deviations, so they cannot force 100%
+    params = M.fit(df)
+    params.pop("features")
+    full = M._prepared(df, params["medians"])
+    from app.research.ml_scanner.logistic import fit_logistic
+    m = fit_logistic(full, df["y"].to_numpy(dtype=float), l2=3.0)
+    params.update(coef=m.coef.tolist(), mean=m.feature_mean.tolist(), std=m.feature_std.tolist(), gain=M._fit_gain(full, df["gain_pct"].to_numpy(dtype=float), 10.0))
+    p, _g = M.predict(params, pd.DataFrame([with_doc]))
+    unheld = m.predict_proba(M._prepared(pd.DataFrame([with_doc]), params["medians"]))
+    assert p[0] < unheld[0] - 0.1
+
+
 def test_too_few_issues_is_not_trained_and_nothing_is_scored():
     doc = M.train(_fixture_frame(n_per_year=5))
     assert doc["state"] == "not_trained" and "model" not in doc
@@ -1554,3 +1577,15 @@ def test_issue_pe_follows_a_price_band_announced_after_the_reading():
     facts = {"financials": {"eps_diluted": {"values": {"FY2026": "5"}, "page": 9}}, "derived": {"roe_pct": 12.0}}   # TEST FIXTURE: read before the band
     fresh = S._fresh_facts(SimpleNamespace(price_high=Decimal("100")), facts)
     assert fresh["derived"]["issue_pe"] == 20.0 and fresh["derived"]["roe_pct"] == 12.0 and "issue_pe" not in facts["derived"]
+
+
+def test_pe_on_the_shares_after_the_issue_counts_the_fresh_shares():
+    # latest year profit ₹33.507 crore, diluted EPS ₹3.72 (shares before about 9.01 crore), fresh issue ₹800 crore at an upper band of ₹222
+    facts = {"financials": {"pat": {"values": {"FY2026": "33.507"}}, "eps_diluted": {"values": {"FY2026": "3.72"}, "page": 9}},
+             "offer": {"fresh_issue_cr": {"value": "800", "page": 2}}}
+    d = D.derived(facts, price_high=Decimal("222"))
+    assert d["issue_pe"] == 59.7 and d["issue_pe_post"] == 83.6 and d["post_issue_dilution_pct"] == 40.0
+    sold_only = {**facts, "offer": {"ofs_only": {"value": True, "page": 2}}}
+    assert D.derived(sold_only, price_high=Decimal("222"))["issue_pe_post"] == 59.7
+    unknown = {**facts, "offer": {"fresh_issue_cr": {"value": None, "page": 2}}}
+    assert "issue_pe_post" not in D.derived(unknown, price_high=Decimal("222"))

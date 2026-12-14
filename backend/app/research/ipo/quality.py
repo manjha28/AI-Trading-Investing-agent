@@ -130,15 +130,16 @@ def score(facts: dict[str, Any] | None, answers: dict[str, Any] | None, *, ofs_s
         pts = 15 if roe >= 25 else 11 if roe >= 15 else 7 if roe >= 10 else 3 if roe >= 0 else 0
         parts.append(_part("returns", pts, 15, f"Return on net worth {roe}% in the latest year.", pat_page))
 
-    pe = d.get("issue_pe")
+    pe = d.get("issue_pe_post") or d.get("issue_pe")
+    on = " on the shares after the issue" if d.get("issue_pe_post") else ""
     if pe is None:
         parts.append(_missing("price", 15, "The issue's P/E is not known (no positive diluted EPS read, or no price band yet)."))
     elif peer_pe_median is None or peer_pe_median <= 0:
-        parts.append(_missing("price", 15, f"Issue P/E {pe}; the listed peers' P/E is not stored, so the price is not compared."))
+        parts.append(_missing("price", 15, f"Issue P/E {pe}{on}; the listed peers' P/E is not stored, so the price is not compared."))
     else:
         ratio = pe / peer_pe_median
         pts = 15 if ratio <= 0.8 else 12 if ratio <= 1.0 else 8 if ratio <= 1.25 else 4 if ratio <= 1.6 else 0
-        parts.append(_part("price", pts, 15, f"Issue P/E {pe} against a median of {round(peer_pe_median, 1)} for {peers_with_pe} listed peers named in the document."))
+        parts.append(_part("price", pts, 15, f"Issue P/E {pe}{on} against a median of {round(peer_pe_median, 1)} for {peers_with_pe} listed peers named in the document."))
 
     offer = (facts or {}).get("offer") or {}
     ofs = 100.0 if (offer.get("ofs_only") or {}).get("value") else 0.0 if (offer.get("fresh_only") or {}).get("value") else ofs_share_pct

@@ -67,14 +67,28 @@ def rule_score(df: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> np.ndarray:
     return ((np.nan_to_num(qib, nan=-1) >= cfg.rule.min_qib_times) & (np.nan_to_num(tot, nan=-1) >= cfg.rule.min_total_times)).astype(float)
 
 
-def _prepared(df: pd.DataFrame, medians: dict[str, float]) -> np.ndarray:
-    X = df[list(BASE_FEATURES)].astype(float).copy()
+def _split(features: list[str] | tuple[str, ...]) -> tuple[list[str], list[str]]:
+    return [f for f in features if f in BASE_FEATURES], [f for f in features if f in MISSING_GROUPS]
+
+
+def _prepared(df: pd.DataFrame, medians: dict[str, float], features: list[str] | tuple[str, ...] = FEATURES) -> np.ndarray:
+    base, groups = _split(features)
+    X = df[base].astype(float).copy()
     out = pd.DataFrame(index=df.index)
-    for g, cols in MISSING_GROUPS.items():
-        out[g] = X[list(cols)].isna().any(axis=1).astype(float)
-    for c in BASE_FEATURES:
+    for g in groups:
+        out[g] = df[list(MISSING_GROUPS[g])].astype(float).isna().any(axis=1).astype(float)
+    for c in base:
         X[c] = X[c].fillna(medians.get(c, 0.0))
     return np.hstack([X.to_numpy(dtype=float), out.to_numpy(dtype=float)])
+
+
+def active_features(df: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> list[str]:
+    """The features known for enough training issues to learn from (config.ModelSettings.min_known_rows), with the missing flag of each group
+    that keeps at least one of them. A feature almost never known in training (say, offer-document counts while past documents were not read)
+    would otherwise get a weight from a handful of issues and swing every new issue that has it."""
+    base = [c for c in BASE_FEATURES if int(df[c].astype(float).notna().sum()) >= cfg.model.min_known_rows]
+    groups = [g for g, cols in MISSING_GROUPS.items() if any(c in base for c in cols)]
+    return base + groups
 
 
 def _medians(df: pd.DataFrame) -> dict[str, float]:
@@ -102,17 +116,24 @@ def _predict_gain(g: dict[str, Any], X: np.ndarray) -> np.ndarray:
 
 def fit(train: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> dict[str, Any]:
     med = _medians(train)
-    X = _prepared(train, med)
+    features = active_features(train, cfg)
+    X = _prepared(train, med, features)
     y = train["y"].to_numpy(dtype=float)
     m = fit_logistic(X, y, l2=cfg.model.l2)
     lo, hi = cfg.model.gain_clip
     g = _fit_gain(X, np.clip(train["gain_pct"].to_numpy(dtype=float), lo, hi), cfg.model.gain_l2)
-    return {"coef": m.coef.tolist(), "mean": m.feature_mean.tolist(), "std": m.feature_std.tolist(), "medians": med, "gain": g}
+    return {"coef": m.coef.tolist(), "mean": m.feature_mean.tolist(), "std": m.feature_std.tolist(), "medians": med, "gain": g,
+            "features": features, "max_z": cfg.model.max_z}
 
 
 def predict(params: dict[str, Any], df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    X = _prepared(df, params["medians"])
-    m = LogisticModel(coef=np.array(params["coef"]), feature_mean=np.array(params["mean"]), feature_std=np.array(params["std"]))
+    """Chance of listing higher and expected gain. Each input is held within max_z training standard deviations of its training mean, so an issue
+    far outside what the model was trained on gets the edge of what it learned, not an extrapolated 0% or 100%."""
+    X = _prepared(df, params["medians"], params.get("features") or FEATURES)
+    mean, std = np.array(params["mean"]), np.array(params["std"])
+    z = float(params.get("max_z") or C.DEFAULT.model.max_z)
+    X = np.clip(X, mean - z * std, mean + z * std)
+    m = LogisticModel(coef=np.array(params["coef"]), feature_mean=mean, feature_std=std)
     return m.predict_proba(X), _predict_gain(params["gain"], X)
 
 
@@ -165,7 +186,9 @@ def train(df: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> dict[str, Any]:
         return doc
     params = fit(df, cfg)
     doc["model"] = params
-    doc["weights"] = sorted(({"feature": f, "weight": round(float(w), 3)} for f, w in zip(FEATURES, params["coef"][1:])), key=lambda x: -abs(x["weight"]))
+    doc["features"] = params["features"]
+    doc["left_out"] = [f for f in FEATURES if f not in params["features"]]
+    doc["weights"] = sorted(({"feature": f, "weight": round(float(w), 3)} for f, w in zip(params["features"], params["coef"][1:])), key=lambda x: -abs(x["weight"]))
     doc["state"] = "passed" if doc["validation"]["passed"] else "learning"
     return doc
 

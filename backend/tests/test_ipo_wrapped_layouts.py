@@ -171,3 +171,27 @@ def test_no_provider_is_asked_when_none_is_set_up(monkeypatch):
     assert AI.providers() == [] and not AI.available()
     with pytest.raises(AI.AiUnavailable):
         AI.call({})
+
+
+def test_a_part_year_named_first_but_dated_last_is_the_first_column():
+    lines = W.PART_YEAR_LABEL_FIRST.splitlines()
+    i = next(k for k, line in enumerate(lines) if "Revenue from Operations" in line)
+    assert D._header_periods(lines[:i], 4) == ["stub", "FY2026", "FY2025", "FY2024"]
+
+
+def test_eps_far_below_the_header_of_a_long_statement_is_read():
+    rows = D._page_rows([W.LONG_STATEMENT], 1, D.page_unit(W.LONG_STATEMENT))
+    assert rows["eps_diluted"]["values"] == {"stub": "2.26", "FY2026": "7.39", "FY2025": "3.35", "FY2024": "1.5"}
+    assert rows["pat"]["values"]["FY2026"] == "49.923"
+
+
+def test_year_end_dates_wrapped_out_of_order_are_read_newest_first():
+    rows = D._page_rows([W.JUMBLED_YEARS], 1, D.page_unit(W.JUMBLED_YEARS))
+    assert rows["ebitda"]["values"] == {"stub": "19.933", "FY2026": "55.295", "FY2025": "28.379", "FY2024": "15.339"}
+    assert rows["revenue"]["values"]["FY2026"] == "816.985"
+
+
+def test_an_associates_own_page_is_not_read_as_the_issuers_figures():
+    assert D._is_other_entity_page(W.ASSOCIATE_PAGE, "Gujarat Victory Forgings Limited")
+    own = "The restated financial information of our Company. The capital structure of the Offer. The registered office of the Company is in Vadodara."
+    assert not D._is_other_entity_page(own, "Gujarat Victory Forgings Limited")

@@ -718,7 +718,7 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
         "business": said("business_summary"), "objects": said("objects_summary"), "top_risks": said("top_risks"), "promoter_holding": said("promoter_holding"),
         "latest_year": latest, "figures": figures,
         "revenue_cagr_pct": der.get("revenue_cagr_pct"), "revenue_cagr_years": der.get("revenue_cagr_years"), "pat_margin_pct": der.get("pat_margin_pct"),
-        "roe_pct": der.get("roe_pct"), "debt_to_net_worth": der.get("debt_to_net_worth"), "issue_pe": der.get("issue_pe"), "issue_pe_basis": der.get("issue_pe_basis"), "issue_eps": der.get("issue_eps"), "issue_eps_page": der.get("issue_eps_page"),
+        "roe_pct": der.get("roe_pct"), "debt_to_net_worth": der.get("debt_to_net_worth"), "issue_pe": der.get("issue_pe"), "issue_pe_post": der.get("issue_pe_post"), "post_issue_dilution_pct": der.get("post_issue_dilution_pct"), "issue_pe_basis": der.get("issue_pe_basis"), "issue_eps": der.get("issue_eps"), "issue_eps_page": der.get("issue_eps_page"),
         "peer_pe_median": round(med, 1) if med is not None else None, "peers_with_pe": n, "peer_pe_from": pe_from,
         "peers": [p for p in facts.get("peer_table") or [] if not p.get("is_company")][:6],
         "figures_checked": checked, "reading": reading_summary(answers, an.ai_model),

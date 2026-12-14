@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Any
 
-VERSION = "ipo-model-0.1.0"
+VERSION = "ipo-model-0.2.0"
 
 # Rule changes that alter what the numbers mean; each becomes a 0/1 feature from the issue's opening date.
 NII_SPLIT = date(2022, 4, 4)          # SEBI: NII split into small (Rs 2-10 lakh) and big (above Rs 10 lakh) bidders, small ones allotted by lottery
@@ -98,6 +98,8 @@ class ModelSettings:
     l2: float = 3.0                      # ridge penalty of the logistic model, fixed in advance
     gain_l2: float = 10.0                # ridge penalty of the expected-gain model
     gain_clip: tuple[float, float] = (-50.0, 150.0)
+    min_known_rows: int = 60             # a feature is used only when at least this many training issues have it known; otherwise it is left out
+    max_z: float = 3.0                   # at prediction, an input is held within this many training standard deviations, so an issue unlike any trained on cannot push the chance to 0% or 100%
 
 
 @dataclass(frozen=True)

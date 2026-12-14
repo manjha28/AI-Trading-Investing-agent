@@ -14,7 +14,7 @@ from typing import Any
 
 from app.research.ipo import parse as P
 
-READER_VERSION = "ipo-reader-0.7"
+READER_VERSION = "ipo-reader-0.8"
 
 CHAPTERS: dict[str, tuple[str, ...]] = {
     "offer_summary": ("OFFER DOCUMENT SUMMARY", "SUMMARY OF THE OFFER DOCUMENT", "SUMMARY OF THE DRAFT RED HERRING PROSPECTUS", "SUMMARY OF THE RED HERRING PROSPECTUS",
@@ -419,6 +419,7 @@ def _block_periods(text: str, n: int, *, lines: list[str] | None = None) -> list
         if years:                                 # 'As at March 31, 2026 2025 2024': the years after the first date are bare
             consumed = [m.span() for m in _ANY_DATE.finditer(text)]
             years += [f"FY{m.group(0)}" for m in _BARE_YEAR.finditer(text) if not any(a <= m.start() < b for a, b in consumed)]
+            years = _full_years_in_order(text, years)
         else:                                     # no 'March 31, YYYY' on one line at all: the dates are split over lines
             years = [f"FY{y}" for y in _bare_full_years(text, n - stubs)]
     fys: list[str] = []
@@ -433,8 +434,35 @@ def _block_periods(text: str, n: int, *, lines: list[str] | None = None) -> list
     stub_cols = ["stub" if k == 0 else f"stub_{k + 1}" for k in range(stubs)]
     first = _stubs_first(lines) if lines else None
     if first is None:
-        first = first_stub <= first_fy
+        # No line names both kinds: the column labels still run left to right through the block ('For the three' over 'For the year For the year'
+        # over 'months' ... 'June 30, 2026' last), so the kind whose label word comes first comes first. Dates alone mislead here, because a part
+        # year's date is often printed on the last header line. Fall back to the dates only when the block has no such label words.
+        s_word, y_word = _STUB_MARK.search(text), _YEAR_MARK.search(text)
+        first = s_word.start() < y_word.start() if s_word and y_word else first_stub <= first_fy
     return stub_cols + fys if first else fys + stub_cols
+
+
+def _full_years_in_order(text: str, years: list[str]) -> list[str]:
+    """Full years read partly from 'March 31, YYYY' dates and partly from bare years, put in the order the header prints them. When a header's dates
+    wrap over lines that order can come out jumbled ('ended March 31,' over '31, 2025' over '2026 March 31,' over '2024'); consecutive full years are then
+    taken newest first, the way Indian offer documents print them."""
+    uniq: list[str] = []
+    for y in years:
+        if y not in uniq:
+            uniq.append(y)
+    nums = [int(y[2:]) for y in uniq]
+    if len(nums) < 2 or sorted(nums) != list(range(min(nums), max(nums) + 1)):
+        return uniq
+    pos: dict[int, int] = {}
+    stub_dates = [m.span() for m in _ANY_DATE.finditer(text) if not _MARCH_DATE.match(m.group(0))]
+    for m in _BARE_YEAR.finditer(text):
+        y = int(m.group(0))
+        if y in nums and y not in pos and not any(a <= m.start() < b for a, b in stub_dates):
+            pos[y] = m.start()
+    order = sorted(nums, key=lambda y: pos.get(y, 10**9))
+    if order == sorted(nums) or order == sorted(nums, reverse=True):
+        return [f"FY{y}" for y in order]
+    return [f"FY{y}" for y in sorted(nums, reverse=True)]
 
 
 def _bare_full_years(text: str, want: int) -> list[int]:
@@ -467,7 +495,7 @@ def _columns(text_before: str, tail: str) -> tuple[list[str], list[Decimal]] | N
     for n in sorted({len(toks), len(toks) - 1}, reverse=True):
         if n < 2:
             continue
-        cols = _header_periods(text_before.splitlines()[-40:], n)
+        cols = _header_periods(text_before.splitlines()[-90:], n)    # a long statement runs some fifty lines from its header down to EPS
         if cols:
             vals = _row_values(tail, n)
             if vals is not None:
@@ -507,20 +535,26 @@ def _name_key(text: str) -> str:
 
 
 _FOREIGN_ENTITY = re.compile(
-    r"(?:key financial indicators|financial (?:information|highlights|summary|statements)|results of operations)\s+of\s+"
-    r"(our (?:material )?subsidiary|[A-Z][A-Za-z&.]{1,30}(?:\s+[A-Z][A-Za-z&.]{1,30}){0,4})", re.I)
+    r"(?:key financial indicators|financial (?:information|highlights|summary|statements)|results of operations|shareholding pattern|registered office"
+    r"|nature of (?:the )?business|capital structure)\s+of\s+(?:the\s+)?"
+    r"(our (?:material )?(?:subsidiar(?:y|ies)|associates?|joint ventures?|group compan(?:y|ies))|[A-Z][A-Za-z&.]{1,30}(?:\s+[A-Z][A-Za-z&.]{1,30}){0,4})", re.I)
+_OWN_WORDS = re.compile(r"^(?:our|the|this|its|such|each|any|all)\b|^(?:company|issuer|holding company|group|offer|issue|promoters?|directors?|equity|shares?"
+                        r"|selling|investors?|shareholders?|employees?|business|operations?|india|indian)\b", re.I)
 
 
 def _is_other_entity_page(text: str, company_name: str | None) -> bool:
-    """True when a caption on the page ('certain key financial indicators of ESPL are set forth below') names an entity other than the issuer itself: a
-    subsidiary's or peer's own figures shown for context, which must not be read as the issuer's restated summary."""
+    """True when a caption on the page ('certain key financial indicators of ESPL are set forth below', 'the shareholding pattern of BRL Zambia is as
+    follows') names an entity other than the issuer itself: a subsidiary's, associate's, group company's or peer's own figures shown for context, which
+    must not be read as the issuer's restated summary. 'Our Company', 'the Company' and the issuer's own name are the issuer."""
     if not company_name:
         return False
     own = _name_key(company_name)
     for m in _FOREIGN_ENTITY.finditer(text):
         named = m.group(1)
-        if named.lower().startswith("our "):
+        if re.match(r"our (?:material )?(?:subsidiar|associate|joint venture|group compan)", named, re.I):
             return True
+        if _OWN_WORDS.match(named):
+            continue
         key = _name_key(named)
         if key and own and key not in own and own not in key:
             return True
@@ -809,6 +843,34 @@ def _fy(values: dict[str, str]) -> list[tuple[int, Decimal]]:
     return sorted(out)
 
 
+def _post_issue_pe(facts: dict[str, Any], pat: list[tuple[int, Decimal]], eps: list[tuple[int, Decimal]], own: dict[str, Any] | None,
+                   price_high: Decimal | None) -> tuple[float, float] | None:
+    """P/E at the upper band on the shares there will be after the issue, as reviewers quote it (market value after listing over the latest
+    year's profit): shares before the issue are that year's profit over its diluted EPS, and the fresh issue adds its amount over the upper band.
+    Returns (P/E, % more shares) or None when any input is missing, or the numbers do not hang together."""
+    if price_high is None or price_high <= 0 or not pat or pat[-1][1] <= 0:
+        return None
+    year, profit = pat[-1]
+    e = dict(eps).get(year) if eps else None
+    if e is None and own is not None:
+        e = _num(str(own.get("eps_diluted") or ""))
+    if e is None or e <= 0:
+        return None
+    offer = facts.get("offer") or {}
+    if (offer.get("ofs_only") or {}).get("value"):
+        fresh = Decimal(0)
+    else:
+        raw = (offer.get("fresh_issue_cr") or {}).get("value")
+        fresh = _num(str(raw)) if raw else None
+    if fresh is None or fresh < 0:
+        return None
+    before = profit / e                                  # crore shares (profit in crore, EPS in rupees)
+    added = fresh / price_high
+    if before <= 0 or added > before * 3:                # more than three times the shares again would mean a unit slip somewhere, not a real issue
+        return None
+    return round(float(price_high * (before + added) / profit), 1), round(float(added / before) * 100, 1)
+
+
 def derived(facts: dict[str, Any], *, price_high: Decimal | None) -> dict[str, Any]:
     """Ratios computed from the facts read above. Each needs every input; otherwise it is absent."""
     out: dict[str, Any] = {}
@@ -848,6 +910,9 @@ def derived(facts: dict[str, Any], *, price_high: Decimal | None) -> dict[str, A
         out["issue_pe"] = round(float(price_high / e), 1)
         out["issue_pe_basis"] = "upper band / diluted EPS in the document's peer table"
         out["issue_eps"], out["issue_eps_page"] = format(e.normalize(), "f"), own.get("page")
+    post = _post_issue_pe(facts, pat, eps, own, price_high)
+    if post is not None:
+        out["issue_pe_post"], out["post_issue_dilution_pct"] = post
     core = _fy(fin.get("pbt_core", {}).get("values", {})) if fin.get("pbt_core") else []
     tax = dict(_fy(fin.get("tax_total", {}).get("values", {}))) if fin.get("tax_total") else {}
     if pat and core:

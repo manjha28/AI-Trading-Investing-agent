@@ -37,7 +37,7 @@ export type DocSummary = {
   business: Said; objects: Said; top_risks: Said; promoter_holding: Said;
   latest_year: string | null; figures: Record<string, Figure>;
   revenue_cagr_pct: number | null; revenue_cagr_years: number | null; pat_margin_pct: number | null; roe_pct: number | null;
-  debt_to_net_worth: number | null; issue_pe: number | null; issue_eps?: string | null; issue_eps_page?: number | null; peer_pe_median: number | null; peers_with_pe: number; peer_pe_from?: 'stored' | 'document' | null; peers: Peer[];
+  debt_to_net_worth: number | null; issue_pe: number | null; issue_pe_post?: number | null; post_issue_dilution_pct?: number | null; issue_eps?: string | null; issue_eps_page?: number | null; peer_pe_median: number | null; peers_with_pe: number; peer_pe_from?: 'stored' | 'document' | null; peers: Peer[];
   figures_checked: number; reading?: Reading; investor?: Investor | null;
 };
 type NotePoint = { level: 'red' | 'amber' | 'good' | 'info'; key: string; text: string; page: number | null; means?: string | null };
@@ -448,10 +448,12 @@ export function DocumentSummary({ s, full = false }: { s: DocSummary | null | un
   const rows = SUM_ROWS.filter(([k]) => fig(k));
   const money = (f: Figure) => { const v = num(f.value); return v == null ? dash : `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 0 })} cr`; };
   const peers = s.peers.filter((p) => p.pe);
-  const pe = s.issue_pe != null && s.peer_pe_median != null
-    ? `Issue P/E ${s.issue_pe.toFixed(1)} against a median of ${s.peer_pe_median.toFixed(1)} for ${s.peers_with_pe} listed peer${s.peers_with_pe === 1 ? '' : 's'} named in the document${s.peer_pe_from === 'stored' ? ' (their trailing P/E stored in the app)' : s.peer_pe_from === 'document' ? ' (their P/E as the document prints it)' : ''}${s.issue_pe > s.peer_pe_median * 1.2 ? ': priced above its peers' : s.issue_pe < s.peer_pe_median * 0.8 ? ': priced below its peers' : ': priced in line with its peers'}.`
-    : s.issue_pe != null ? `Issue P/E ${s.issue_pe.toFixed(1)}; no P/E for the listed peers is stored or printed in the document, so it is not compared.` : null;
-  const peBasis = s.issue_pe != null && s.issue_eps ? ` Worked out as the upper price band over diluted EPS of ₹${s.issue_eps}${s.issue_eps_page ? ` (p.${s.issue_eps_page})` : ''}.` : '';
+  const ipe = s.issue_pe_post ?? s.issue_pe;
+  const after = s.issue_pe_post != null ? ' on the shares after the issue' : '';
+  const pe = ipe != null && s.peer_pe_median != null
+    ? `Issue P/E ${ipe.toFixed(1)}${after} against a median of ${s.peer_pe_median.toFixed(1)} for ${s.peers_with_pe} listed peer${s.peers_with_pe === 1 ? '' : 's'} named in the document${s.peer_pe_from === 'stored' ? ' (their trailing P/E stored in the app)' : s.peer_pe_from === 'document' ? ' (their P/E as the document prints it)' : ''}${ipe > s.peer_pe_median * 1.2 ? ': priced above its peers' : ipe < s.peer_pe_median * 0.8 ? ': priced below its peers' : ': priced in line with its peers'}.`
+    : ipe != null ? `Issue P/E ${ipe.toFixed(1)}${after}; no P/E for the listed peers is stored or printed in the document, so it is not compared.` : null;
+  const peBasis = s.issue_pe != null && s.issue_eps ? ` Worked out as the upper price band over diluted EPS of ₹${s.issue_eps}${s.issue_eps_page ? ` (p.${s.issue_eps_page})` : ''}${s.issue_pe_post != null ? `, which is ${s.issue_pe.toFixed(1)}x on the shares before the issue; the fresh issue adds about ${s.post_issue_dilution_pct ?? '—'}% more shares` : ''}.` : '';
   const said = (label: string, x: Said) => x ? <li><strong>{label}</strong> <span>{x.text}</span>{x.page ? <span className="ipo-pg">p. {x.page}</span> : null}</li> : null;
   return (
     <section className="ipo-docsum" aria-label="From the offer document">
@@ -502,8 +504,9 @@ function CardBars({ sub }: { sub: Subscription }) {
 }
 
 export function valuationText(s: DocSummary | null | undefined): string | null {
-  if (!s || s.issue_pe == null) return null;
-  return s.peer_pe_median != null ? `P/E ${s.issue_pe.toFixed(0)}x vs peers ${s.peer_pe_median.toFixed(0)}x` : `P/E ${s.issue_pe.toFixed(0)}x`;
+  const ipe = s?.issue_pe_post ?? s?.issue_pe;
+  if (!s || ipe == null) return null;
+  return s.peer_pe_median != null ? `P/E ${ipe.toFixed(0)}x vs peers ${s.peer_pe_median.toFixed(0)}x` : `P/E ${ipe.toFixed(0)}x`;
 }
 
 function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: boolean; onOpen: () => void }) {
@@ -513,7 +516,8 @@ function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: bo
   const total = sub?.categories.total?.times;
   const when = sub ? `${i.verdict?.bid_phase && !sub.is_final ? `${i.verdict.bid_phase.label}, ` : sub.is_final ? 'final, ' : ''}${formatIST(sub.taken_at)}` : null;
   const val = valuationText(i.doc_summary);
-  const peHigh = i.doc_summary?.issue_pe != null && i.doc_summary.peer_pe_median != null && i.doc_summary.issue_pe > i.doc_summary.peer_pe_median * 1.2;
+  const ipe = i.doc_summary?.issue_pe_post ?? i.doc_summary?.issue_pe;
+  const peHigh = ipe != null && i.doc_summary?.peer_pe_median != null && ipe > i.doc_summary.peer_pe_median * 1.2;
   return (
     <article className={`ipo-card ipo-card-${tone}${selected ? ' ipo-card-on' : ''}`} aria-label={`${title(i)} IPO`}>
       <header>
@@ -926,7 +930,7 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
             <div><dt>Profit margin (latest)</dt><dd>{pct(derived.pat_margin_pct as number | null)}</dd></div>
             <div><dt>Return on net worth</dt><dd>{pct(derived.roe_pct as number | null)}</dd></div>
             <div><dt>Debt to net worth</dt><dd>{derived.debt_to_net_worth == null ? dash : String(derived.debt_to_net_worth)}</dd></div>
-            <div><dt>Issue P/E</dt><dd>{derived.issue_pe == null ? dash : String(derived.issue_pe)}</dd></div>
+            <div><dt>Issue P/E</dt><dd>{derived.issue_pe == null ? dash : String(derived.issue_pe)}{derived.issue_pe_post != null ? ` (${derived.issue_pe_post} after the issue)` : ''}</dd></div>
           </dl>}
         </section>
         <section className="ipo-sub" aria-label="Offer document">
