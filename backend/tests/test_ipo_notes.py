@@ -99,7 +99,10 @@ Against the Company Nil 3 Nil Nil 140.00
 By our Material Subsidiary 1,200 NA NA Nil 250.00
 Against our Material Subsidiary Nil 6 2 Nil 70.00
 Against the Directors Nil Nil Nil Nil Nil
-The RBI carried out an inspection of our Material Subsidiary and made certain observations regarding deficiencies in its collection practices.
+The RBI carried out an inspection of our Material Subsidiary for Fiscal 2024 and made certain observations regarding deficiencies in its collection practices.
+As a non-banking financial company, our Material Subsidiary is subject to periodic inspections by the RBI, and any non-compliance with observations made by the RBI could subject us to penalties.
+Default risks primarily include delay in repayment of principal or interest on our loans.
+(b) actions (including all outstanding penalties and show cause notices) taken by regulatory or statutory authorities against the Relevant Parties;
 """
 
 
@@ -160,6 +163,7 @@ def test_litigation_risks_and_sentences():
     assert n["risks"]["count"] == 2 and n["risks"]["first"][0]["text"].startswith("Our business is significantly dependent")
     keys = {s["key"] for s in n["sentences"]}
     assert "suspension" in keys and "regulator_inspection" in keys and "default" not in keys
+    assert "show_cause" not in keys and sum(1 for s in n["sentences"] if s["key"] == "regulator_inspection") == 1     # risks described in general are not events
 
 
 def test_points_worked_out_from_the_band():
@@ -223,12 +227,24 @@ Name of the Selling Shareholder Number of Equity Shares Average cost of acquisit
 The Long Named Investment Holdings
 Fund Example Limited 1,00,000 25.00
 Another Holder LLP 2,000,000 Nil
+Example Capital Limited (formerly known as Example Capital & Housing 2,28,33,600 37.62
+Finance Limited) Kariba Example Holdings II 2,00,00,279 140.56
 31. Shareholding of our top ten shareholders
 1. The Long Named Investment 1,00,000 23.26% [●]
 """
     n = N.read(["cover", page], {"capital_structure": {"from_page": 2, "to_page": 2}})
     assert n["waca"]["selling_waca_18m"]["value"] == "130"
-    assert [x["name"] for x in n["selling_costs"]] == ["The Long Named Investment Holdings Fund Example Limited", "Another Holder LLP"]
+    assert [x["name"] for x in n["selling_costs"]] == ["The Long Named Investment Holdings Fund Example Limited", "Another Holder LLP",
+                                                     "Example Capital Limited (formerly known as Example Capital & Housing Finance Limited)",
+                                                     "Kariba Example Holdings II"]
+    # TEST FIXTURE: a capital table whose header says 'As of March 31,' above a line of bare years, and a footnote under the last row.
+    rows = N.table_rows(["""Particulars As of September 30, As of March 31,
+2026 2025 2026 2025 2024
+Tier I Capital (%) 23.10% 22.87% 22.58% 24.80% 25.97%
+CRAR (%)(1) 24.00% 24.12% 23.83% 26.05% 27.22%
+(1) Capital adequacy ratio is computed by dividing capital by risk weighted
+"""], [1])
+    assert [p_.key for p_ in rows[-1].periods] == ["2026-09", "2025-09", "FY2026", "FY2025", "FY2024"] and rows[-1].label == "CRAR"
 
 
 def test_a_reading_made_before_the_notes_gets_them_from_its_kept_text(test_engine, tmp_path, monkeypatch):  # noqa: F811
@@ -322,3 +338,46 @@ def test_nim_worked_out_when_the_document_prints_none():
                                                             {"period": "FY2025", "label": "FY25", "value": "2000"}, {"period": "FY2024", "label": "FY24", "value": "1500"}]}}}
     p = {x["key"]: x for x in N.points(n, price_high=None)["points"]}
     assert p["nim_falling"]["level"] == "amber" and "31.4%" in p["nim_falling"]["text"] and "22.2%" in p["nim_falling"]["text"]
+
+
+def _m(page: int, unit: str, label: str, **vals: str) -> dict:
+    lab = {"s26": ("2026-09", "Sep 2026"), "s25": ("2025-09", "Sep 2025"), "f26": ("FY2026", "FY26"), "f25": ("FY2025", "FY25"), "f24": ("FY2024", "FY24")}
+    return {"page": page, "unit": unit, "label": label, "values": [{"period": lab[k][0], "label": lab[k][1], "value": v} for k, v in vals.items()]}
+
+
+def test_good_points_and_what_each_point_means():
+    # TEST FIXTURE: made-up notes of a growing lender.
+    n = {"metrics": {
+        "aum": _m(176, "cr", "Total AUM", s26="10000", s25="6000", f26="8000", f25="5000"),
+        "profit": _m(176, "cr", "Profit for the period/year", s26="220", s25="120", f26="250", f25="110"),
+        "roe": _m(177, "%", "Return on Equity", s26="9.5", s25="7", f26="13"),
+        "ns3_ratio": _m(176, "%", "Net stage 3 loans ratio", s26="0.34", f26="0.26"),
+        "pcr": _m(177, "%", "Provision Coverage Ratio", s26="78", f26="78.5"),
+        "roa": _m(176, "%", "Return on average AUM", s26="2.3", f26="4.2")},
+        "industry_pe": {"avg": "36.6", "high": "73", "low": "15", "page": 173},
+        "litigation": {"page": 431, "rows": [{"who": "Against the Company", "criminal": 0, "tax": 3, "regulatory": 0, "civil": 0, "amount_cr": "147.88"},
+                                             {"who": "By our Material Subsidiary", "criminal": 1247, "tax": 0, "regulatory": 0, "civil": 0}]}}
+    fin = {"eps_diluted": {"unit": "rupees", "page": 86, "values": {"FY2026": "8.05", "stub": "6.85"}}}
+    peers = [{"name": "Our Company", "is_company": True, "pe": None}, {"name": "Peer A", "pe": "35.56"}, {"name": "Peer B", "pe": "30"}]
+    out = N.points(n, price_high=Decimal("179"), fin=fin, peers=peers)
+    v = {x["key"]: x["text"] for x in out["valuation"]}
+    assert "22.2x" in v["issue_pe"] and "6 months to Sep 2026" in v["issue_pe"] and "13.1x" in v["issue_pe"]   # 6.85 x 12 / 6 = 13.70; 179 / 13.70
+    p = {x["key"]: x for x in out["points"]}
+    assert p["pe_vs_peers"]["level"] == "good" and "median 32.8x" in p["pe_vs_peers"]["text"]
+    assert p["book_growth"]["level"] == "good" and "66.67%" in p["book_growth"]["text"]
+    assert p["profit_growth"]["level"] == "good" and "+127.27%" in p["profit_growth"]["text"] and "+83.33%" in p["profit_growth"]["text"]
+    assert p["roe"]["level"] == "good" and "19%" in p["roe"]["text"]                     # 9.5% for six months, made a year's worth
+    assert p["asset_quality"]["level"] == "good" and p["roa"]["level"] == "good" and p["litigation_clean"]["level"] == "good"
+    assert all(x["means"] for x in out["points"] if x["level"] in {"red", "amber", "good"})
+    flags = N.merge_flags([{"level": "good", "code": "high_roe", "text": "x", "page": 1}, {"level": "red", "code": "loss_latest_year", "text": "y", "page": 1}],
+                          n, out)
+    codes = {f["code"] for f in flags}
+    assert "note_roe" not in codes and {"note_pe_vs_peers", "note_book_growth", "note_asset_quality", "note_litigation_clean"} <= codes
+    assert all(f.get("means") for f in flags)                                             # the reading's own flags get what they mean too
+
+
+def test_part_year_eps_out_of_line_is_not_annualised():
+    n = {"metrics": {"roe": _m(1, "%", "RoE", s26="9", f26="13")}}
+    fin = {"eps_diluted": {"unit": "rupees", "values": {"FY2026": "8", "stub": "31"}}}       # a date read as a figure
+    v = {x["key"]: x["text"] for x in N.points(n, price_high=Decimal("100"), fin=fin)["valuation"]}
+    assert "12.5x" in v["issue_pe"] and "months to" not in v["issue_pe"]

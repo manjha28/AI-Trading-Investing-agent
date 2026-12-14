@@ -321,7 +321,8 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
     flags = D.flags(got["facts"], answers, issue=issue_ctx)
     if got["facts"].get("notes"):
         flags = N.merge_flags(flags, got["facts"]["notes"], N.points(got["facts"]["notes"], price_high=issue.price_high if issue else None,
-                                                                    fin=got["facts"].get("financials") or {}, fresh_cr=issue.fresh_cr if issue else None))
+                                                                    fin=got["facts"].get("financials") or {}, fresh_cr=issue.fresh_cr if issue else None,
+                                                                    peers=got["facts"].get("peer_table")))
     row = db.scalar(select(IpoDocumentAnalysis).where(IpoDocumentAnalysis.document_id == doc.id, IpoDocumentAnalysis.reader_version == D.READER_VERSION))
     if row is None:
         row = IpoDocumentAnalysis(document_id=doc.id, reader_version=D.READER_VERSION, built_at=now, sections={}, facts={}, answers={}, flags=[])
@@ -603,7 +604,7 @@ def _notes_for(db: Session, doc: IpoDocument, an: IpoDocumentAnalysis, issue: Ip
     try:
         an.facts = {**(an.facts or {}), "notes": got}
         an.flags = N.merge_flags(an.flags, got, N.points(got, price_high=issue.price_high if issue else None, fin=(an.facts or {}).get("financials") or {},
-                                                         fresh_cr=issue.fresh_cr if issue else None))
+                                                         fresh_cr=issue.fresh_cr if issue else None, peers=(an.facts or {}).get("peer_table")))
         db.commit()
     except Exception:
         db.rollback()
@@ -614,7 +615,8 @@ def investor_notes(issue: IpoIssue | None, notes: dict[str, Any] | None, facts: 
     """What the card shows of the notes: valuation checks worked out from today's price band, the points to weigh, and the document's own tables."""
     if not notes:
         return None
-    worked = N.points(notes, price_high=issue.price_high if issue else None, fin=facts.get("financials") or {}, fresh_cr=issue.fresh_cr if issue else None)
+    worked = N.points(notes, price_high=issue.price_high if issue else None, fin=facts.get("financials") or {}, fresh_cr=issue.fresh_cr if issue else None,
+                      peers=facts.get("peer_table"))
     lit = notes.get("litigation") or {}
     return {
         "version": notes.get("version"), "valuation": worked["valuation"], "points": worked["points"],

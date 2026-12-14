@@ -228,3 +228,5 @@ i.ipo-weak { background: var(--negative); } i.ipo-mid { background: var(--cautio
 .ipo-notes { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
 .ipo-h4 { margin: 4px 0 0; font-size: var(--fs-1); font-weight: 600; }
 .ipo-dot-info { background: var(--link); }
+
+.ipo-means { display: block; margin-top: 2px; color: var(--text-muted); font-size: var(--fs-1); line-height: 1.4; }

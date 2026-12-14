@@ -22,7 +22,7 @@ from typing import Any
 
 from app.research.ipo import documents as D
 
-NOTES_VERSION = "ipo-notes-2"
+NOTES_VERSION = "ipo-notes-3"
 
 _MON = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
 _MON_NAME = {v: k.capitalize() for k, v in _MON.items()}
@@ -98,7 +98,7 @@ def _periods_of(block: list[str], n: int) -> list[Period] | None:
     for m in D._FISCAL_TOKEN.finditer(text):
         y = m.group(1)
         fy.append(2000 + int(y) if len(y) == 2 else int(y))
-    fy += [int(m.group(1) or m.group(2)) for m in D._MARCH_DATE.finditer(text)]
+    fy += [int(m.group(1) or m.group(2)) for ln in block for m in D._MARCH_DATE.finditer(ln)]   # per line: 'As of March 31,' over a line of bare years names no year
     fy_cols: list[int] = []
     for y in fy:
         if y not in fy_cols:
@@ -190,7 +190,7 @@ def table_rows(pages: list[str], page_nos: list[int]) -> list[Row]:
             j = i + 1                                          # a label carried onto the next line: '(in ₹ million)', '(“PDF”)(6)', 'Subsidiary (in ₹ million)'
             while j < len(lines) and j <= i + 2 and _split_row(lines[j]) is None:
                 nxt = lines[j].strip()
-                if not nxt or len(nxt) > 70 or re.search(r"\d[\d,]*\.\d", nxt):
+                if not nxt or len(nxt) > 70 or re.search(r"\d[\d,]*\.\d", nxt) or re.match(r"^(?:\(\d{1,2}\)|\d{1,2}\)|\*|#|\^|notes?\b)\s*[A-Za-z]", nxt, re.I):
                     break
                 if label.count("(") > label.count(")") or nxt[:1] in "(“\"" or nxt[:1].islower() or re.search(r"\((?:in\b|₹|%)", nxt) or len(nxt.split()) <= 3:
                     label = f"{label} {nxt}"
@@ -259,6 +259,8 @@ METRICS: dict[str, tuple[str, str, str]] = {
     "acquisition_cost": (r"customer acquisition cost|\bcac\b", "", "Customer acquisition cost"),
     "capacity_utilisation": (r"capacity utili[sz]ation", "%", "Capacity use"),
     "order_book": (r"order book|backlog", "cr", "Order book"),
+    "profit": (r"^(?:restated )?(?:net )?profit (?:after tax|for the (?:period|year)(?:\s*/\s*(?:period|year))?)(?: \(pat\))?$|^pat$", "cr", "Profit after tax"),
+    "revenue": (r"^(?:total )?revenue from operations\b|^total income\b", "cr", "Revenue / total income"),
     "debt_equity": (r"debt[ -]?(?:to[ -]?)?equity|debt ?/ ?equity|gearing", "", "Debt to equity"),
     "working_capital_days": (r"working capital (?:days|cycle)|cash conversion cycle|net working capital days", "", "Working capital days"),
     "exceptional": (r"^exceptional items?", "cr", "Exceptional items"),
@@ -432,6 +434,11 @@ def _selling_costs(pages: list[str]) -> list[dict[str, Any]]:
                     joined = True
                 continue
             name = f"{prefix} {m.group(1).strip()}".strip() if prefix else m.group(1).strip()
+            close = name.find(")")
+            closes_first = 0 < close and ("(" not in name or close < name.find("("))
+            if rows and rows[-1]["name"].count("(") > rows[-1]["name"].count(")") and closes_first:
+                rows[-1]["name"] = f"{rows[-1]['name']} {name[:close + 1]}"[:140]     # the end of the previous name, wrapped onto this row: 'Housing / Finance Limited) Kariba'
+                name = name[close + 1:].strip()
             last, joined, prefix = k, False, ""
             rows.append({"name": name[:140], "shares": int(m.group(2).replace(",", "")), "avg_cost": _s(_dec(m.group(3))), "page": pno})
         if len(rows) >= 1:
@@ -581,6 +588,11 @@ _NEGATED = re.compile(r"\b(?:there (?:is|are|has been|have been|were|was) no|has
                       r"not (?:been )?(?:subject|party) to|none of|did not|does not have any)\b", re.I)
 
 
+_EVENT_KEYS = {"regulator_inspection", "suspension", "penalty", "show_cause", "default"}
+_EVENT_MARK = re.compile(r"\b(?:19|20)\d{2}\b|(?:₹|rs\.?\s|inr\s)\s?\d", re.I)       # an event says when or how much
+_GENERIC = re.compile(r"\brisks? (?:primarily )?include|\bincluding all outstanding|\bcould (?:subject|result|lead)\b|\bmay (?:subject|result|lead)\b", re.I)
+
+
 def _sentences(pages: list[str], nos: list[int]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     count: dict[str, int] = {}
@@ -594,6 +606,8 @@ def _sentences(pages: list[str], nos: list[int]) -> list[dict[str, Any]]:
                 hit = None if count.get(key, 0) >= 2 else re.search(pat, sent, re.I)
                 if hit is None or _NEGATED.search(sent):
                     continue
+                if key in _EVENT_KEYS and (not _EVENT_MARK.search(sent) or _GENERIC.search(sent)):
+                    continue                                       # a risk described in general ('could subject us to penalties') is not an event
                 k = re.sub(r"\W+", "", sent.lower())[:120]
                 if k in seen:
                     continue
@@ -809,7 +823,7 @@ def _cr(x: Decimal) -> str:
 
 
 def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dict[str, Any] | None = None, fresh_cr: Decimal | None = None,
-           ofs_shares: int | None = None) -> dict[str, Any]:
+           ofs_shares: int | None = None, peers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The notes turned into what an investor reads: valuation checks against today's price band and red, amber, good and info points, each with its page.
     Nothing here is printed in the document as such: each line says what it was worked out from."""
     if not notes:
@@ -818,14 +832,15 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
     pts: list[dict[str, Any]] = []
     m = notes.get("metrics") or {}
 
-    def add(level: str, key: str, text: str, page: int | None) -> None:
-        pts.append({"level": level, "key": key, "text": text, "page": page})
+    def add(level: str, key: str, text: str, page: int | None, means: str | None = None) -> None:
+        pts.append({"level": level, "key": key, "text": text, "page": page, "means": means or means_of(key, level)})
 
     ph = price_high if price_high and price_high > 0 else None
     ind = notes.get("industry_pe") or {}
     if ind.get("avg"):
         val.append({"key": "industry_pe", "text": f"Listed peers' P/E: average {ind['avg']}x" + (f", highest {ind['high']}x, lowest {ind['low']}x" if ind.get("high") and ind.get("low") else "") + ".",
                     "page": ind.get("page")})
+    _issue_pe(notes, ph, fin or {}, peers, val, add)
     nav = notes.get("nav") or {}
     pb = None
     if nav.get("value") and ph:
@@ -843,7 +858,9 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
         text = f"Market value at the upper band: about {_cr(mcap)} ({post:,f} shares after the offer"
         text += f", {new:,f} of them new)" if new else ")"
         fin = fin or {}
-        pat = sorted(((k, Decimal(v)) for k, v in ((fin.get("pat") or {}).get("values") or {}).items() if k.startswith("FY")), reverse=True)
+        prow = (notes.get("metrics") or {}).get("profit")
+        pat = [(k, v) for k, _l, v in _fy_part(prow)[0]] if prow else sorted(((k, Decimal(v)) for k, v in ((fin.get("pat") or {}).get("values") or {}).items()
+                                                                              if k.startswith("FY")), reverse=True)
         if pat and pat[0][1] > 0:
             text += f"; {(mcap / pat[0][1]).quantize(Decimal('0.1'))}x FY{pat[0][0][4:]} profit after the new shares"
         val.append({"key": "market_cap", "text": text + ".", "page": (notes.get("pre_offer_shares") or {}).get("page")})
@@ -916,7 +933,8 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
     gl = m.get("guarantee_losses")
     if gl:
         fy, part = _fy_part(gl)
-        patv = dict((k, Decimal(v)) for k, v in (((fin or {}).get("pat") or {}).get("values") or {}).items())
+        patv = ({k: v for k, _l, v in _row(m["profit"])} if m.get("profit") else
+                dict((k, Decimal(v)) for k, v in (((fin or {}).get("pat") or {}).get("values") or {}).items()))
         worst = next(((k, lbl, v) for k, lbl, v in fy if patv.get(k) is not None and patv[k] > 0 and v > patv[k]), None)
         if worst:
             add("red", "guarantee_losses", f"Losses paid on default guarantees were {_cr(worst[2])} in {worst[1]}, more than that year's profit of {_cr(patv[worst[0]])}.", gl["page"])
@@ -1001,7 +1019,10 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
         if nz:
             add("amber", "exceptional", f"Exceptional item of {_cr(abs(nz[0][2]))} in {nz[0][1]}.", ex["page"])
 
+    _growth_and_returns(notes, m, fin or {}, add)
+
     lit = notes.get("litigation") or {}
+    against_bad = False
     for r in lit.get("rows") or []:
         n = sum(int(r.get(k) or 0) for k in ("criminal", "tax", "regulatory", "disciplinary", "civil")) + int(r.get("cases") or 0)
         if not n:
@@ -1013,13 +1034,373 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
             parts = [f"{n} cases"]
         amount = f", ₹{Decimal(r['amount_cr']).quantize(Decimal('0.01'))} cr involved" if r.get("amount_cr") else ""
         lvl = "red" if who.lower().startswith("against") and (r.get("criminal") or r.get("regulatory")) else "info"
+        against_bad = against_bad or lvl == "red"
         add(lvl, "litigation", f"{who}: {', '.join(parts)}{amount}.", lit.get("page"))
+    rows_against = [r for r in lit.get("rows") or [] if str(r.get("who", "")).lower().startswith("against")]
+    if rows_against and not against_bad and any(k in r for r in rows_against for k in ("criminal", "regulatory")):
+        add("good", "litigation_clean", "No criminal or regulatory case against the company, its promoters or directors in the offer document's litigation summary.",
+            lit.get("page"))
+    lender_cash = False
     for s in notes.get("sentences") or []:
+        if s["key"] == "negative_cash" and is_lender(notes):
+            if not lender_cash:                            # lending out money counts as an operating outflow: normal for a growing lender, so information only
+                add("info", "negative_cash", f"{s['what']}: “{s['quote']}”", s["page"],
+                    "For a growing lender this is normal: money lent out counts as cash used in operations and is funded by borrowing. Judge it on bad loans and capital.")
+            lender_cash = True
+            continue
         add(s["level"], s["key"], f"{s['what']}: “{s['quote']}”", s["page"])
     order = {"red": 0, "amber": 1, "good": 2, "info": 3}
     pts.sort(key=lambda p: order.get(p["level"], 4))
     _ = (ofs_shares, pb)
     return {"valuation": val, "points": pts}
+
+
+# What each point means for someone deciding whether to apply: the consequence, not the figure. Keyed by 'key:level' first, then 'key'.
+MEANS: dict[str, str] = {
+    # valuation
+    "pe_vs_peers:good": "You pay less for each rupee of profit than the market pays for listed peers, which leaves room for the price to rise after listing if growth holds.",
+    "pe_vs_peers:amber": "You pay more for each rupee of profit than for listed peers; the price already assumes strong growth, so a slip in results can hit the share hard.",
+    "pe_vs_peers": "Priced roughly in line with listed peers, so gains after listing depend on demand and results rather than a valuation gap.",
+    "secondary_waca_above_band": "Recent buyers paid more than you will, so the offer is priced below a recent private deal; that cushions the downside.",
+    "primary_waca_above_band": "New shares were issued recently at a higher price than this band, so the offer is not marked up on recent fund raises.",
+    "seller_low_cost": "The sellers make many times their money at this price, so they gain from a high price more than you do; check that the valuation still holds without them.",
+    "cheap_allotment:red": "Insiders got shares at a token price just before the offer; at listing they are sitting on huge gains at your cost, and the share count you pay for is diluted.",
+    "cheap_allotment": "Shares were issued well below the band shortly before the offer; insiders' cost is far below yours.",
+    "no_promoter": "No promoter's shares are locked in, so no single owner is tied to the company after listing and large holders can sell when their lock-in ends.",
+    "bonus": "A bonus issue raises the share count without new money; per-share figures before it are not comparable.",
+    "split": "A split changes the share count only; compare per-share figures after adjusting for it.",
+    # lenders
+    "bad_loans_faster": "Bad loans are growing faster than the book, so credit quality is getting worse; expect higher provisions to eat into profit.",
+    "gs3_ratio:red": "A large slice of loans has gone bad; profits are exposed to write-offs and the lender may need more capital.",
+    "gs3_ratio:amber": "Bad loans are above what strong lenders carry; watch whether they rise further in the next results.",
+    "gs3_ratio": "Bad loans are at a level most investors find comfortable.",
+    "asset_quality": "Few loans have gone bad after provisions, and most of the bad ones are already provided for, so future write-offs should hurt profit less.",
+    "unsecured:red": "Almost nothing backs the loans if borrowers stop paying, so in a downturn losses come straight off profit.",
+    "unsecured:amber": "Most loans have no collateral, so losses in a downturn would be steep.",
+    "unsecured": "A good part of the loans has no collateral behind it.",
+    "offbook": "Part of the business sits with partner lenders; if those partnerships end or the rules change, growth and fee income can drop quickly.",
+    "guarantee_losses:red": "Payouts on guarantees given to partner lenders exceeded a year's profit; the off-book business can wipe out earnings.",
+    "guarantee_losses": "The company pays partner lenders when borrowers default; these payouts are a cost to watch alongside bad loans on its own book.",
+    "nim_falling": "The lender earns less on each rupee lent than before; unless it grows faster or cuts costs, profit growth slows.",
+    "credit_cost:red": "A large share of the book is being lost to bad loans each year; one bad year could wipe out profit.",
+    "credit_cost": "Losses on loans are a heavy annual cost; profit depends on keeping them in check.",
+    "crar:good": "The lender holds well over the regulator's 15% minimum capital, so it can grow for a while without raising more money.",
+    "crar": "Capital is close to the regulator's minimum, so the lender may need to raise money again soon, which would dilute your shares.",
+    "tier1_mismatch": "The document gives two different figures for the same capital ratio; ask which is right before relying on either.",
+    "book_growth:good": "The loan book is growing fast, which drives future income; fast growth in unsecured lending can also hide bad loans for a while.",
+    "book_growth:amber": "The loan book shrank, so income will fall unless margins rise.",
+    "book_growth": "The loan book is growing at a moderate pace.",
+    "roa:good": "The lender earns well on its assets, so it can fund growth from its own profit.",
+    "roa:amber": "The lender earns little on its assets, leaving a thin buffer against bad loans.",
+    # growth and returns
+    "revenue_growth:good": "Sales are growing fast; if this continues, earnings and the share price can grow into the valuation.",
+    "revenue_growth": "Sales growth is modest; the valuation needs to be judged on profit and margins rather than growth.",
+    "profit_growth:good": "Profit is growing fast, which supports the price you pay; check that it comes from the business and not one-off items.",
+    "profit_growth": "Profit growth is modest.",
+    "profit_fell": "Profit fell in the latest year; the price you pay rests on a recovery.",
+    "roe:good": "The company earns a high return on shareholders' money, which lets it grow without asking for more capital.",
+    "roe:amber": "Returns on shareholders' money are low, so growth needs more capital or debt, and a high price to book is hard to justify.",
+    "roe": "Returns on shareholders' money are middling.",
+    "margin_falling": "Each rupee of sales brings in less profit than before; if this continues, profit grows slower than sales.",
+    "margin_rising": "Each rupee of sales brings in more profit than before.",
+    "debt_equity": "How much the company leans on borrowed money; more debt means more risk if business slows or interest rates rise.",
+    # concentration and costs
+    "subsidiary_revenue_share": "Most of the business sits in one subsidiary; its licence, management and rules decide the group's fate.",
+    "subsidiary_profit_share": "Most of the profit comes from one subsidiary; what happens there decides the group's results.",
+    "short_borrowings": "Much of the debt has to be repaid or rolled over within a year; if lenders get cautious, the company has to slow down.",
+    "attrition": "Many staff leave each year, which raises hiring and training costs and can hurt service.",
+    "top_customers": "Losing one or two large customers would cut revenue sharply.",
+    "top_suppliers": "Trouble at one or two suppliers can stop production or raise costs.",
+    "marketing_up": "Spending to win customers is growing fast; if it doesn't bring lasting customers, it eats into profit.",
+    "finance_costs_up": "Interest costs are growing fast and take a bigger share of income.",
+    "acquisition_cost_up": "Each new customer costs more to win, so growth gets more expensive.",
+    "exceptional": "A one-off item moved profit; judge the business on profit without it.",
+    # litigation and what the document says in words
+    "litigation:red": "Criminal or regulatory cases against the company or its leaders can bring penalties, restrictions or reputational damage.",
+    "litigation": "Cases are listed in the offer document; size them against net worth.",
+    "litigation_clean": "No criminal or regulatory case is pending against the company or its leaders, which lowers the risk of a sudden penalty or ban.",
+    "regulator_inspection": "The regulator found issues in an inspection; repeat findings can lead to penalties or limits on the business.",
+    "suspension": "Trading in its listed debt was suspended at some point; check why and whether it was resolved.",
+    "penalty": "A regulator or authority has penalised the company; repeated penalties point to weak compliance.",
+    "show_cause": "A regulator has asked the company to explain itself; it may end in a penalty.",
+    "default": "The company has defaulted on a payment, which weakens trust with lenders and raises borrowing costs.",
+    "auditor": "The auditors flagged a concern, so the reported figures carry less weight.",
+    "fraud": "Fraud has been reported; check how large it was and how controls were fixed.",
+    "perquisite": "Founders or staff were given shares as a benefit; the tax and cost of that show up in the accounts.",
+    "negative_cash": "Cash from the business itself was negative in a period, so the company relied on outside money.",
+    "paid_report": "The industry report quoted in the document was paid for by the company; read its market figures as the company's case, not an independent view.",
+    "funds_to_subsidiary": "Part of the money raised goes into a subsidiary rather than the company itself.",
+    "related_party_large": "Large dealings with related parties can move money away from minority shareholders.",
+    # flags read from the financial statements by documents.py
+    "loss_latest_year": "The company lost money in the latest year; the price rests entirely on future profits.",
+    "loss_earlier_year": "The company made a loss in an earlier year; profits have not been steady.",
+    "revenue_fell": "Sales fell in the latest year; ask whether it was one-off or a trend.",
+    "profit_not_cash_backed": "Reported profit is not turning into cash, which can point to slow collections or aggressive accounting.",
+    "high_debt": "Borrowings are high against net worth; a slowdown or rate rise would squeeze profit.",
+    "low_debt": "Almost no debt, so the company is not exposed to lenders or rate rises.",
+    "growth_profitable": "Sales have grown fast while staying profitable every year shown, a sign of a real business rather than bought growth.",
+    "high_roe": "The company earns a high return on shareholders' money.",
+    "litigation_vs_networth": "Outstanding cases are large against net worth; an adverse ruling would dent the company's capital.",
+    "ofs_only": "All the money goes to selling shareholders; the company gets nothing to grow with.",
+    "mostly_ofs": "Most of the money goes to selling shareholders rather than the company.",
+    "negative_operating_cash_flow": "Cash from the business itself was negative in a period, so the company relied on outside money.",
+    "auditor_remarks": "The auditors flagged a concern, so the reported figures carry less weight.",
+    "criminal_or_regulatory_against_promoters": "Criminal or regulatory cases against the company or its leaders can bring penalties, restrictions or reputational damage.",
+    "customer_concentration": "Losing one or two large customers would cut revenue sharply.",
+    "promoter_pledge": "Pledged promoter shares can be sold by lenders if the price falls, which can push it down further.",
+    "recent_allotment_below_price": "Insiders' cost is well below yours.",
+    "loan_repayment_main_object": "The new money mainly repays loans, which cuts interest but doesn't fund growth.",
+    "supplier_concentration": "Trouble at one or two suppliers can stop production or raise costs.",
+    "pending_approvals": "Licences the business needs are still pending; a delay or refusal could hold it back.",
+    "promoter_experience": "Experienced promoters lower the risk of running the business badly.",
+    "order_book_disclosed": "Disclosed orders make near-term revenue easier to see.",
+}
+
+# A note's point left out of the flags when the reading's own flag already counts the same finding.
+_COVERED: dict[str, set[str]] = {
+    "note_roe": {"high_roe"},
+    "note_revenue_growth": {"growth_profitable"},
+    "note_litigation_clean": {"criminal_or_regulatory_against_promoters", "litigation_vs_networth"},
+}
+
+
+def means_of(key: str, level: str) -> str | None:
+    """What a point or flag means for the investor, by its key ('note_' prefix and numbering dropped)."""
+    k = re.sub(r"^note_", "", key)
+    k = re.sub(r"_\d+$", "", k)
+    return MEANS.get(f"{k}:{level}") or MEANS.get(k)
+
+
+_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _fin_vals(fin: dict[str, Any], key: str) -> dict[str, Decimal]:
+    out: dict[str, Decimal] = {}
+    for k, v in ((fin.get(key) or {}).get("values") or {}).items():
+        try:
+            out[k] = Decimal(str(v))
+        except Exception:
+            continue
+    return out
+
+
+def _fin_fy(fin: dict[str, Any], key: str) -> list[tuple[str, Decimal]]:
+    return sorted(((k, v) for k, v in _fin_vals(fin, key).items() if k.startswith("FY")), reverse=True)
+
+
+def _stub_periods(notes: dict[str, Any]) -> tuple[str, str | None] | None:
+    """The part-year periods the notes' tables name (newest, and the same months a year before if shown). The financial summary's part-year columns are
+    taken to be these two, newest first."""
+    keys: set[str] = set()
+    for r in list((notes.get("metrics") or {}).values()) + list(notes.get("kpi_table") or []):
+        for v in r.get("values") or []:
+            k = v.get("period") or ""
+            if k and not k.startswith("FY") and len(k) >= 7 and k[:4].isdigit():
+                keys.add(k)
+    if not keys:
+        return None
+    top = max(keys)
+    prior = f"{int(top[:4]) - 1}{top[4:]}"
+    return top, prior if prior in keys else None
+
+
+def _part_label(key: str) -> str:
+    mon = int(key[5:7]) if key[5:7].isdigit() else 0
+    return f"{_months_of(key)} months to {_MONTH_NAMES[mon - 1]} {key[:4]}" if 1 <= mon <= 12 else key
+
+
+def _issue_pe(notes: dict[str, Any], ph: Decimal | None, fin: dict[str, Any], peers: list[dict[str, Any]] | None, val: list[dict[str, Any]], add: Any) -> None:
+    """P/E at the upper band on the latest full year's diluted EPS (else the company's own row of the peer table), the part year's EPS made a year's worth, and
+    how it compares with listed peers."""
+    if not ph:
+        return
+    eps = _fin_fy(fin, "eps_diluted")
+    e: Decimal | None = None
+    basis, page = "", None
+    if eps and eps[0][1] > 0:
+        e, basis, page = eps[0][1], f"FY{eps[0][0][4:]} diluted EPS", (fin.get("eps_diluted") or {}).get("page")
+    else:
+        own = next((r for r in peers or [] if r.get("is_company") and r.get("eps_diluted")), None)
+        try:
+            e = Decimal(str(own["eps_diluted"])) if own else None
+        except Exception:
+            e = None
+        if e is not None and e > 0:
+            basis, page = "diluted EPS in the document's peer table", own.get("page")   # type: ignore[union-attr]
+        else:
+            e = None
+    if e is None:
+        return
+    pe = ph / e
+    text = f"P/E at the upper band: {pe.quantize(Decimal('0.1'))}x (₹{ph.normalize():f} over {basis} of ₹{e.normalize():f})"
+    sp = _stub_periods(notes)
+    stub = _fin_vals(fin, "eps_diluted").get("stub")
+    full = eps[0][1] if eps else None
+    if sp and stub is not None and stub > 0 and _months_of(sp[0]) < 12 and full is not None and stub < full * 2:
+        mo = _months_of(sp[0])
+        ann = stub * 12 / mo
+        text += (f"; on the {_part_label(sp[0])} (EPS ₹{stub.normalize():f}, about ₹{ann.quantize(Decimal('0.01'))} made a year's worth by code) it is about "
+                 f"{(ph / ann).quantize(Decimal('0.1'))}x")
+    val.append({"key": "issue_pe", "text": text + ".", "page": page})
+    ind = notes.get("industry_pe") or {}
+    avg = None
+    try:
+        avg = Decimal(str(ind["avg"])) if ind.get("avg") else None
+    except Exception:
+        avg = None
+    pes = sorted(Decimal(str(r["pe"])) for r in peers or [] if not r.get("is_company") and r.get("pe") and _positive(r["pe"]))
+    med = None
+    if pes:
+        mid = len(pes) // 2
+        med = pes[mid] if len(pes) % 2 else (pes[mid - 1] + pes[mid]) / 2
+    ref, refname = (med, "median") if med else (avg, "average")
+    if not ref or ref <= 0:
+        return
+    rel = pe / ref
+    word = "below" if rel < Decimal("0.95") else "above" if rel > Decimal("1.05") else "close to"
+    cmp = ", ".join(x for x in ((f"average {avg.normalize():f}x" if avg else ""), (f"median {med.quantize(Decimal('0.1'))}x" if med else "")) if x)
+    how = f"{abs((rel - 1) * 100).quantize(Decimal('1'))}% {word}" if word != "close to" else "close to"
+    add("good" if rel <= Decimal("0.8") else "amber" if rel >= Decimal("1.25") else "info", "pe_vs_peers",
+        f"The P/E of {pe.quantize(Decimal('0.1'))}x is {how} listed peers' {refname} ({cmp}).", ind.get("page") or page)
+
+
+def _positive(v: Any) -> bool:
+    try:
+        return Decimal(str(v)) > 0
+    except Exception:
+        return False
+
+
+def _yoy(r: dict[str, Any] | None) -> tuple[tuple[str, str, Decimal], tuple[str, str, Decimal], Decimal] | None:
+    """The newest value against the same period a year before (part year against part year first, then full year against full year)."""
+    if not r:
+        return None
+    fy, part = _fy_part(r)
+    for a in part:
+        prior = f"{int(a[0][:4]) - 1}{a[0][4:]}"
+        b = next((x for x in part if x[0] == prior), None)
+        if b and b[2] > 0:
+            return a, b, a[2] / b[2] - 1
+        break
+    if len(fy) >= 2 and fy[1][0] == f"FY{int(fy[0][0][2:]) - 1}" and fy[1][2] > 0:
+        return fy[0], fy[1], fy[0][2] / fy[1][2] - 1
+    return None
+
+
+def _series(row: dict[str, Any] | None, fin: dict[str, Any], fkey: str, sp: tuple[str, str | None] | None
+            ) -> tuple[list[tuple[str, str, Decimal]], list[tuple[str, str, Decimal]], int | None]:
+    """Full-year and part-year values of a figure, newest first: from the document's own KPI or summary table when the notes found it there, else from the
+    restated financial summary (its part-year columns taken to be the periods the notes' tables name)."""
+    if row and row.get("unit") == "cr":
+        fy, part = _fy_part(row)
+        return fy, part, row.get("page")
+    if (fin.get(fkey) or {}).get("unit") not in (None, "crore"):
+        return [], [], None
+    fy = [(k, f"FY{k[4:]}", v) for k, v in _fin_fy(fin, fkey)]
+    part: list[tuple[str, str, Decimal]] = []
+    v = _fin_vals(fin, fkey)
+    if sp and sp[1] and v.get("stub") is not None and v.get("stub_2") is not None:
+        part = [(sp[0], sp[0], v["stub"]), (sp[1], sp[1], v["stub_2"])]
+    return fy, part, (fin.get(fkey) or {}).get("page")
+
+
+def _growth_and_returns(notes: dict[str, Any], m: dict[str, Any], fin: dict[str, Any], add: Any) -> None:
+    """The good points as well as the weak ones: book, sales and profit growth, returns, asset quality, margins and leverage."""
+    lender = is_lender(notes)
+    key = "aum" if m.get("aum") else "gross_loans"
+    g = _yoy(m.get(key))
+    if g:
+        name = "AUM" if key == "aum" else "The loan book"
+        add("good" if g[2] >= Decimal("0.3") else "amber" if g[2] < 0 else "info", "book_growth",
+            f"{name} {'grew' if g[2] >= 0 else 'shrank'} {_pct(abs(g[2]) * 100)} in a year, from {_cr(g[1][2])} ({g[1][1]}) to {_cr(g[0][2])} ({g[0][1]}).", m[key]["page"])
+    sp = _stub_periods(notes)
+    for mkey, fkey, name, gkey, good_at in (("revenue", "revenue", "Revenue", "revenue_growth", Decimal("0.25")),
+                                            ("profit", "pat", "Profit after tax", "profit_growth", Decimal("0.3"))):
+        fy, part, page = _series(m.get(mkey), fin, fkey, sp)
+        fyg = None
+        if len(fy) >= 2 and fy[1][0] == f"FY{int(fy[0][0][2:]) - 1}" and fy[1][2] > 0 and fy[0][2] > 0:
+            fyg = fy[0][2] / fy[1][2] - 1
+        pg = None
+        if len(part) >= 2 and part[1][0] == f"{int(part[0][0][:4]) - 1}{part[0][0][4:]}" and part[1][2] > 0 and part[0][2] > 0:
+            pg = part[0][2] / part[1][2] - 1
+        if fyg is None and pg is None:
+            continue
+        bits = []
+        if fyg is not None:
+            bits.append(f"{_cr(fy[0][2])} in {fy[0][1]} against {_cr(fy[1][2])} in {fy[1][1]} ({'+' if fyg >= 0 else '−'}{_pct(abs(fyg) * 100)})")
+        if pg is not None:
+            bits.append(f"{_cr(part[0][2])} in the {_part_label(part[0][0])} against {_cr(part[1][2])} a year earlier ({'+' if pg >= 0 else '−'}{_pct(abs(pg) * 100)})")
+        g = fyg if fyg is not None else pg
+        text = f"{name}: {'; '.join(bits)}."
+        if g is not None and g >= good_at and (pg is None or pg >= 0):
+            add("good", gkey, text, page)
+        elif g is not None and g < 0 and mkey == "profit":
+            add("amber", "profit_fell", text, page)
+        else:
+            add("info", gkey, text, page)
+    r = m.get("roe")
+    if r:
+        fy, part = _fy_part(r)
+        unit_ok = r.get("unit") == "%"
+        if unit_ok and (fy or part):
+            bits, judge = [], None
+            if part:
+                k, lbl, v = part[0]
+                mo = _months_of(k)
+                annualised = "annuali" in str(r.get("label", "")).lower()
+                if mo < 12 and not annualised:
+                    judge = v * 12 / mo
+                    bits.append(f"{_pct(v)} for {lbl}, about {_pct(judge)} a year made a year's worth by code")
+                else:
+                    judge = v
+                    bits.append(f"{_pct(v)} for {lbl}")
+            if fy:
+                bits.append(f"{_pct(fy[0][2])} in {fy[0][1]}")
+                judge = fy[0][2] if judge is None else judge
+            if judge is not None:
+                add("good" if judge >= 15 else "amber" if judge < 10 else "info", "roe", f"Return on equity {'; '.join(bits)}.", r["page"])
+    ns3, pcr = None, None
+    if m.get("ns3_ratio"):
+        f_, p_ = _fy_part(m["ns3_ratio"])
+        ns3 = (p_ or f_ or [None])[0]
+    if m.get("pcr"):
+        f_, p_ = _fy_part(m["pcr"])
+        pcr = (p_ or f_ or [None])[0]
+    if ns3 and pcr and ns3[2] < 1 and pcr[2] >= 70:
+        add("good", "asset_quality", f"Net stage 3 (bad loans after provisions) is {_pct(ns3[2])} and provision cover {_pct(pcr[2])} ({ns3[1]}).", m["ns3_ratio"]["page"])
+    if lender and m.get("roa"):
+        f_, p_ = _fy_part(m["roa"])
+        x = (f_ or [None])[0]
+        if x and m["roa"].get("unit") == "%":
+            if x[2] >= 3:
+                add("good", "roa", f"Return on assets {_pct(x[2])} in {x[1]}.", m["roa"]["page"])
+            elif x[2] < 1:
+                add("amber", "roa", f"Return on assets {_pct(x[2])} in {x[1]}.", m["roa"]["page"])
+    for mk in ("ebitda_margin", "pat_margin"):
+        r = m.get(mk)
+        if not r or r.get("unit") != "%":
+            continue
+        fy, _ = _fy_part(r)
+        if len(fy) >= 2:
+            name = "EBITDA margin" if mk == "ebitda_margin" else "Profit margin"
+            if fy[0][2] < fy[1][2] - 3:
+                add("amber", "margin_falling", f"{name} fell from {_pct(fy[1][2])} in {fy[1][1]} to {_pct(fy[0][2])} in {fy[0][1]}.", r["page"])
+            elif fy[0][2] > fy[1][2] + 3:
+                add("good", "margin_rising", f"{name} rose from {_pct(fy[1][2])} in {fy[1][1]} to {_pct(fy[0][2])} in {fy[0][1]}.", r["page"])
+            break
+    de = None
+    if m.get("debt_equity"):
+        f_, p_ = _fy_part(m["debt_equity"])
+        x = (p_ or f_ or [None])[0]
+        if x:
+            de = (f"{x[2].normalize():f}x", x[1], m["debt_equity"]["page"])
+    if de is None:
+        b, n = _fin_fy(fin, "borrowings"), _fin_fy(fin, "net_worth")
+        if b and n and b[0][0] == n[0][0] and n[0][1] > 0:
+            de = (f"{(b[0][1] / n[0][1]).quantize(Decimal('0.01'))}x", f"FY{b[0][0][4:]}", (fin.get("borrowings") or {}).get("page"))
+    if de:
+        tail = "; for a lender this is the money it lends out" if lender else ""
+        add("info", "debt_equity", f"Debt to equity {de[0]} ({de[1]}){tail}.", de[2])
 
 
 def is_lender(notes: dict[str, Any] | None) -> bool:
@@ -1035,6 +1416,7 @@ def merge_flags(flags: list[dict[str, Any]] | None, notes: dict[str, Any] | None
     if is_lender(notes):
         keep = [f for f in keep if f.get("code") != "profit_not_cash_backed"]
     seen: set[str] = set()
+    codes = {str(f.get("code", "")) for f in keep}
     for p in worked.get("points") or []:
         if p["level"] not in {"red", "amber", "good"}:
             continue
@@ -1043,6 +1425,11 @@ def merge_flags(flags: list[dict[str, Any]] | None, notes: dict[str, Any] | None
             continue
         while code in seen:
             code, n = f"note_{p['key']}_{n}", n + 1
+        if code in _COVERED and _COVERED[code] & codes:
+            continue
         seen.add(code)
-        keep.append({"level": p["level"], "code": code, "text": p["text"], "page": p.get("page")})
+        keep.append({"level": p["level"], "code": code, "text": p["text"], "page": p.get("page"), "means": p.get("means")})
+    for f in keep:
+        if not f.get("means"):
+            f["means"] = means_of(str(f.get("code", "")), str(f.get("level", "")))
     return keep

@@ -314,7 +314,8 @@ describe('InvestorNotes', () => {
     version: 'ipo-notes-1',
     valuation: [{ key: 'pb', text: 'Price to book at the upper band: 2.25x (₹180 over net asset value ₹80 per share as on September 30, 2026); listed peers average 3.4x.', page: 6 }],
     points: [{ level: 'red' as const, key: 'guarantee_losses', text: 'Losses paid on default guarantees were ₹150 cr in FY26, more than that year\'s profit of ₹120 cr.', page: 4 },
-      { level: 'info' as const, key: 'no_promoter', text: 'The company has no identifiable promoter; no shares are locked in as promoter\'s contribution.', page: 5 }],
+      { level: 'info' as const, key: 'no_promoter', text: 'The company has no identifiable promoter; no shares are locked in as promoter\'s contribution.', page: 5,
+        means: 'No promoter shares are locked in after listing.' }],
     sellers: [{ name: 'Sample Ventures Fixture', shares: 8000000, avg_cost: '10.7', page: 5 }],
     kpis: [{ label: 'Gross stage 3 loans ratio', unit: '%', page: 7, values: [{ period: '2026-09', label: 'Sep 2026', value: '1.8' }, { period: 'FY2026', label: 'FY26', value: '1.5' }] },
       { label: 'Total Assets Under Management', unit: 'cr', page: 7, values: [{ period: '2026-09', label: 'Sep 2026', value: '5000' }, { period: 'FY2026', label: 'FY26', value: '4000' }] }],
@@ -328,6 +329,7 @@ describe('InvestorNotes', () => {
     expect(within(box).getByText(/Price to book at the upper band: 2.25x/)).toBeTruthy();
     expect(within(box).getByText('1 red, amber and good point from these notes is counted in the flags above.')).toBeTruthy();
     expect(within(box).getByLabelText('note')).toBeTruthy();
+    expect(within(box).getByText('What it means: No promoter shares are locked in after listing.')).toBeTruthy();
     expect(within(box).queryByLabelText('red point')).toBeNull();
     expect(within(box).getByRole('table', { name: "Selling shareholders' average cost" }).textContent).toContain('80,00,000');
     const kpi = within(box).getByRole('table', { name: 'Key performance indicators' });

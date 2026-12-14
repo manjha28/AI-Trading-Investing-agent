@@ -7,7 +7,7 @@ import './ipos.css';
 /* Shapes of GET /ipos and GET /ipos/{id}. Every number can be missing; a missing number shows as "—", never as zero. */
 type Cat = { times?: number | null; offered?: number | null; bid?: number | null; applications?: number | null };
 type Subscription = { taken_at: string; source: string; is_final: boolean; categories: Record<string, Cat> } | null;
-type Flag = { level: 'red' | 'amber' | 'good'; code: string; text: string; page: number | null };
+type Flag = { level: 'red' | 'amber' | 'good'; code: string; text: string; page: number | null; means?: string | null };
 type Decision = { verdict: 'apply' | 'apply_small' | 'skip' | null; allotment_chance: number | null; expected_value: string | null; reasons: string[];
   aim?: { key: 'hold' | 'listing_gain'; text: string } | null };
 type BidPhase = { day: number; days: number; days_left: number; closing: boolean; label: string } | null;
@@ -40,7 +40,7 @@ export type DocSummary = {
   debt_to_net_worth: number | null; issue_pe: number | null; issue_eps?: string | null; issue_eps_page?: number | null; peer_pe_median: number | null; peers_with_pe: number; peer_pe_from?: 'stored' | 'document' | null; peers: Peer[];
   figures_checked: number; reading?: Reading; investor?: Investor | null;
 };
-type NotePoint = { level: 'red' | 'amber' | 'good' | 'info'; key: string; text: string; page: number | null };
+type NotePoint = { level: 'red' | 'amber' | 'good' | 'info'; key: string; text: string; page: number | null; means?: string | null };
 type KpiRow = { label: string; unit: string; page: number; values: { period: string; label: string; value: string | null }[] };
 type Investor = { version: string; valuation: { key: string; text: string; page: number | null }[]; points: NotePoint[];
   sellers: { name: string; shares: number; avg_cost: string | null; page: number }[]; kpis: KpiRow[];
@@ -568,7 +568,7 @@ export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
         <ul className="ipo-flags">{n.valuation.map((v) => <li key={v.key} className="ipo-flag"><span className="ipo-dot" aria-hidden="true" /><span>{v.text}</span>{v.page ? <span className="ipo-pg">p. {v.page}</span> : <span />}</li>)}</ul></>}
       {counted > 0 && <p className="ui-muted ipo-small">{counted} red, amber and good {counted === 1 ? 'point' : 'points'} from these notes {counted === 1 ? 'is' : 'are'} counted in the flags above.</p>}
       {info.length > 0 && <><h4 className="ipo-h4">Also worth knowing</h4>
-        <ul className="ipo-flags ipo-flags-boxed">{info.map((p, i) => <li key={`${p.key}-${i}`} className="ipo-flag"><span className={`ipo-dot ipo-dot-${p.level}`} aria-label={p.level === 'info' ? 'note' : `${p.level} point`} /><span>{p.text}</span>{p.page ? <span className="ipo-pg">p. {p.page}</span> : <span />}</li>)}</ul></>}
+        <ul className="ipo-flags ipo-flags-boxed">{info.map((p, i) => <li key={`${p.key}-${i}`} className="ipo-flag"><span className={`ipo-dot ipo-dot-${p.level}`} aria-label={p.level === 'info' ? 'note' : `${p.level} point`} /><span>{p.text}{p.means ? <small className="ipo-means">What it means: {p.means}</small> : null}</span>{p.page ? <span className="ipo-pg">p. {p.page}</span> : <span />}</li>)}</ul></>}
       {n.sellers.length > 0 && <><h4 className="ipo-h4">Who is selling and what they paid</h4>
         <div className="ipo-scroll"><table className="ipo-table" aria-label="Selling shareholders' average cost">
           <thead><tr><th>Selling shareholder</th><th>Shares held</th><th>Average cost (₹)</th><th>Page</th></tr></thead>
@@ -591,8 +591,10 @@ export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
   );
 }
 
-function FlagRow({ f }: { f: Flag }) {
-  return <li className="ipo-flag"><span className={`ipo-dot ipo-dot-${f.level}`} aria-label={`${f.level} flag`} /><span>{f.text}</span>{f.page ? <span className="ipo-pg">p. {f.page}</span> : <span />}</li>;
+/** One flag; with ``means``, the line on what it means for someone deciding whether to apply goes under it. */
+function FlagRow({ f, means = false }: { f: Flag; means?: boolean }) {
+  return <li className="ipo-flag"><span className={`ipo-dot ipo-dot-${f.level}`} aria-label={`${f.level} flag`} />
+    <span>{f.text}{means && f.means ? <small className="ipo-means">What it means: {f.means}</small> : null}</span>{f.page ? <span className="ipo-pg">p. {f.page}</span> : <span />}</li>;
 }
 
 function SimpleList({ label, rows, cols, cells, empty, onOpen }: { label: string; rows: IpoCard[]; cols: string[]; cells: (i: IpoCard) => string[]; empty: string; onOpen: (i: IpoCard) => void }) {
@@ -899,7 +901,7 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
               <>
                 <p className="ui-muted ipo-small">Read from the {d.analysis.document_kind.toUpperCase()} on {formatIST(d.analysis.built_at)}{d.analysis.ai_model ? `; answers checked against the page they quote (${d.analysis.ai_model})` : '; numbers read by code only'}.</p>
                 <ReadingLine r={d.analysis.reading} />
-                {d.analysis.flags.length > 0 ? <ul className="ipo-flags ipo-flags-boxed">{d.analysis.flags.map((f) => <FlagRow key={f.code} f={f} />)}</ul> : <p className="ui-muted ipo-small">The document reader found no flags.</p>}
+                {d.analysis.flags.length > 0 ? <ul className="ipo-flags ipo-flags-boxed">{d.analysis.flags.map((f) => <FlagRow key={f.code} f={f} means />)}</ul> : <p className="ui-muted ipo-small">The document reader found no flags.</p>}
                 {d.analysis.key_points.length > 0 && (
                   <details open><summary>Answers from the document ({d.analysis.key_points.length})</summary>
                     <ul className="ipo-points">{d.analysis.key_points.map((k) => <li key={k.id}><strong>{k.question}</strong><span>{k.summary}</span>
