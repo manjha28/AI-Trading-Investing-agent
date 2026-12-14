@@ -36,9 +36,10 @@ def send(text: str, *, transport: httpx.BaseTransport | None = None) -> bool:
 MESSAGE_LIMIT = 3800        # Telegram allows 4096 characters a message; this leaves room for the <pre> wrapper and escaping
 
 
-def send_lines(lines: list[str], *, header: str = "", monospace: bool = False, transport: httpx.BaseTransport | None = None) -> bool:
+def send_lines(lines: list[str], *, header: str = "", monospace: bool = False, also_group: bool = False, transport: httpx.BaseTransport | None = None) -> bool:
     """Send ``lines`` as one or more messages, split only between lines. With ``monospace`` the lines go in a <pre> block (HTML), so a table keeps its columns;
-    the header is sent above the block in every part. True when every part was delivered."""
+    the header is sent above the block in every part. With ``also_group`` every part also goes to TELEGRAM_GROUP_CHAT_ID when that is set.
+    True when every part reached the owner's chat (a failed group send is logged, never blocks the owner's copy)."""
     chunks: list[list[str]] = [[]]
     size = 0
     for line in lines:
@@ -54,9 +55,13 @@ def send_lines(lines: list[str], *, header: str = "", monospace: bool = False, t
         head = header + (f" ({n}/{len(chunks)})" if len(chunks) > 1 else "")
         if monospace:
             body = "\n".join(html.escape(x, quote=False) for x in chunk)
-            ok = _post({"text": f"{html.escape(head, quote=False)}\n<pre>{body}</pre>" if head else f"<pre>{body}</pre>", "parse_mode": "HTML"}, transport) and ok
+            message = {"text": f"{html.escape(head, quote=False)}\n<pre>{body}</pre>" if head else f"<pre>{body}</pre>", "parse_mode": "HTML"}
         else:
-            ok = _post({"text": "\n".join(([head] if head else []) + chunk)}, transport) and ok
+            message = {"text": "\n".join(([head] if head else []) + chunk)}
+        ok = _post(message, transport) and ok
+        group = (settings.telegram_group_chat_id or "").strip()
+        if also_group and group and group != settings.telegram_chat_id:
+            _post({**message, "chat_id": group}, transport)
     return ok
 
 
@@ -66,7 +71,7 @@ def _post(message: dict, transport: httpx.BaseTransport | None) -> bool:
     try:
         with httpx.Client(timeout=5.0, transport=transport) as http:
             reply = http.post(f"https://api.telegram.org/bot{settings.telegram_bot_token.get_secret_value()}/sendMessage",
-                              json={"chat_id": settings.telegram_chat_id, **message})
+                              json={"chat_id": settings.telegram_chat_id, **message})      # a message may name another chat (the group)
         if reply.is_success:
             return True
         logger.warning("telegram_send_failed status=%s", reply.status_code)

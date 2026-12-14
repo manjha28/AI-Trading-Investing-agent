@@ -4,7 +4,8 @@ Every 15 minutes in NSE hours (09:30 to 15:15 IST) the prices of the stocks in t
 in one bulk Dhan quote request (1000 stocks per segment and call). A stock whose price traded today inside its buy band (the entry zone of a horizon whose
 engine v4 decision is Buy now or Buy on trigger) gets one Telegram alert, the first time on that session; stocks found in the same check share one message.
 After that the stock is not alerted again that day. At 15:15 one message lists every watched stock with its buy band, the price and whether (and when) it
-reached the band today, as a table. Nothing is sent after the summary.
+reached the band today, as a table. Nothing is sent after the summary. Every message goes to the owner's chat and, when
+TELEGRAM_GROUP_CHAT_ID is set, to that group as well.
 
 Read-only market data; never an order. Decision support, not investment advice. Prices and bands are Decimal from their string form."""
 from __future__ import annotations
@@ -181,7 +182,7 @@ def check(db: Session, user_id: UUID, payload: dict[str, Any], fetch: Fetch, now
         decision = {(it["instrument_id"], b["horizon"]): b["decision"] for it in items for b in it["bands"]}
         lines = [f"{r.symbol}  ₹{_fmt(r.price)}  band {_fmt(r.band_low)}-{_fmt(r.band_high)}  "
                  f"({LABEL[decision[(str(r.instrument_id), r.horizon)]]}, {r.horizon.replace('_', '-')})" for r in new]
-        sent = send_lines(lines + [NOTE], header=f"Nexus: at buy levels now ({now.astimezone(IST).strftime('%H:%M')} IST)")
+        sent = send_lines(lines + [NOTE], header=f"Nexus: at buy levels now ({now.astimezone(IST).strftime('%H:%M')} IST)", also_group=True)
         for r in new:
             r.telegram_sent = sent
         db.commit()
@@ -193,10 +194,10 @@ def check(db: Session, user_id: UUID, payload: dict[str, Any], fetch: Fetch, now
                 hit_count = sum(1 for it in items if it["instrument_id"] in hits)
                 header = f"Nexus buy band summary {session_day.strftime('%d %b')}, 3:15 PM: {hit_count} of {len(items)} reached the buy band today"
                 legend = "Type: B = Buy now, T = Buy on trigger; S/P/L = swing/positional/long-term. Now = last trade today. " + NOTE
-                sent = send_lines(table, header=header, monospace=True)
-                send_lines([legend])
+                sent = send_lines(table, header=header, monospace=True, also_group=True)
+                send_lines([legend], also_group=True)
             else:
-                sent = send_lines([f"Nexus buy band summary {session_day.strftime('%d %b')}, 3:15 PM: no Buy now or Buy on trigger stock was on watch today."])
+                sent = send_lines([f"Nexus buy band summary {session_day.strftime('%d %b')}, 3:15 PM: no Buy now or Buy on trigger stock was on watch today."], also_group=True)
             row = BuyBandAlert(user_id=user_id, session_date=session_day, kind="summary", dedupe_key=key, at=now, telegram_sent=sent)
             db.add(row)
             try:

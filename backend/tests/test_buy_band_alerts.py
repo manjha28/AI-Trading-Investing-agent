@@ -54,7 +54,8 @@ class Outbox:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, lines, header="", monospace=False):
+    def __call__(self, lines, header="", monospace=False, also_group=False):
+        assert also_group
         self.calls.append({"lines": lines, "header": header, "monospace": monospace})
         return True
 
