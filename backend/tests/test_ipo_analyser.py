@@ -1417,3 +1417,51 @@ def test_extract_order_check():
     assert EX._in_printed_order(["7,716.20", "6,123.40"], line) is False
     assert EX._in_printed_order(["6,123.40", "6,123.40"], line) is False
     assert EX._in_printed_order(["6,123.40", "1.00"], line) is None
+
+
+# --- reader 0.6: headers whose dates are split over lines, sub-headings inside the table, the accounting ratios table -----------------------------------------
+
+_WRAPPED_HEADER = ("(₹ in million, unless otherwise stated)\nParticulars For the six For the six For the year For the year For the year\n"
+                   "months ended months ended ended March ended March ended March\nSeptember September 31, 2026 31, 2025 31, 2024\n30, 2026 30, 2025\n")
+
+
+def _fixture_wrapped_header() -> list[str]:
+    """TEST FIXTURE: made-up pages of a lender's offer document. The dates of the five columns (two half-years, three years) are split over four lines with
+    no 'March 31, YYYY' on any one line; the table has sub-headings between its rows; net worth appears only in the accounting ratios table."""
+    p_and_l = ("SUMMARY OF FINANCIAL INFORMATION\nRestated Consolidated Statement of Profit and Loss\n" + _WRAPPED_HEADER +
+               "Income\nRevenue from operations\nInterest income 9,812.11 6,201.40 14,101.20 10,800.10 6,900.00\n"
+               "Fees and commission income 1,203.28 784.39 1,744.28 1,289.30 818.63\n"
+               "Total revenue from operations 11,015.39 6,985.79 15,845.48 12,089.40 7,718.63\n"
+               "Total income 11,163.36 7,054.08 16,014.69 12,248.64 7,800.89\nExpenses\nFinance costs 3,000.00 2,000.00 5,000.00 4,000.00 2,500.00\n"
+               "Profit before tax 2,963.36 1,654.08 3,414.69 1,548.64 1,300.89\nTax expense\nCurrent tax 717.47 395.74 840.04 411.32 288.41\n"
+               "Restated profit for the period/year 2,245.89 1,258.34 2,574.65 1,137.32 1,012.48\n"
+               "Earnings per share – Diluted (in ₹) 6.85 3.98 8.05 3.67 3.65\n")
+    cash = ("Restated Consolidated Statement of Cash Flows\n" + _WRAPPED_HEADER + "Operating activities\nProfit before tax 2,963.36 1,654.08 3,414.69 1,548.64 1,300.89\n"
+            "Net cash flows used in operating activities (A) (7,235.31) (6,035.36) (17,189.78) (8,724.65) (9,466.75)\n")
+    ratios = ("OTHER FINANCIAL INFORMATION\nAccounting ratios\n(₹ in million, unless otherwise stated)\nParticulars Fiscal 2026 Fiscal 2025 Fiscal 2024\n"
+              "Net worth 21,858.11 17,059.57 10,383.64\nReturn on net worth (%) 11.78 6.67 9.75\n")
+    return ["Cover page"] * 5 + [p_and_l, cash] + ["Text"] * 5 + [ratios] + ["Text"] * 3
+
+
+def test_restated_rows_read_dates_split_over_lines_past_sub_headings():
+    pages = _fixture_wrapped_header()
+    secs = {"summary_financials": {"from_page": 6, "to_page": 7}, "other_financial": {"from_page": 13, "to_page": 13}}
+    fin = D.restated_lines(pages, secs)
+    assert fin["revenue"]["values"] == {"stub": "1101.539", "stub_2": "698.579", "FY2026": "1584.548", "FY2025": "1208.94", "FY2024": "771.863"}
+    assert fin["pat"]["values"]["FY2026"] == "257.465" and fin["pat"]["values"]["stub"] == "224.589"
+    assert fin["eps_diluted"]["values"] == {"stub": "6.85", "stub_2": "3.98", "FY2026": "8.05", "FY2025": "3.67", "FY2024": "3.65"}
+    assert fin["cfo"]["values"]["FY2026"] == "-1718.978" and fin["cfo"]["page"] == 7
+    assert fin["net_worth"]["values"] == {"FY2026": "2185.811", "FY2025": "1705.957", "FY2024": "1038.364"} and fin["net_worth"]["page"] == 13
+    assert fin["net_worth"]["found_by"] == "accounting_ratios"
+
+
+def test_a_heading_is_not_read_with_the_row_under_it():
+    pages = _fixture_wrapped_header()
+    fin = D.restated_lines(pages, {"summary_financials": {"from_page": 6, "to_page": 7}})
+    assert fin["revenue"]["values"]["FY2026"] == "1584.548"       # not 'Interest income' under the 'Revenue from operations' heading
+
+
+def test_bare_full_years_take_the_latest_years_in_printed_order():
+    assert D._bare_full_years("March September September 31, 2026 31, 2025 31, 2024 30, 2026 30, 2025", 3) == [2026, 2025, 2024]
+    assert D._bare_full_years("March 31, 2024 31, 2025 31, 2026", 3) == [2024, 2025, 2026]
+    assert D._bare_full_years("March 31, 2026 31, 2024", 2) == []                     # not consecutive: left unread

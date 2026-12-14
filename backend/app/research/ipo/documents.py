@@ -14,7 +14,7 @@ from typing import Any
 
 from app.research.ipo import parse as P
 
-READER_VERSION = "ipo-reader-0.5.0"
+READER_VERSION = "ipo-reader-0.6.0"
 
 CHAPTERS: dict[str, tuple[str, ...]] = {
     "offer_summary": ("OFFER DOCUMENT SUMMARY", "SUMMARY OF THE OFFER DOCUMENT", "SUMMARY OF THE DRAFT RED HERRING PROSPECTUS", "SUMMARY OF THE RED HERRING PROSPECTUS",
@@ -33,6 +33,7 @@ CHAPTERS: dict[str, tuple[str, ...]] = {
     "related_party": ("RELATED PARTY TRANSACTIONS", "SUMMARY OF RELATED PARTY TRANSACTIONS"),
     "mdna": ("MANAGEMENT'S DISCUSSION AND ANALYSIS OF FINANCIAL CONDITION AND RESULTS OF OPERATIONS", "MANAGEMENT’S DISCUSSION AND ANALYSIS OF FINANCIAL CONDITION AND RESULTS OF OPERATIONS"),
     "indebtedness": ("FINANCIAL INDEBTEDNESS",),
+    "other_financial": ("OTHER FINANCIAL INFORMATION",),
     "litigation": ("OUTSTANDING LITIGATION AND MATERIAL DEVELOPMENTS", "OUTSTANDING LITIGATION AND OTHER MATERIAL DEVELOPMENTS"),
     "offer_structure": ("OFFER STRUCTURE", "ISSUE STRUCTURE"),
 }
@@ -246,7 +247,7 @@ _ROW_LABELS: dict[str, tuple[str, ...]] = {
     "total_income": (r"total income",),
     "pat": (r"restated (?:consolidated )?profit ?(?:/ ?\(loss\) ?)?(?:after tax )?for the (?:year|period)", r"profit ?(?:/ ?\(loss\) ?)?after tax",
             r"net profit ?(?:/ ?\(loss\) ?)?for the (?:year|period)", r"profit ?(?:/ ?\(loss\) ?)?for the (?:year|period)"),
-    "net_worth": (r"net worth",),
+    "net_worth": (r"net worth", r"total equity attributable to (?:the )?(?:owners|equity (?:share)?holders) of the (?:company|holding company|parent)"),
     "borrowings": (r"total borrowings(?: \(as per (?:the )?balance sheet\))?",),
     "ebitda": (r"ebitda",),
     "eps_diluted": (r"diluted (?:eps|earnings per (?:equity )?share)(?: \(in (?:₹|rs\.?)\))?", r"earnings per (?:equity )?share[^\n]{0,30}diluted(?: \(in (?:₹|rs\.?)\))?",
@@ -324,9 +325,13 @@ _MONTH_DAY = re.compile(rf"(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b|\b\d{{
 
 
 def _is_data_line(line: str) -> bool:
-    """A table row: at least two numbers that are not bare years."""
+    """A table row: at least two numbers that are not bare years. A header line of dates split over lines ('September September 31, 2026 31, 2025 31,
+    2024': only days of the month beside years) is not a row."""
+    has_year = bool(_BARE_YEAR.search(line))
     line = _MONTH_DAY.sub(" ", line)
     toks = [t for t in _VALUE.findall(line) if not _BARE_YEAR.fullmatch(t.strip("()-"))]
+    if has_year and toks and all(re.fullmatch(r"\d{1,2}", t) and int(t) <= 31 for t in toks):
+        return False
     return len(toks) >= 2 and any(ch.isalpha() for ch in line)
 
 
@@ -337,27 +342,45 @@ def _header_periods(lines_above: list[str], n: int) -> list[str]:
     over 'period ended period ended' over 'September 30, September 30,' over '2026 2025'. Stub columns are counted from their month names or 'N months'; full years
     from 'Fiscal YYYY' or 'March 31, YYYY', else (when the block names March 31 or fiscal years) from bare years. The columns are used only when stubs plus years
     add up to ``n``; otherwise none (the row is left unread rather than guessed)."""
-    block: list[str] = []
     i = len(lines_above) - 1
-    while i >= 0 and (_is_data_line(lines_above[i]) or not lines_above[i].strip()):
-        i -= 1                                    # rows of the same table above this one
-    while i >= 0 and len(block) < 8 and not _is_data_line(lines_above[i]):
-        block.insert(0, lines_above[i])
-        i -= 1
-    text = " ".join(block)
+    for _ in range(MAX_HEADER_BLOCKS):           # sub-headings inside the table ('Expenses', 'Tax expense') are blocks too: look past them to the header
+        block: list[str] = []
+        while i >= 0 and (_is_data_line(lines_above[i]) or not lines_above[i].strip()):
+            i -= 1                                # rows of the same table above this one
+        while i >= 0 and len(block) < 8 and not _is_data_line(lines_above[i]):
+            block.insert(0, lines_above[i])
+            i -= 1
+        if not block:
+            return []
+        cols = _block_periods(" ".join(block), n)
+        if cols:
+            return cols
+        if i < 0:
+            return []
+    return []
+
+
+MAX_HEADER_BLOCKS = 8
+
+
+def _block_periods(text: str, n: int) -> list[str]:
+    """The period columns one header block names, for a row with ``n`` numbers; empty when they do not add up to ``n``."""
     if not text.strip():
         return []
     fiscal = [m.group(1) for m in _FISCAL_TOKEN.finditer(text)]
     years = [f"FY{2000 + int(y) if len(y) == 2 else int(y)}" for y in fiscal]
     years += [f"FY{m.group(1) or m.group(2)}" for m in _MARCH_DATE.finditer(text)]
+    stubs = max(len(_STUB_WORDS.findall(text)), len(_OTHER_MONTH.findall(text)))
     if not fiscal and re.search(r"march|fiscal|financial year|year ended", text, re.I):
-        consumed = [m.span() for m in _ANY_DATE.finditer(text)]
-        years += [f"FY{m.group(0)}" for m in _BARE_YEAR.finditer(text) if not any(a <= m.start() < b for a, b in consumed)]
+        if years:                                 # 'As at March 31, 2026 2025 2024': the years after the first date are bare
+            consumed = [m.span() for m in _ANY_DATE.finditer(text)]
+            years += [f"FY{m.group(0)}" for m in _BARE_YEAR.finditer(text) if not any(a <= m.start() < b for a, b in consumed)]
+        else:                                     # no 'March 31, YYYY' on one line at all: the dates are split over lines
+            years = [f"FY{y}" for y in _bare_full_years(text, n - stubs)]
     fys: list[str] = []
     for y in years:
         if y not in fys:
             fys.append(y)
-    stubs = max(len(_STUB_WORDS.findall(text)), len(_OTHER_MONTH.findall(text)))
     if stubs + len(fys) != n or not fys:
         return []
     first_stub = min([m.start() for m in _STUB_WORDS.finditer(text)] + [m.start() for m in _OTHER_MONTH.finditer(text)] or [len(text)])
@@ -365,6 +388,23 @@ def _header_periods(lines_above: list[str], n: int) -> list[str]:
                    or [len(text)])
     stub_cols = ["stub" if k == 0 else f"stub_{k + 1}" for k in range(stubs)]
     return stub_cols + fys if first_stub <= first_fy else fys + stub_cols
+
+
+def _bare_full_years(text: str, want: int) -> list[int]:
+    """The full years of a header that prints them only as bare years, the dates split over lines ('ended March' over '31, 2026 31, 2025 31, 2024', with
+    the part years' '30, 2026 30, 2025' on the next line): the ``want`` latest years, which must follow one another, in the order the header prints them.
+    A part year ends in the latest full year or after it, so its year is never taken for an older full year. Empty when the years do not fit."""
+    seen = [int(m.group(0)) for m in _BARE_YEAR.finditer(text)]
+    if want < 1 or not seen:
+        return []
+    top = sorted(set(seen), reverse=True)[:want]
+    if len(top) != want or top != list(range(top[0], top[0] - want, -1)):
+        return []
+    order: list[int] = []
+    for y in seen:
+        if y in top and y not in order:
+            order.append(y)
+    return order if order in (top, top[::-1]) else top
 
 
 def _columns(text_before: str, tail: str) -> tuple[list[str], list[Decimal]] | None:
@@ -466,7 +506,7 @@ def _page_rows(pages: list[str], pno: int, unit: str | None, *, keys: tuple[str,
         cands = [line]
         if idx + 1 < len(lines) and not _VALUE.search(line):
             cands.append(f"{line} {lines[idx + 1]}")
-        for cand in cands:
+        for joined, cand in enumerate(cands):
             low = cand.lower()
             for key, pats in labels.items():
                 if key in out:
@@ -475,6 +515,8 @@ def _page_rows(pages: list[str], pno: int, unit: str | None, *, keys: tuple[str,
                     m = re.search(pat, low)
                     if not m:
                         continue
+                    if joined and m.end() <= len(line) and re.match(r"\s*[A-Za-z(]", lines[idx + 1]):
+                        continue                  # a heading over another row ('Revenue from operations' over 'Interest income 9,812.11 ...')
                     got = _columns("\n".join(lines[:idx]), cand[m.end():])
                     if got is None:
                         continue
@@ -596,6 +638,33 @@ def restated_lines(pages: list[str], sections: dict[str, dict[str, int]], *, com
     out = _consistent(out)
     if "borrowings" not in out:
         out.update(_borrowings_from_indebtedness(pages, sections))
+    missing = tuple(k for k in RATIO_ROWS if k not in out)
+    if missing:
+        out.update(_from_accounting_ratios(pages, sections, missing, company_name=company_name))
+    return out
+
+
+RATIO_ROWS = ("net_worth", "ebitda", "eps_diluted")
+_RATIOS_PAGE = re.compile(r"accounting ratios", re.I)
+
+
+def _from_accounting_ratios(pages: list[str], sections: dict[str, dict[str, int]], keys: tuple[str, ...], *, company_name: str | None = None) -> dict[str, Any]:
+    """Net worth, EBITDA and diluted EPS read from the accounting ratios table SEBI requires in 'Other Financial Information': one table of the company's own
+    full years, so a single row from it is trusted even though the page holds fewer than MIN_ROWS_OUTSIDE_SUMMARY rows. Only rows still missing are read."""
+    cand: list[int] = []
+    if "other_financial" in sections:
+        rng = sections["other_financial"]
+        cand += list(range(rng["from_page"], min(rng["to_page"], rng["from_page"] + 8) + 1))
+    cand += [p for p, t in enumerate(pages, start=1) if p not in cand and _RATIOS_PAGE.search(t)]
+    out: dict[str, Any] = {}
+    for pno in cand[:20]:
+        if not 1 <= pno <= len(pages) or _is_other_entity_page(pages[pno - 1], company_name):
+            continue
+        rows = _page_rows(pages, pno, page_unit(pages[pno - 1]), keys=tuple(k for k in keys if k not in out))
+        for k, v in rows.items():
+            out.setdefault(k, {**v, "found_by": "accounting_ratios"})
+        if all(k in out for k in keys):
+            break
     return out
 
 

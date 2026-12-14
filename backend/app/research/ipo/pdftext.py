@@ -44,7 +44,7 @@ def pages(content: bytes, *, max_pages: int | None = None) -> list[str]:
         raise PdfUnreadable(f"{type(exc).__name__}: {str(exc)[:120]}") from exc
 
 
-ISOLATED_TIMEOUT_S = 20 * 60      # a 600-page offer document takes a few minutes; past this the reading is stopped
+ISOLATED_TIMEOUT_S = 45 * 60      # a 600-page offer document can take over 20 minutes on a busy server (Atomberg, 581 pages); past this the reading is stopped
 
 
 def pages_isolated(content: bytes, *, timeout: float = ISOLATED_TIMEOUT_S) -> list[str]:
