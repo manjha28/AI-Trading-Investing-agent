@@ -343,6 +343,13 @@ describe('InvestorNotes', () => {
     expect(within(box).getByRole('table', { name: 'Outstanding litigation' }).textContent).toContain('Against our Material Subsidiary');
     expect(within(box).getByText(/Risks in the order the document puts them \(2\)/)).toBeTruthy();
   });
+  it('says no one is selling when the whole issue is new shares', async () => {
+    const { InvestorNotes } = await import('./Ipos');
+    render(<InvestorNotes n={{ ...n, sellers: [], fresh_only: true }} />);
+    const box = screen.getByRole('region', { name: 'Investor notes' });
+    expect(within(box).getByText(/No one\. The whole issue is new shares/)).toBeTruthy();
+    expect(within(box).queryByRole('table', { name: "Selling shareholders' average cost" })).toBeNull();
+  });
   it('shows nothing without notes', async () => {
     const { InvestorNotes } = await import('./Ipos');
     const { container } = render(<InvestorNotes n={null} />);

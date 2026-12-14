@@ -100,8 +100,13 @@ def score(facts: dict[str, Any] | None, answers: dict[str, Any] | None, *, ofs_s
         parts.append(_missing("profit", 20, "Profit for the years shown was not read from the document."))
     elif d.get("loss_latest_year"):
         parts.append(_part("profit", 0, 20, "Loss in the latest full year.", pat_page))
-    elif d.get("loss_in_any_year"):
-        parts.append(_part("profit", 6, 20, "Profitable in the latest year, with a loss in an earlier year shown.", pat_page))
+    elif d.get("core_loss_latest_year"):
+        parts.append(_part("profit", 2, 20, "The latest year's profit comes from one-off items or tax credits; before them it was a loss.", pat_page))
+    elif (d.get("tax_credit_share_pct") or 0) >= 50:
+        parts.append(_part("profit", 4, 20, f"{d['tax_credit_share_pct']}% of the latest year's profit is a tax credit, not earnings from the business.", pat_page))
+    elif d.get("loss_in_any_year") or d.get("core_loss_years"):
+        parts.append(_part("profit", 6, 20, "Profitable in the latest year, with a loss in an earlier year shown"
+                           + (" before one-off items and tax." if not d.get("loss_in_any_year") else "."), pat_page))
     else:
         m = d.get("pat_margin_pct")
         cash_gap = bool(d.get("pat_not_cash_backed"))
@@ -136,7 +141,7 @@ def score(facts: dict[str, Any] | None, answers: dict[str, Any] | None, *, ofs_s
         parts.append(_part("price", pts, 15, f"Issue P/E {pe} against a median of {round(peer_pe_median, 1)} for {peers_with_pe} listed peers named in the document."))
 
     offer = (facts or {}).get("offer") or {}
-    ofs = 100.0 if (offer.get("ofs_only") or {}).get("value") else ofs_share_pct
+    ofs = 100.0 if (offer.get("ofs_only") or {}).get("value") else 0.0 if (offer.get("fresh_only") or {}).get("value") else ofs_share_pct
     if ofs is None:
         parts.append(_missing("money_use", 5, "How much of the offer is new money is not known."))
     else:

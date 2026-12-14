@@ -44,7 +44,7 @@ type NotePoint = { level: 'red' | 'amber' | 'good' | 'info'; key: string; text: 
 type KpiRow = { label: string; unit: string; page: number; values: { period: string; label: string; value: string | null }[] };
 type Investor = { version: string; valuation: { key: string; text: string; page: number | null }[]; points: NotePoint[];
   sellers: { name: string; shares: number; avg_cost: string | null; page: number }[]; kpis: KpiRow[];
-  litigation: { page: number; rows: Record<string, string | number | null>[] } | null; risks: { first: { n: number; text: string; page: number }[]; count: number } | null };
+  litigation: { page: number; rows: Record<string, string | number | null>[]; columns?: string[] } | null; fresh_only?: boolean; risks: { first: { n: number; text: string; page: number }[]; count: number } | null };
 type DocState = { state: 'none' | 'queued' | 'reading' | 'failed' | 'unavailable' | 'read_no_flags'; kind?: string; place?: number; reason?: string | null; retry_after?: string };
 type YearTest = { year: number; status: string; train_rows: number; test_rows: number; auc?: number; rule_auc?: number; base_rate?: number; apply_picks?: number;
   apply_hit_rate?: number | null; apply_mean_gain_pct?: number | null; all_mean_gain_pct?: number; passed?: boolean };
@@ -547,7 +547,7 @@ const kpiValue = (v: string | null, unit: string) => {
   if (unit === 'cr') return `₹${n.toLocaleString('en-IN', { maximumFractionDigits: n < 100 ? 2 : 0 })} cr`;
   return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 };
-const LIT_COLS: [string, string][] = [['criminal', 'Criminal'], ['tax', 'Tax'], ['regulatory', 'Regulatory'], ['disciplinary', 'Disciplinary'], ['civil', 'Civil'], ['cases', 'Cases'], ['amount_cr', '₹ cr involved']];
+const LIT_COLS: [string, string][] = [['civil', 'Civil'], ['criminal', 'Criminal'], ['regulatory', 'Regulatory'], ['disciplinary', 'Disciplinary'], ['tax', 'Tax'], ['cases', 'Cases'], ['amount_cr', '₹ cr involved']];
 
 /** What a seasoned investor checks in the offer document, read by code with no AI: the price against the peers' multiples, book value and what recent
  * buyers and the sellers paid; the points to weigh; the company's own key figures; litigation; and the risks it puts first. Each line has its page. */
@@ -557,7 +557,10 @@ export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
   const periods = k0 ? k0.values.map((v) => v.label) : [];
   const kpis = n.kpis.filter((r) => r.values.length === periods.length && r.values.every((v, i) => v.label === periods[i]));
   const lit = n.litigation?.rows ?? [];
-  const litCols = LIT_COLS.filter(([c]) => lit.some((r) => r[c] != null && r[c] !== ''));
+  const litOrder = n.litigation?.columns ?? [];
+  const litCols = LIT_COLS.filter(([c]) => lit.some((r) => r[c] != null && r[c] !== ''))
+    .sort(([a], [b]) => (litOrder.includes(a) ? litOrder.indexOf(a) : 99) - (litOrder.includes(b) ? litOrder.indexOf(b) : 99));
+  const noSellers = !!n.fresh_only && n.sellers.length === 0;
   const info = n.points.filter((p) => p.level === 'info');
   const counted = n.points.length - info.length;
   const empty = !n.valuation.length && !n.points.length && !kpis.length && !n.sellers.length && !lit.length && !n.risks;
@@ -570,7 +573,9 @@ export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
       {counted > 0 && <p className="ui-muted ipo-small">{counted} red, amber and good {counted === 1 ? 'point' : 'points'} from these notes {counted === 1 ? 'is' : 'are'} counted in the flags above.</p>}
       {info.length > 0 && <><h4 className="ipo-h4">Also worth knowing</h4>
         <ul className="ipo-flags ipo-flags-boxed ipo-flow">{info.map((p, i) => <li key={`${p.key}-${i}`} className="ipo-flag"><span className={`ipo-dot ipo-dot-${p.level}`} aria-label={p.level === 'info' ? 'note' : `${p.level} point`} /><span>{p.text}{p.means ? <small className="ipo-means">What it means: {p.means}</small> : null}</span>{p.page ? <span className="ipo-pg">p. {p.page}</span> : <span />}</li>)}</ul></>}
-      {(n.sellers.length > 0 || lit.length > 0) && <div className="ipo-pair">
+      {(n.sellers.length > 0 || noSellers || lit.length > 0) && <div className="ipo-pair">
+      {noSellers && <div><h4 className="ipo-h4">Who is selling</h4>
+        <p className="ipo-small">No one. The whole issue is new shares, so all the money raised goes to the company.</p></div>}
       {n.sellers.length > 0 && <div><h4 className="ipo-h4">Who is selling and what they paid</h4>
         <div className="ipo-scroll"><table className="ipo-table" aria-label="Selling shareholders' average cost">
           <thead><tr><th>Selling shareholder</th><th>Shares held</th><th>Average cost (₹)</th><th>Page</th></tr></thead>

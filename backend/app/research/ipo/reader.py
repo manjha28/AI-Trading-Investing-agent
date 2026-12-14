@@ -10,8 +10,7 @@ import logging
 import re
 from typing import Any
 
-from app.config import settings
-from app.research.ipo import documents as D
+from app.research.ipo import ai as AI, documents as D
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +68,8 @@ MAX_SECTION_CHARS = 180_000
 
 
 def ai_available() -> bool:
-    from app.services import ai_analyst
-    return bool(settings.ai_enabled and settings.ipo_ai_reader_enabled and settings.gemini_api_key is not None and ai_analyst.configured_model())
+    """An AI reader (Gemini or Z.ai) is set up and switched on; see ai.py."""
+    return AI.available()
 
 
 def _squash(s: str) -> str:
@@ -148,10 +147,8 @@ def _text_of(body: dict[str, Any]) -> str:
 
 def ask(pages: list[str], sections: dict[str, dict[str, int]], *, call: Any = None) -> tuple[dict[str, Any], str | None]:
     """Answers keyed by question id, each with ``verified``; and the model id used (None when AI is off). ``call`` replaces the Gemini call in tests."""
-    from app.services import ai_analyst
     if call is None and not ai_available():
         return {}, None
-    model = ai_analyst.configured_model() or ""
     answers: dict[str, Any] = {}
     by_section: dict[str, list[dict[str, str]]] = {}
     for q in QUESTIONS:
@@ -170,7 +167,7 @@ def ask(pages: list[str], sections: dict[str, dict[str, int]], *, call: Any = No
             parsed = None
             for attempt in range(2):                 # one more try: a cut-off or malformed reply is often fine the second time
                 try:
-                    body = call(payload) if call is not None else ai_analyst.call_reader_ai(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
+                    body = call(payload) if call is not None else AI.call(payload)
                     parsed = json.loads(_text_of(body) or "{}")
                     break
                 except Exception as exc:  # noqa: BLE001 - one failed call leaves its questions unanswered; the rest go on
@@ -196,7 +193,7 @@ def ask(pages: list[str], sections: dict[str, dict[str, int]], *, call: Any = No
                 answers[a["id"]] = clean
             for q in chunk:
                 answers.setdefault(q["id"], {"answer": "not_stated", "summary": "", "quote": "", "page": None, "verified": False})
-    return answers, f"gemini:{model}" if call is None else "test"
+    return answers, (AI.used_label() or AI.label_for(AI.providers()[0])) if call is None else "test"
 
 
 
@@ -249,8 +246,7 @@ def ask_financials(pages: list[str], sections: dict[str, dict[str, int]], missin
         "generationConfig": {"responseMimeType": "application/json", "responseSchema": ai_analyst._gemini_schema(FIN_SCHEMA), "maxOutputTokens": 2048, "temperature": 0.0},
     }
     try:
-        model = ai_analyst.configured_model() or ""
-        body = call(payload) if call is not None else ai_analyst.call_reader_ai(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
+        body = call(payload) if call is not None else AI.call(payload)
         parsed = json.loads(_text_of(body) or "{}")
     except Exception as exc:  # noqa: BLE001 - the rows stay unread
         logger.warning("ipo_reader_financials_failed error_class=%s", type(exc).__name__)

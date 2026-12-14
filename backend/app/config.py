@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -271,9 +271,12 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-2.5-flash"
     gemini_timeout_seconds: int = Field(default=90, ge=5, le=300)
-    # Tried before Gemini for IPO document reading only (reader.py, extract.py); Gemini is still the fallback.
-    zai_api_key: SecretStr | None = None
-    zai_model: str = "glm-4.6"
+    # Z.ai (GLM) for IPO document reading only: tried before Gemini (IPO_AI_ORDER), Gemini is the fallback. Same checks on every answer as Gemini's.
+    zai_api_key: SecretStr | None = Field(default=None, validation_alias=AliasChoices("ZAI_API_KEY", "Z_AI_API_KEY", "ZHIPUAI_API_KEY", "GLM_API_KEY"))
+    zai_model: str = Field(default="glm-4.6", validation_alias=AliasChoices("ZAI_MODEL", "Z_AI_MODEL", "GLM_MODEL"))
+    zai_base_url: str = Field(default="https://api.z.ai/api/paas/v4", validation_alias=AliasChoices("ZAI_BASE_URL", "Z_AI_BASE_URL"))   # the GLM Coding Plan uses https://api.z.ai/api/coding/paas/v4
+    zai_timeout_seconds: int = Field(default=120, ge=5, le=600, validation_alias=AliasChoices("ZAI_TIMEOUT_SECONDS", "Z_AI_TIMEOUT_SECONDS"))
+    ipo_ai_order: str = "zai,gemini"                                # IPO reader: AI providers in the order tried; a provider whose quota ran out is skipped for an hour
     # Authorised fundamentals feed (e.g. a licensed vendor). OFF by default; Screener.in has no authorised automated access.
     fundamentals_feed_enabled: bool = False
     fundamentals_feed_base_url: str | None = None

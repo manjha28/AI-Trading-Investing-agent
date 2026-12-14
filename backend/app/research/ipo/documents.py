@@ -14,7 +14,7 @@ from typing import Any
 
 from app.research.ipo import parse as P
 
-READER_VERSION = "ipo-reader-0.6.1"
+READER_VERSION = "ipo-reader-0.7"
 
 CHAPTERS: dict[str, tuple[str, ...]] = {
     "offer_summary": ("OFFER DOCUMENT SUMMARY", "SUMMARY OF THE OFFER DOCUMENT", "SUMMARY OF THE DRAFT RED HERRING PROSPECTUS", "SUMMARY OF THE RED HERRING PROSPECTUS",
@@ -193,8 +193,8 @@ def offer_amounts(pages: list[str], sections: dict[str, dict[str, int]]) -> dict
     out: dict[str, Any] = {}
     keys = [k for k in ("the_offer", "offer_summary") if k in sections] or []
     pages_to_read = [(p, pages[p - 1]) for k in keys for p in range(sections[k]["from_page"], min(sections[k]["to_page"], sections[k]["from_page"] + 6) + 1)]
-    if not pages_to_read:
-        pages_to_read = list(enumerate(pages[:12], start=1))
+    seen_pages = {p for p, _t in pages_to_read}
+    pages_to_read += [(p, t) for p, t in enumerate(pages[:12], start=1) if p not in seen_pages]     # the cover states the offer too
     for pno, text in pages_to_read:
         flat = re.sub(r"\s+", " ", text)
         if "fresh_issue_cr" not in out:
@@ -214,7 +214,31 @@ def offer_amounts(pages: list[str], sections: dict[str, dict[str, int]]) -> dict
             out["fresh_issue_cr"] = {"value": None, "page": pno, "text": "Not fixed yet in this document ([●])"}
         if re.search(r"(comprising|consists?) (solely|only|entirely) of an? offer for sale|the offer is (an|only an) offer for sale", flat, flags=re.I):
             out["ofs_only"] = {"value": True, "page": pno}
+    fresh_page = _fresh_issue_only(pages_to_read)
+    if fresh_page is not None and "ofs_only" not in out and "ofs_shares" not in out:
+        out["fresh_only"] = {"value": True, "page": fresh_page}
     return out
+
+
+_NO_OFS = re.compile(r"offer for sale(?:\s*size)?[^.]{0,200}?\bnot applicable\b|offer for sale\s*[:\-–]?\s*(?:nil|none|not applicable)\b"
+                     r"|(?:comprising|consists?) (?:solely|only|entirely) of (?:an? )?fresh issue|(?:the )?(?:offer|issue) is (?:only )?(?:an? |by way of (?:an? )?)?fresh issue only"
+                     r"|by way of an? fresh issue aggregating (?:up to |upto )?(?:₹|rs\.?|inr)\s*[\d,.\[\]●]+\s*(?:million|crores?|lakhs?|billion)?\s*\((?:the )?[“\"]?(?:issue|offer)[”\"]?\)",
+                     re.I)
+_HAS_OFS = re.compile(r"offer for sale of (?:up to |upto )?[\d,\[●\]]+|selling shareholders?\b(?![^.]{0,40}\bnot applicable)", re.I)
+
+
+def _fresh_issue_only(pages_to_read: list[tuple[int, str]]) -> int | None:
+    """The page that shows the whole issue is new shares (no one selling): the cover's offer-for-sale column reads 'Not Applicable' or 'Nil', or the issue is
+    defined as the fresh issue alone ('by way of a fresh issue aggregating up to ₹X million (the "Issue")'). None when any of these pages names an offer for
+    sale of shares or selling shareholders."""
+    hit: int | None = None
+    for pno, text in pages_to_read:
+        flat = re.sub(r"\s+", " ", text)
+        if _HAS_OFS.search(flat):
+            return None
+        if hit is None and _NO_OFS.search(flat):
+            hit = pno
+    return hit
 
 
 _PCT_IN_QUOTE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
@@ -247,12 +271,16 @@ _ROW_LABELS: dict[str, tuple[str, ...]] = {
     "total_income": (r"total income",),
     "pat": (r"restated (?:consolidated )?profit ?(?:/ ?\(loss\) ?)?(?:after tax )?for the (?:year|period)", r"profit ?(?:/ ?\(loss\) ?)?after tax",
             r"net profit ?(?:/ ?\(loss\) ?)?for the (?:year|period)", r"profit ?(?:/ ?\(loss\) ?)?for the (?:year|period)"),
-    "net_worth": (r"net worth", r"total equity attributable to (?:the )?(?:owners|equity (?:share)?holders) of the (?:company|holding company|parent)"),
+    "net_worth": (r"net worth", r"total equity attributable to (?:the )?(?:owners|equity (?:share)?holders) of the (?:company|holding company|parent)",
+                  r"^\s*equity attributable to (?:the )?(?:owners|equity (?:share)?holders)(?: of(?: the (?:company|holding company|parent))?)?"),
     "borrowings": (r"total borrowings(?: \(as per (?:the )?balance sheet\))?",),
     "ebitda": (r"ebitda",),
     "eps_diluted": (r"diluted (?:eps|earnings per (?:equity )?share)(?: \(in (?:₹|rs\.?)\))?", r"earnings per (?:equity )?share[^\n]{0,30}diluted(?: \(in (?:₹|rs\.?)\))?",
-                    r"eps[^\n]{0,6}diluted(?: \(in (?:₹|rs\.?)\))?"),
+                    r"eps[^\n]{0,6}diluted(?: \(in (?:₹|rs\.?)\))?",
+                    r"diluted earnings? ?(?:/ ?\(loss\) ?)?per (?:equity )?share(?: \((?:in )?(?:₹|rs\.?|inr)\))?\*?"),
     "cfo": (r"net cash (?:flows?|flow) (?:used in|from|generated (?:from|in)) operating activities",),
+    "pbt_core": (r"profit ?(?:/ ?\(loss\) ?)?before exceptional(?: items?)?(?:,? (?:and )?share of[^\d(]{0,60}?)?(?: and tax(?:es)?)?",),
+    "tax_total": (r"^\s*(?:total )?(?:income )?tax expenses?(?: ?/ ?\((?:credit|income)\))?(?: \(net\))?(?=\s*[(\d-])", r"^\s*total tax(?: expenses?)?(?=\s*[(\d-])"),
 }
 _MONTHS = "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec"
 _PERIOD = re.compile(
@@ -657,6 +685,9 @@ def restated_lines(pages: list[str], sections: dict[str, dict[str, int]], *, com
         for k, v in rows.items():
             out.setdefault(k, v)
     out = _consistent(out)
+    if "borrowings" not in out:
+        out.update(_borrowings_split(pages, sorted(summary) + [p for p in _summary_candidates(pages, sections, company_name=company_name) if p not in summary][:20],
+                                     company_name=company_name))
     if "borrowings" not in out and "revenue" in out:
         out.update(_borrowings_beside_revenue(pages, out["revenue"], company_name=company_name))
     if "borrowings" not in out:
@@ -665,6 +696,49 @@ def restated_lines(pages: list[str], sections: dict[str, dict[str, int]], *, com
     if missing:
         out.update(_from_accounting_ratios(pages, sections, missing, company_name=company_name))
     return out
+
+
+_BORROW_LINE = re.compile(r"^\s*(?:\(?[ivx]{1,4}\)|[a-h][.)]|\d{1,2}[.)])?\s*borrowings?\b", re.I)
+
+
+def _borrowings_split(pages: list[str], cand: list[int], *, company_name: str | None = None) -> dict[str, Any]:
+    """Total borrowings of a balance sheet that prints no total: its 'Borrowings' line under non-current liabilities plus its 'Borrowings' line under current
+    liabilities (the statement may run onto the next page), period by period. Read only when both lines are found with the same periods and a stated unit."""
+    for pno in cand:
+        if not 1 <= pno <= len(pages) or _is_other_entity_page(pages[pno - 1], company_name):
+            continue
+        unit = page_unit(pages[pno - 1])
+        if unit is None or not re.search(r"non-?\s?current liabilities", pages[pno - 1], re.I):
+            continue
+        got: dict[str, tuple[list[str], list[Decimal], int]] = {}
+        for q in (pno, pno + 1):
+            if q > len(pages):
+                break
+            lines = pages[q - 1].splitlines()
+            where = None
+            for idx, line in enumerate(lines):
+                low = line.lower()
+                if re.search(r"non-?\s?current liabilities", low):
+                    where = "nc"
+                elif re.search(r"^\s*current liabilities", low):
+                    where = "c"
+                elif re.search(r"^\s*(?:total )?(?:equity|assets)\b", low) and where:
+                    where = None
+                m = _BORROW_LINE.match(line)
+                if not m or where is None or where in got:
+                    continue
+                cols = _columns("\n".join(lines[:idx]), line[m.end():])
+                if cols is not None:
+                    got[where] = (cols[0], cols[1], q)
+            if len(got) == 2:
+                break
+        if len(got) == 2 and got["nc"][0] == got["c"][0]:
+            periods = got["nc"][0]
+            vals = [to_crore(a + b, unit) for a, b in zip(got["nc"][1], got["c"][1])]
+            if all(v is not None for v in vals):
+                return {"borrowings": {"values": {p: format(v.normalize(), "f") for p, v in zip(periods, vals)}, "unit": "crore",  # type: ignore[union-attr]
+                                       "source_unit": unit, "page": pno, "found_by": "non_current_plus_current"}}
+    return {}
 
 
 def _borrowings_beside_revenue(pages: list[str], revenue: dict[str, Any], *, company_name: str | None = None) -> dict[str, Any]:
@@ -774,9 +848,26 @@ def derived(facts: dict[str, Any], *, price_high: Decimal | None) -> dict[str, A
         out["issue_pe"] = round(float(price_high / e), 1)
         out["issue_pe_basis"] = "upper band / diluted EPS in the document's peer table"
         out["issue_eps"], out["issue_eps_page"] = format(e.normalize(), "f"), own.get("page")
+    core = _fy(fin.get("pbt_core", {}).get("values", {})) if fin.get("pbt_core") else []
+    tax = dict(_fy(fin.get("tax_total", {}).get("values", {}))) if fin.get("tax_total") else {}
+    if pat and core:
+        core_by = dict(core)
+        out["core_loss_years"] = [f"FY{y}" for y, v in pat if y in core_by and core_by[y] < 0 and v > 0]     # profit shown, but a loss before one-offs and tax
+        y, v = pat[-1]
+        if y in core_by:
+            out["core_profit_latest_cr"] = format(core_by[y].normalize(), "f")
+            out["core_loss_latest_year"] = bool(core_by[y] < 0)
+    if pat and tax:
+        y, v = pat[-1]
+        if y in tax and tax[y] < 0 and v > 0:
+            out["tax_credit_latest_cr"] = format((-tax[y]).normalize(), "f")
+            out["tax_credit_share_pct"] = round(float(-tax[y] / v) * 100, 1)
+            out["tax_credit_year"] = f"FY{y}"
     offer = facts.get("offer") or {}
     if offer.get("ofs_only", {}).get("value"):
         out["ofs_share_pct"] = 100.0
+    elif offer.get("fresh_only", {}).get("value"):
+        out["ofs_share_pct"] = 0.0
     return out
 
 
@@ -827,6 +918,19 @@ def flags(facts: dict[str, Any], answers: dict[str, Any], *, issue: dict[str, An
         add("red", "loss_latest_year", "Loss in the latest full year (restated).", pat_page)
     elif d.get("loss_in_any_year"):
         add("amber", "loss_earlier_year", "A loss in one of the earlier years shown (restated).", pat_page)
+    core_page = (fin.get("pbt_core") or {}).get("page") or pat_page
+    if d.get("core_loss_latest_year") and not d.get("loss_latest_year"):
+        add("red", "core_loss_latest", f"Profit in the latest full year comes only from one-off items or tax credits: before them it was a loss of "
+            f"₹{abs(Decimal(d['core_profit_latest_cr'])).quantize(Decimal('0.1'))} crore.", core_page)
+    others = [y for y in d.get("core_loss_years") or [] if not (d.get("core_loss_latest_year") and y == f"FY{_fy(fin['pat']['values'])[-1][0]}")]
+    if others:
+        add("amber", "core_loss_earlier", f"Before one-off items and tax the company made a loss in {' and '.join(others)}; the profit shown for "
+            f"{'that year' if len(others) == 1 else 'those years'} came from one-off gains or tax credits.", core_page)
+    share = d.get("tax_credit_share_pct")
+    if share is not None and share >= 30:
+        add("red" if share >= 50 else "amber", "profit_from_tax_credit",
+            f"{share}% of the {d['tax_credit_year']} profit is a tax credit of ₹{Decimal(d['tax_credit_latest_cr']).quantize(Decimal('0.1'))} crore, not earnings "
+            f"from the business.", (fin.get("tax_total") or {}).get("page") or pat_page)
     if d.get("revenue_fell_last_year"):
         add("amber", "revenue_fell", "Revenue fell in the latest full year.", (fin.get("revenue") or {}).get("page"))
     if d.get("pat_not_cash_backed"):
@@ -840,7 +944,7 @@ def flags(facts: dict[str, Any], answers: dict[str, Any], *, issue: dict[str, An
         elif dnw < 0.1:
             add("good", "low_debt", "Almost no borrowings against net worth.", (fin.get("borrowings") or {}).get("page"))
     cagr = d.get("revenue_cagr_pct")
-    if cagr is not None and cagr >= 20 and d.get("loss_in_any_year") is False:
+    if cagr is not None and cagr >= 20 and d.get("loss_in_any_year") is False and not d.get("core_loss_years") and (share is None or share < 30):
         add("good", "growth_profitable", f"Revenue grew {cagr}% a year ({d.get('revenue_cagr_years')}) with a profit in every year shown.", (fin.get("revenue") or {}).get("page"))
     roe = d.get("roe_pct")
     if roe is not None and roe >= 20:

@@ -22,7 +22,7 @@ from typing import Any
 
 from app.research.ipo import documents as D
 
-NOTES_VERSION = "ipo-notes-3"
+NOTES_VERSION = "ipo-notes-4"
 
 _MON = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
 _MON_NAME = {v: k.capitalize() for k, v in _MON.items()}
@@ -89,11 +89,40 @@ def _split_row(line: str) -> tuple[str, list[str]] | None:
     return " ".join(toks), vals
 
 
+_MONTH_WORD = re.compile(r"\b(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b\.?"
+                         r"|\b(may)\.?(?=\s*\d)", re.I)
+
+
+def _paired_dates(block: list[str], n: int) -> list[Period] | None:
+    """Columns of a header whose dates are wrapped over lines ('June 30, 2026 ... March 31,' over '2024', or 'As at June' over '30, 2026'): when the block
+    names exactly ``n`` month names and ``n`` years, the k-th month goes with the k-th year (wrapping moves both the same way). A March date is a full year,
+    any other month a part year; part years come first unless the header lines say otherwise. None when the counts do not match."""
+    text = " ".join(x.strip() for x in block)
+    if D._FISCAL_TOKEN.search(text):
+        return None
+    months = [(m.group(1) or m.group(2))[:3].lower() for m in _MONTH_WORD.finditer(text)]
+    years = [int(m.group(0)) for m in D._BARE_YEAR.finditer(text)]
+    if len(months) != n or len(years) != n or n < 2:
+        return None
+    cols = list(zip(months, years))
+    if len(set(cols)) != n:
+        return None
+    parts = [Period(f"{y}-{_MON[mo]:02d}", f"{_MON_NAME[_MON[mo]]} {y}", "part") for mo, y in cols if mo != "mar"]
+    fys = [Period(f"FY{y}", f"FY{str(y)[2:]}", "fy") for mo, y in cols if mo == "mar"]
+    if not fys:
+        return None                                    # only part years: an ordinary row of dates, left to the rules below
+    first = D._stubs_first(block)
+    return parts + fys if (True if first is None else first) else fys + parts
+
+
 def _periods_of(block: list[str], n: int) -> list[Period] | None:
     """The ``n`` columns a header block names, in printed order; None when they cannot be told one to one."""
     text = " ".join(x.strip() for x in block)
     if not text:
         return None
+    paired = _paired_dates(block, n)
+    if paired is not None:
+        return paired
     fy: list[int] = []
     for m in D._FISCAL_TOKEN.finditer(text):
         y = m.group(1)
@@ -143,6 +172,9 @@ def _periods_of(block: list[str], n: int) -> list[Period] | None:
         first = D._stubs_first(block)
         part_first = True if first is None else first
         part_years, fy_years = (groups[0], groups[1]) if part_first else (groups[1], groups[0])
+        named = len(D._OTHER_MONTH.findall(text))           # 'ended June ended June' over a wrapped year line: two part years, whatever order the years print in
+        if named and len(groups[0]) != len(groups[1]) and named in (len(groups[0]), len(groups[1])):
+            part_years, fy_years = (groups[0], groups[1]) if len(groups[0]) == named else (groups[1], groups[0])
         parts, fys = [part_p(y) for y in part_years], [fy_p(y) for y in fy_years]
     first = D._stubs_first(block)
     return parts + fys if (True if first is None else first) else fys + parts
@@ -269,6 +301,8 @@ METRICS: dict[str, tuple[str, str, str]] = {
     "impairment": (r"^impairment (?:on|of) financial|^impairment (?:losses|allowance)|^provisions? (?:and|&) write-?offs|^(?:expected )?credit (?:loss|impairment)", "cr",
                    "Impairment on loans"),
     "interest_income": (r"^interest (?:income )?on loans|^interest income(?: on loans)?$", "cr", "Interest on loans"),
+    "goodwill": (r"^goodwill(?: on consolidation)?$", "cr", "Goodwill"),
+    "intangibles": (r"^(?:other )?intangible assets$", "cr", "Intangible assets"),
 }
 
 
@@ -493,32 +527,75 @@ def _no_promoter(pages: list[str]) -> int | None:
     return None
 
 
+_LIT_COLS = [("civil", r"\bmaterial\b|\bcivil\b|other pending"), ("criminal", r"\bcriminal"), ("regulatory", r"\baction|\bstatutory|\bregulatory"),
+             ("disciplinary", r"\bdisciplinary"), ("tax", r"\btax"), ("amount", r"\baggregate|\bamount")]
+_LIT_ROW = re.compile(r"^\s*(by|against)\b\s*((?:the|our)\b)?\s*(.*)$", re.I)
+_LIT_HEAD = re.compile(r"^\s*(?:name of|category of|particulars|nature of|type of|entity|s\.?\s?no)", re.I)
+_LIT_VAL = re.compile(r"nil|na|n\.a\.?|-|–|\d[\d,]*(?:\.\d+)?", re.I)
+
+
+def _lit_columns(head_lines: list[str]) -> list[str]:
+    """The table's columns in printed order. Each column is placed where its heading word first appears: on the earliest header line, then by position
+    along that line (a header wraps a column's words over lines, but each column's first word sits on the top lines in order)."""
+    found: list[tuple[int, int, str]] = []
+    for key, pat in _LIT_COLS:
+        for li, ln in enumerate(head_lines):
+            m = re.search(pat, ln, re.I)
+            if m:
+                found.append((li, m.start(), key))
+                break
+    return [k for _li, _pos, k in sorted(found)]
+
+
 def _litigation(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[str, Any] | None:
-    """The summary table of outstanding litigation: one row per 'By/Against the Company (Directors, Promoters, Subsidiaries ...)' with its case counts by
-    column and the aggregate amount, in ₹ crore when the header states the unit."""
-    nos = [p for k in ("litigation", "offer_summary") if k in sections for p in range(sections[k]["from_page"], min(sections[k]["to_page"], sections[k]["from_page"] + 6) + 1)]
+    """The summary table of outstanding litigation: one row per 'By/Against our Company (Directors, Promoters, Subsidiaries ...)' with its case counts by
+    column and the aggregate amount, in ₹ crore when the header states the unit. The entity a row is about is read from its own label, from the word the
+    label wraps onto the next line ('By our' over 'Company'), or from the group heading above it ('Subsidiaries' over its By/Against rows)."""
+    nos = [p for k in ("litigation", "offer_summary", "risk_factors") if k in sections
+           for p in range(sections[k]["from_page"], min(sections[k]["to_page"], sections[k]["from_page"] + (60 if k == "risk_factors" else 6)) + 1)]
+    nos = [p for p in dict.fromkeys(nos) if 1 <= p <= len(pages)]
     nos += [p for p, t in enumerate(pages, start=1) if p not in nos and re.search(r"summary (?:table )?of outstanding litigation", t, re.I)]
-    cols_pat = [("criminal", r"criminal"), ("tax", r"tax"), ("regulatory", r"statutory|regulatory"), ("disciplinary", r"disciplinary"),
-                ("civil", r"material civil|civil litigation|other pending"), ("amount", r"aggregate|amount")]
     for p in nos:
         lines = pages[p - 1].splitlines()
-        rows_at = [i for i, ln in enumerate(lines) if re.match(r"^\s*(?:by|against)\s+(?:the|our)\s+\w", ln, re.I)]
+        rows_at: list[tuple[int, list[str], str, str]] = []           # line, figures, 'By our' / 'Against the', label words
+        for i, ln in enumerate(lines):
+            m = _LIT_ROW.match(ln)
+            if not m:
+                continue
+            toks = (m.group(3) or "").split()
+            vals: list[str] = []
+            while toks and _LIT_VAL.fullmatch(toks[-1]):
+                vals.insert(0, toks.pop())
+            if len(vals) >= 3:
+                rows_at.append((i, vals, f"{m.group(1).capitalize()} {(m.group(2) or 'our').lower()}", " ".join(toks)))
         if len(rows_at) < 2:
             continue
-        head = " ".join(lines[max(0, rows_at[0] - 12):rows_at[0]]).lower()
-        cols = [k for k, pat in cols_pat if re.search(pat, head)]       # the columns ICDR prescribes, in its order (a wrapped header scrambles their positions)
-        unit = D.page_unit(head) or D.page_unit(pages[p - 1])
+        first = rows_at[0][0]
+        heads = [i for i in range(max(0, first - 25), first) if _LIT_HEAD.match(lines[i])]
+        start = heads[0] if heads else max(0, first - 12)
+        head_lines = lines[start:first]
+        cols = _lit_columns(head_lines)
+        unit = D.page_unit(" ".join(head_lines)) or D.page_unit(pages[p - 1])
+        row_lines = {i for i, *_ in rows_at}
         rows: list[dict[str, Any]] = []
-        for i in rows_at:
-            ln = lines[i].strip()
-            toks = ln.split()
-            vals: list[str] = []
-            while toks and re.fullmatch(r"nil|na|n\.a\.|-|–|\d[\d,]*(?:\.\d+)?", toks[-1], re.I):
-                vals.insert(0, toks.pop())
-            if not vals:
+        group = ""
+        prev_end = first
+        for n_row, (i, vals, side, words) in enumerate(rows_at):
+            between = [lines[k].strip() for k in range(prev_end, i) if lines[k].strip() and k not in row_lines]
+            if between:                                     # a group heading ('Subsidiaries', 'Key Managerial Personnel (KMPs)') above this row
+                group = between[-1]
+            entity = words
+            nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+            nxt_row = rows_at[n_row + 1][0] if n_row + 1 < len(rows_at) else None
+            consumed = i + 1
+            if not entity and nxt and i + 1 != nxt_row and len(nxt.split()) <= 6 and not re.search(r"\d", nxt) and not nxt.startswith(("*", "^", "#")):
+                entity = nxt                                # 'By our' over 'Company'
+                consumed = i + 2
+            entity = entity or group
+            prev_end = consumed
+            if not entity and not group:
                 continue
-            who = " ".join(toks)
-            row: dict[str, Any] = {"who": who[:80]}
+            row: dict[str, Any] = {"who": f"{side} {entity}".strip()[:80]}
             if len(vals) == len(cols):
                 for k, v in zip(cols, vals):
                     d = _dec(v)
@@ -530,7 +607,7 @@ def _litigation(pages: list[str], sections: dict[str, dict[str, int]]) -> dict[s
                 row["cases"] = sum(int(_dec(v) or 0) for v in vals[:-1])
             rows.append(row)
         if rows:
-            return {"rows": rows, "page": p, "unit": "crore" if unit else None}
+            return {"rows": rows, "page": p, "unit": "crore" if unit else None, "columns": [c for c in cols if c != "amount"]}
     return None
 
 
@@ -582,13 +659,30 @@ _SENTENCE_RULES: list[tuple[str, str, str, str]] = [
     ("paid_report", "info", "The industry report was paid for by the company", r"(?:commissioned and paid for|paid for and commissioned|paid for) by (?:our company|the company|us)\b"),
     ("funds_to_subsidiary", "info", "New money goes into a subsidiary",
      r"(?:investment in|infusion of (?:capital|funds) (?:in|into)|augment\w* (?:the )?capital base of|(?:capital|funds) (?:in|into))[^.]{0,60}(?:material )?subsidiar"),
+    ("pledge", "red", "Promoters' shares are pledged",
+     r"(?:shares?|share capital)\b[^.]{0,200}\b(?:are|is|has been|have been|stand|remain)\s+(?:pledged|encumbered)\b|\b(?:pledged|encumbered)\s+\d{1,3}(?:\.\d+)?\s?%"),
+    ("investigation", "amber", "An investigating agency is looking into the company",
+     r"(?:economic offences? wing|\beow\b|central bureau of investigation|\bcbi\b|enforcement directorate|serious fraud investigation office|\bsfio\b|"
+     r"directorate general of gst intelligence|\bdggi\b|income tax (?:department|authorities)[^.]{0,40}(?:search|survey))[^.]{0,200}"
+     r"(?:enquiry|inquiry|investigation|search|survey|summons|\bfir\b|first information report|complaint)"
+     r"|(?:enquiry|inquiry|investigation)[^.]{0,30}(?:is|are|was|were|has been) (?:being )?(?:conducted|initiated|launched|ongoing)[^.]{0,60}"
+     r"(?:economic offences? wing|\beow\b|\bcbi\b|enforcement directorate|\bsfio\b|police)"),
+    ("share_claim", "amber", "A claim could hand part of the company to someone else",
+     r"(?:issuance|issue|transfer|allot\w*)\s+(?:or (?:issuance|issue|transfer)\s+)?of\s+up to\s+\d{1,2}(?:\.\d+)?\s?%\s+of\s+(?:our|the company's|its)\s+"
+     r"(?:shareholding|share capital|equity)"),
+    ("foreign_revenue", "info", "Most revenue comes from outside India",
+     r"\b(?:[5-9]\d|100)(?:\.\d+)?\s?%\s+of\s+(?:our\s+)?(?:total\s+)?(?:revenue|income)[^.]{0,80}(?:outside india|international|overseas|foreign|other (?:countries|geographies))"),
     ("related_party_large", "amber", "Large related-party dealings", r"related party transactions[^.]{0,80}\b(?:[2-9]\d|1\d\d)(?:\.\d+)?\s?% of (?:our )?(?:total )?(?:revenue|income|expenses)"),
 ]
 _NEGATED = re.compile(r"\b(?:there (?:is|are|has been|have been|were|was) no|has not been|have not been|no (?:such )?(?:instances?|outstanding|penalt\w*|action|default)|"
                       r"not (?:been )?(?:subject|party) to|none of|did not|does not have any)\b", re.I)
+_PLEDGE_NEG = re.compile(r"\b(?:neither|nor|not (?:been )?(?:pledged|encumbered)|free (?:from|of) (?:all )?(?:pledges?|encumbrances?)|no (?:pledge|encumbrance))\b", re.I)
 
 
 _EVENT_KEYS = {"regulator_inspection", "suspension", "penalty", "show_cause", "default"}
+_CONCRETE_KEYS = {"pledge", "investigation"}        # must not be a risk described in general ('any pledge ... could', 'may be subject to an enquiry')
+_MAX_PER_KEY = {"pledge": 1}                                       # one fact told twice in a risk factor is one flag
+_GENERIC_ONLY = re.compile(r"^\s*(?:any|if|in the event|should)\b|\b(?:could|may|might) be (?:subject|pledged)|\bcannot assure\b", re.I)
 _EVENT_MARK = re.compile(r"\b(?:19|20)\d{2}\b|(?:₹|rs\.?\s|inr\s)\s?\d", re.I)       # an event says when or how much
 _GENERIC = re.compile(r"\brisks? (?:primarily )?include|\bincluding all outstanding|\bcould (?:subject|result|lead)\b|\bmay (?:subject|result|lead)\b", re.I)
 
@@ -603,11 +697,15 @@ def _sentences(pages: list[str], nos: list[int]) -> list[dict[str, Any]]:
             if len(sent) < 30:
                 continue
             for key, level, what, pat in _SENTENCE_RULES:
-                hit = None if count.get(key, 0) >= 2 else re.search(pat, sent, re.I)
+                hit = None if count.get(key, 0) >= _MAX_PER_KEY.get(key, 2) else re.search(pat, sent, re.I)
                 if hit is None or _NEGATED.search(sent):
                     continue
                 if key in _EVENT_KEYS and (not _EVENT_MARK.search(sent) or _GENERIC.search(sent)):
                     continue                                       # a risk described in general ('could subject us to penalties') is not an event
+                if key in _CONCRETE_KEYS and _GENERIC_ONLY.search(sent):
+                    continue
+                if key == "pledge" and _PLEDGE_NEG.search(sent):
+                    continue
                 k = re.sub(r"\W+", "", sent.lower())[:120]
                 if k in seen:
                     continue
@@ -742,6 +840,7 @@ def read(pages: list[str], sections: dict[str, dict[str, int]] | None = None) ->
     for k, v in _waca(offer).items():
         waca.setdefault(k, v)
     sentence_nos = sorted(set(risk_nos + _pages_of(sections, "litigation", 40) + _pages_of(sections, "mdna", 60) + _pages_of(sections, "capital_structure", 40)
+                              + _pages_of(sections, "promoters", 15)
                               + _pages_of(sections, "objects", 20) + _pages_of(sections, "industry", 5)))
     return {
         "version": NOTES_VERSION,
@@ -1017,7 +1116,9 @@ def points(notes: dict[str, Any] | None, *, price_high: Decimal | None, fin: dic
     if ex:
         nz = [x for x in _row(ex) if x[2] != 0]
         if nz:
-            add("amber", "exceptional", f"Exceptional item of {_cr(abs(nz[0][2]))} in {nz[0][1]}.", ex["page"])
+            listed = " and ".join(f"{_cr(abs(v))} in {lbl}" for _k, lbl, v in nz[:3])
+            add("amber", "exceptional", f"Exceptional (one-off) items of {listed}; profit in {'that period' if len(nz) == 1 else 'those periods'} includes items that "
+                f"will not repeat.", ex["page"])
 
     _growth_and_returns(notes, m, fin or {}, add)
 
@@ -1154,6 +1255,18 @@ MEANS: dict[str, str] = {
     "pending_approvals": "Licences the business needs are still pending; a delay or refusal could hold it back.",
     "promoter_experience": "Experienced promoters lower the risk of running the business badly.",
     "order_book_disclosed": "Disclosed orders make near-term revenue easier to see.",
+    "core_loss_latest": "Strip out one-off items and tax credits and the business lost money; the profit shown will not repeat on its own.",
+    "core_loss_earlier": "The business itself lost money in those years; the profit shown came from items that do not repeat, so the earnings record is shorter than it looks.",
+    "profit_from_tax_credit:red": "Most of the profit is an accounting tax credit (usually past losses recognised as an asset), not cash earned; it will not repeat, so the P/E "
+                                  "on this profit makes the share look cheaper than the business is.",
+    "profit_from_tax_credit": "A large part of the profit is a tax credit that will not repeat; judge the price on profit before tax.",
+    # sentences and balance sheet checks added for every document
+    "pledge": "Shares held by or behind a promoter are pledged to a lender; if the loan goes bad the lender can take or sell them, which can change who controls "
+              "the company and weigh on the share price.",
+    "investigation": "An investigating agency is looking into the company; a finding against it can bring penalties, prosecution or damage to its name.",
+    "share_claim": "A legal claim could force the company or its owners to hand over part of the shares, which would dilute what you buy.",
+    "foreign_revenue": "Most revenue is earned outside India, so currency moves and foreign rules and demand matter as much as the Indian market.",
+    "intangibles_over_networth": "If those acquisitions or brands are written down, net worth would shrink sharply; there are few hard assets behind the book value.",
 }
 
 # A note's point left out of the flags when the reading's own flag already counts the same finding.
@@ -1332,6 +1445,9 @@ def _growth_and_returns(notes: dict[str, Any], m: dict[str, Any], fin: dict[str,
             bits.append(f"{_cr(part[0][2])} in the {_part_label(part[0][0])} against {_cr(part[1][2])} a year earlier ({'+' if pg >= 0 else '−'}{_pct(abs(pg) * 100)})")
         g = fyg if fyg is not None else pg
         text = f"{name}: {'; '.join(bits)}."
+        if mkey == "profit" and fy and _not_from_business(fin, fy[0][0]):
+            add("info", gkey, text[:-1] + "; but most of it is a tax credit or one-off, not the business's own earnings.", page)
+            continue
         if g is not None and g >= good_at and (pg is None or pg >= 0):
             add("good", gkey, text, page)
         elif g is not None and g < 0 and mkey == "profit":
@@ -1401,6 +1517,29 @@ def _growth_and_returns(notes: dict[str, Any], m: dict[str, Any], fin: dict[str,
     if de:
         tail = "; for a lender this is the money it lends out" if lender else ""
         add("info", "debt_equity", f"Debt to equity {de[0]} ({de[1]}){tail}.", de[2])
+    gw, ia, nw = m.get("goodwill"), m.get("intangibles"), dict(_fin_fy(fin, "net_worth"))
+    soft: dict[str, Decimal] = {}
+    for r in (gw, ia):
+        for k, _lbl, v in _row(r):
+            if k.startswith("FY"):
+                soft[k] = soft.get(k, Decimal(0)) + v
+    yrs = sorted((k for k in soft if k in nw and nw[k] > 0), reverse=True)
+    if yrs and (gw or ia):
+        y = yrs[0]
+        what = " and ".join(x for x, r in (("goodwill", gw), ("intangible assets", ia)) if r)
+        if soft[y] > nw[y]:
+            add("amber", "intangibles_over_networth", f"{what.capitalize()} of {_cr(soft[y])} are more than the net worth of {_cr(nw[y])} (FY{y[4:]}): "
+                f"most of the book value rests on past acquisitions and brands, not hard assets.", (gw or ia or {}).get("page"))
+
+
+def _not_from_business(fin: dict[str, Any], fy_key: str) -> bool:
+    """True when a year's profit after tax is mostly not the business's own: a loss before one-off items and tax, or a tax credit of 30% of the profit or more."""
+    pat = _fin_vals(fin, "pat").get(fy_key)
+    core = _fin_vals(fin, "pbt_core").get(fy_key)
+    tax = _fin_vals(fin, "tax_total").get(fy_key)
+    if pat is None or pat <= 0:
+        return False
+    return (core is not None and core < 0) or (tax is not None and tax < 0 and -tax >= pat * Decimal("0.3"))
 
 
 def is_lender(notes: dict[str, Any] | None) -> bool:

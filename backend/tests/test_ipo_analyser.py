@@ -1351,6 +1351,27 @@ def test_reads_cut_off_by_a_restart_go_back_in_the_queue(test_engine):  # noqa: 
         assert SV.requeue_interrupted_reads(db) >= 1
         db.refresh(doc)
         assert doc.status == "pending" and doc.error is None
+        other = IpoDocument(issue_id=i.id, kind="drhp", url="https://nsearchives.nseindia.com/content/ipo/REQUEUEFIX2.zip", status="reading",
+                            error="reader:another-container:12", fetched_at=now)
+        db.add(other)
+        db.commit()
+        SV.requeue_interrupted_reads(db)                                       # a re-read run by hand in another container is left to finish
+        db.refresh(other)
+        assert other.status == "reading"
+
+
+def test_a_document_being_read_elsewhere_is_not_read_twice(test_engine):  # noqa: F811
+    from app.models.ipo import IpoDocument
+    now = datetime.now(timezone.utc)
+    with Session(test_engine) as db:
+        i = store.upsert_issue(db, {"symbol": "BUSYFIX", "company_name": "Busy Fixture Limited", "status": "open"}, source="t", now=now)
+        doc = IpoDocument(issue_id=i.id, kind="rhp", url="https://nsearchives.nseindia.com/content/ipo/BUSYFIX.zip", status="reading",
+                          error="reader:another-container:12", fetched_at=now - timedelta(minutes=10))
+        db.add(doc)
+        db.commit()
+        assert SV.read_document(db, None, doc, now=now) == "busy"              # type: ignore[arg-type]
+        db.refresh(doc)
+        assert doc.status == "reading" and doc.error == "reader:another-container:12"
 
 
 def test_document_text_returns_the_pages_the_reader_saw(test_engine, tmp_path, monkeypatch):  # noqa: F811
@@ -1374,7 +1395,7 @@ def test_document_text_returns_the_pages_the_reader_saw(test_engine, tmp_path, m
 
 def test_document_summary_shows_the_latest_year_with_pages_and_peers():
     from app.models.ipo import IpoDocument
-    doc = IpoDocument(kind="rhp", url="u", status="reading", pages=540)
+    doc = IpoDocument(kind="rhp", url="u", status="reading", pages=540, fetched_at=datetime.now(timezone.utc) - timedelta(minutes=5))
     an = IpoDocumentAnalysis(reader_version=D.READER_VERSION, built_at=datetime(2026, 12, 13, tzinfo=timezone.utc), ai_model="m", flags=[], sections={},
                              answers={"business_summary": {"summary": "Makes fixture widgets.", "page": 140, "verified": True},
                                       "objects_summary": {"summary": "Not checked.", "page": 95, "verified": False}},
@@ -1384,6 +1405,11 @@ def test_document_summary_shows_the_latest_year_with_pages_and_peers():
                                                    {"name": "Issuer", "is_company": True, "pe": None}]})
     s = SV.document_summary(None, None, (doc, an))   # type: ignore[arg-type]
     assert s["rereading"] is True and s["latest_year"] == "FY2026"
+    doc.fetched_at = datetime.now(timezone.utc) - timedelta(hours=3)             # a read that stopped long ago no longer shows as being read
+    assert SV.document_summary(None, None, (doc, an))["rereading"] is False   # type: ignore[arg-type]
+    assert SV.shown_status(doc, an) == "read" and SV.shown_status(doc, None) == "failed"
+    doc.fetched_at, an.built_at = datetime.now(timezone.utc) - timedelta(minutes=5), datetime.now(timezone.utc)  # the reading shown came after the mark
+    assert SV.document_summary(None, None, (doc, an))["rereading"] is False   # type: ignore[arg-type]
     assert s["figures"]["revenue"] == {"value": "500", "page": 2, "unit": "crore", "by": "gemini", "disagreement": None}
     assert s["business"]["page"] == 140 and s["objects"] is None                # unverified answers are left out
     assert s["peer_pe_median"] == 45.0 and s["peers_with_pe"] == 2 and [p["name"] for p in s["peers"]] == ["Alpha Peer", "Beta Peer"]

@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
+import socket
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -13,11 +15,11 @@ from typing import Any
 from uuid import UUID
 
 import pandas as pd
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session, defer
 
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
-from app.research.ipo import DISCLAIMER, allotment, bidphase as BP, documents as D, extract as EX, quality as QL, model as M, notes as N, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
+from app.research.ipo import DISCLAIMER, ai as AI, allotment, bidphase as BP, documents as D, extract as EX, quality as QL, model as M, notes as N, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
 from app.research.ipo.config import DEFAULT, IpoConfig
 from app.services.nse_data import NseBlocked, NseDocumentUnavailable, PoliteNse
 
@@ -232,20 +234,62 @@ def refresh_open_details(db: Session, c: PoliteNse, *, now: datetime | None = No
     return out
 
 
+READER_MARK = f"reader:{socket.gethostname()}:{os.getpid()}"   # kept on a document while this process reads it, so a restart only re-queues its own reads
 READ_RETRY_AFTER = timedelta(hours=12)     # a live issue's document that could not be read is tried again after this
 READ_STUCK_AFTER = timedelta(hours=1)      # a read still marked "reading" this long after it started never finished (the server stopped it or ran out of memory)
 OPEN_RETRY_AFTER = timedelta(hours=2)      # an open issue's document that could not be read is tried again sooner: bidding lasts only three days
 
 
-def read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime | None = None, use_ai: bool = True, ai_call: Any = None) -> str:
+def reading_now(doc: IpoDocument, an: IpoDocumentAnalysis | None = None, *, now: datetime | None = None) -> bool:
+    """True only while a read of the document is really going on: marked "reading", started less than READ_STUCK_AFTER ago, and started after the reading
+    shown (a "reading" mark left behind by a read that was stopped, or that a second process finished, no longer shows the document as being read)."""
+    if doc.status != "reading" or doc.fetched_at is None:
+        return False
+    now = now or datetime.now(timezone.utc)
+    started = doc.fetched_at if doc.fetched_at.tzinfo else doc.fetched_at.replace(tzinfo=timezone.utc)
+    if started < now - READ_STUCK_AFTER:
+        return False
+    if an is not None and an.reader_version == D.READER_VERSION and an.built_at is not None:
+        built = an.built_at if an.built_at.tzinfo else an.built_at.replace(tzinfo=timezone.utc)
+        return built < started
+    return True
+
+
+def shown_status(doc: IpoDocument, an: IpoDocumentAnalysis | None = None, *, now: datetime | None = None) -> str:
+    """The document's status as the page shows it: a stale "reading" mark shows as "read" when a reading is kept, else as "failed"."""
+    if doc.status != "reading" or reading_now(doc, an, now=now):
+        return doc.status
+    return "read" if an is not None else "failed"
+
+
+def read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime | None = None, use_ai: bool = True, ai_call: Any = None,
+                  force: bool = False) -> str:
     """Downloads and reads one document. Returns its new status. Marked "reading" first, so a read that never finishes shows as such; any failure is recorded on
-    the document with its reason (one bad document never stops the queue). Only NSE blocking stops the run, and puts the document back in the queue."""
+    the document with its reason (one bad document never stops the queue). Only NSE blocking stops the run, and puts the document back in the queue.
+    A document another process started reading less than READ_STUCK_AFTER ago is left to that read ("busy"), unless ``force`` (a read asked for by hand)."""
     now = now or datetime.now(timezone.utc)
     doc_id = doc.id
-    doc.status, doc.error, doc.fetched_at = "reading", None, now
-    db.commit()
+    if not force:
+        claimed = db.execute(update(IpoDocument).where(IpoDocument.id == doc_id, or_(IpoDocument.status != "reading", IpoDocument.fetched_at.is_(None),
+                                                                                     IpoDocument.fetched_at < now - READ_STUCK_AFTER))
+                             .values(status="reading", error=READER_MARK, fetched_at=now).execution_options(synchronize_session=False))
+        db.commit()
+        if claimed.rowcount == 0:
+            logger.info("ipo_document_read_skipped kind=%s reason=busy", doc.kind)
+            return "busy"
+        db.refresh(doc)
+    else:
+        doc.status, doc.error, doc.fetched_at = "reading", READER_MARK, now
+        db.commit()
     try:
         return _read_document(db, c, doc, now=now, use_ai=use_ai, ai_call=ai_call)
+    except (KeyboardInterrupt, SystemExit):
+        db.rollback()
+        again = db.get(IpoDocument, doc_id)
+        if again is not None and again.status == "reading":
+            again.status, again.error = "failed", "The read was stopped before it finished."
+            db.commit()
+        raise
     except NseBlocked:
         db.rollback()
         again = db.get(IpoDocument, doc_id)
@@ -262,6 +306,14 @@ def read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime 
         again.status, again.error, again.fetched_at = "failed", f"{type(exc).__name__}: {str(exc)[:200]}", now
         db.commit()
         return "failed"
+
+
+def _code_gaps(fin: dict[str, Any]) -> bool:
+    """True when the code reader missed one of the main restated rows, or a year that its other rows have."""
+    if any(k not in fin for k in reader.FIN_ROWS):
+        return True
+    years = {p for r in fin.values() for p in (r.get("values") or {}) if p.startswith("FY")}
+    return any(not years <= {p for p, v in (fin[k].get("values") or {}).items() if v is not None} for k in reader.FIN_ROWS)
 
 
 def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime, use_ai: bool, ai_call: Any) -> str:
@@ -299,9 +351,12 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         db.commit()
         return doc.status
     got = D.read(pages, price_high=issue.price_high if issue else None, company_name=issue.company_name if issue else None)
+    AI.reset_used()
     answers, ai_model = reader.ask(pages, got["sections"], call=ai_call) if use_ai else ({}, None)
-    if use_ai:
-        pulled = EX.financials(pages, got["sections"], call=ai_call)      # Gemini copies the restated table; each figure checked on its page by code
+    if use_ai and _code_gaps(got["facts"]["financials"]):
+        # the code reader goes first; only when it missed a row or a year does an AI reader copy the restated table, and each figure it gives is checked on
+        # its page by code and kept only where the code has no figure of its own (cross_check_financials)
+        pulled = EX.financials(pages, got["sections"], call=ai_call)
         if pulled:
             got["facts"]["financials"] = D._consistent(D.cross_check_financials(got["facts"]["financials"], pulled))
         peer_rows = EX.peers(pages, got["sections"], call=ai_call)
@@ -312,6 +367,8 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         extra = reader.ask_financials(pages, got["sections"], missing, call=ai_call)
         if extra:
             got["facts"]["financials"].update(extra)
+    if use_ai and ai_call is None and AI.used_label():
+        ai_model = AI.used_label()
     got["facts"]["derived"] = D.derived(got["facts"], price_high=issue.price_high if issue else None)
     try:
         got["facts"]["notes"] = N.read(pages, got["sections"])
@@ -332,6 +389,10 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
     if issue is not None and issue.fresh_cr is None and fresh.get("value"):
         issue.fresh_cr = Decimal(fresh["value"])
         issue.sources = {**(issue.sources or {}), "fresh_cr": {"source": f"{doc.kind} page {fresh.get('page')}", "at": now.isoformat(timespec="seconds")}}
+    only_new = (got["facts"].get("offer") or {}).get("fresh_only") or {}
+    if issue is not None and issue.ofs_cr is None and only_new.get("value"):     # no one is selling: the whole issue is new shares
+        issue.ofs_cr = Decimal(0)
+        issue.sources = {**(issue.sources or {}), "ofs_cr": {"source": f"{doc.kind} page {only_new.get('page')} (fresh issue only)", "at": now.isoformat(timespec="seconds")}}
     doc.status, doc.error = "read", None
     db.commit()
     return doc.status
@@ -368,7 +429,7 @@ def reread(db: Session, c: PoliteNse, symbol: str, *, now: datetime | None = Non
     out = []
     docs = sorted(db.scalars(select(IpoDocument).where(IpoDocument.issue_id == issue.id, IpoDocument.kind.in_(tuple(KIND_ORDER)))), key=lambda d: KIND_ORDER.get(d.kind, 9))
     for doc in docs:
-        status = read_document(db, c, doc, now=now, use_ai=use_ai)
+        status = read_document(db, c, doc, now=now, use_ai=use_ai, force=True)
         row = db.scalar(select(IpoDocumentAnalysis).where(IpoDocumentAnalysis.document_id == doc.id, IpoDocumentAnalysis.reader_version == D.READER_VERSION))
         ans = (row.answers if row else {}) or {}
         out.append({"kind": doc.kind, "status": status, "error": doc.error, "pages": doc.pages,
@@ -407,10 +468,14 @@ def _text_dirs() -> list[str]:
 
 
 def requeue_interrupted_reads(db: Session) -> int:
-    """At start-up no read can be running yet, so a document still marked "reading" was cut off by the restart (a deploy): it goes back in the queue at once,
-    instead of waiting for READ_STUCK_AFTER and then the retry delay."""
+    """At start-up this process reads nothing yet, so a document marked "reading" by this same server (or with no mark, from before marks were kept) was cut off
+    by the restart (a deploy): it goes back in the queue at once, instead of waiting for READ_STUCK_AFTER and then the retry delay. A read that another process
+    is running (a re-read by hand on the server) keeps its mark, so the restart never starts a second read of the same document."""
+    host = f"reader:{socket.gethostname()}:"
     n = 0
     for doc in db.scalars(select(IpoDocument).where(IpoDocument.status == "reading")):
+        if doc.error and doc.error.startswith("reader:") and not doc.error.startswith(host):
+            continue
         doc.status, doc.error = "pending", None
         n += 1
     if n:
@@ -522,7 +587,8 @@ def read_pending_documents(db: Session, c: PoliteNse, *, limit: int = 3, now: da
         todo += [d for d in db.scalars(q) if d.id not in live_ids][: limit - len(todo)]
     for doc in todo:
         status = read_document(db, c, doc, now=now)
-        out["read" if status == "read" else "failed"] += 1
+        if status != "busy":
+            out["read" if status == "read" else "failed"] += 1
     return out
 
 
@@ -622,6 +688,7 @@ def investor_notes(issue: IpoIssue | None, notes: dict[str, Any] | None, facts: 
         "version": notes.get("version"), "valuation": worked["valuation"], "points": worked["points"],
         "industry_pe": notes.get("industry_pe"), "industry_pb": notes.get("industry_pb"), "nav": notes.get("nav"), "waca": notes.get("waca") or {},
         "sellers": notes.get("selling_costs") or [], "kpis": notes.get("kpi_table") or [], "litigation": lit or None, "risks": notes.get("risks"),
+        "fresh_only": bool(((facts.get("offer") or {}).get("fresh_only") or {}).get("value")),
     }
 
 
@@ -647,7 +714,7 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
     med, n, pe_from = peer_pe_for(db, issue, an)
     checked = sum(len(r.get("values") or {}) for r in fin.values()) + sum(1 for p in facts.get("peer_table") or [] for k in ("pe", "eps_diluted", "ronw") if p.get(k))
     return {
-        "kind": d_.kind, "pages": d_.pages, "built_at": an.built_at.isoformat(), "reader": an.reader_version, "rereading": d_.status == "reading",
+        "kind": d_.kind, "pages": d_.pages, "built_at": an.built_at.isoformat(), "reader": an.reader_version, "rereading": reading_now(d_, an),
         "business": said("business_summary"), "objects": said("objects_summary"), "top_risks": said("top_risks"), "promoter_holding": said("promoter_holding"),
         "latest_year": latest, "figures": figures,
         "revenue_cagr_pct": der.get("revenue_cagr_pct"), "revenue_cagr_years": der.get("revenue_cagr_years"), "pat_margin_pct": der.get("pat_margin_pct"),
@@ -1091,7 +1158,10 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
     card["by_day"] = [{"day": d, **(_cats_view(s) or {})} for d, s in sorted(by_day.items())]
     card["timeline"] = [{"what": w, "date": d.isoformat()} for w, d in (("Bidding opens", issue.open_date), ("Bidding closes", issue.close_date), ("Listing", issue.listing_date)) if d]
     docs = list(db.scalars(select(IpoDocument).where(IpoDocument.issue_id == issue.id)))
-    card["documents"] = [{"kind": d.kind, "url": d.url, "status": d.status, "pages": d.pages, "error": d.error} for d in docs]
+    kept = {an.document_id: an for an in db.scalars(select(IpoDocumentAnalysis).options(defer(IpoDocumentAnalysis.answers), defer(IpoDocumentAnalysis.facts))
+                                                   .where(IpoDocumentAnalysis.document_id.in_([d.id for d in docs])).order_by(IpoDocumentAnalysis.built_at))} if docs else {}
+    card["documents"] = [{"kind": d.kind, "url": d.url, "status": shown_status(d, kept.get(d.id)), "pages": d.pages,
+                          "error": None if (d.error or "").startswith("reader:") else d.error} for d in docs]
     if a:
         d_, an = a
         facts = {k: v for k, v in (an.facts or {}).items() if k != "peers"}

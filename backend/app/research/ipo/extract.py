@@ -14,8 +14,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from app.config import settings
-from app.research.ipo import documents as D, reader
+from app.research.ipo import ai as AI, documents as D, reader
 
 logger = logging.getLogger(__name__)
 
@@ -137,11 +136,9 @@ def _period_key(period_end: str, months: Any) -> str | None:
 
 
 def _call(payload: dict[str, Any], call: Any) -> dict[str, Any] | None:
-    from app.services import ai_analyst
     for attempt in range(2):
         try:
-            model = ai_analyst.configured_model() or ""
-            body = call(payload) if call is not None else ai_analyst.call_reader_ai(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
+            body = call(payload) if call is not None else AI.call(payload)
             out = json.loads(reader._text_of(body) or "{}")
             return out if isinstance(out, dict) else None
         except Exception as exc:  # noqa: BLE001 - the code reader's rows stand
