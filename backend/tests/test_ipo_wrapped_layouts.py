@@ -70,6 +70,8 @@ def _ai_ready(monkeypatch):
     monkeypatch.setattr(settings, "gemini_api_key", type("S", (), {"get_secret_value": lambda self: "k"})())
     monkeypatch.setattr(settings, "gemini_model", "test-model")
     monkeypatch.setattr(settings, "ipo_ai_min_interval_seconds", 0.0)
+    monkeypatch.setattr(settings, "modelscope_api_key", None)
+    monkeypatch.setattr(settings, "ipo_ai_order", "gemini,modelscope")
     monkeypatch.setattr(ai_analyst, "configured_model", lambda: "test-model")
     AI.reset_used()
     monkeypatch.setattr(AI, "_last_call_at", -1e9)
@@ -128,3 +130,44 @@ def test_a_non_retryable_error_is_raised_immediately(monkeypatch):
     with pytest.raises(AI.AiUnavailable):
         AI.call({})
     assert len(calls) == 1
+
+
+def test_modelscope_answers_when_gemini_still_fails(monkeypatch):
+    from app.config import settings
+    from app.services.ai_analyst import AiAnalysisError
+    _ai_ready(monkeypatch)
+    monkeypatch.setattr(settings, "modelscope_api_key", type("S", (), {"get_secret_value": lambda self: "m"})())
+    monkeypatch.setattr(settings, "modelscope_model", "Qwen/Test-Instruct")
+    monkeypatch.setattr(AI, "_sleep", lambda _s: None)
+    monkeypatch.setattr(ai_analyst, "_call_gemini", lambda *_a: (_ for _ in ()).throw(AiAnalysisError("ai_rate_limited", "quota", 429)))
+    sent = {}
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": '```json\n{"x": 1}\n```'}, "finish_reason": "stop"}]}
+
+    def post(url, json, headers, **_k):
+        sent.update(url=url, body=json, auth=headers["Authorization"])
+        return Resp()
+    monkeypatch.setattr(AI.httpx, "post", post)
+    payload = {"systemInstruction": {"parts": [{"text": "Read."}]}, "contents": [{"parts": [{"text": "page 3 text"}]}],
+               "generationConfig": {"temperature": 0, "responseSchema": {"type": "OBJECT", "properties": {"x": {"type": "NUMBER", "nullable": True}}}}}
+    body = AI.call(payload)
+    assert body["candidates"][0]["content"]["parts"][0]["text"] == '{"x": 1}'
+    assert body["candidates"][0]["finishReason"] == "STOP"
+    assert sent["url"].endswith("/chat/completions") and sent["auth"] == "Bearer m"
+    system = sent["body"]["messages"][0]["content"]
+    assert "JSON schema" in system and '"type":["number","null"]' in system and "enable_thinking" not in sent["body"]
+    assert sent["body"]["messages"][1]["content"] == "page 3 text"
+    assert AI.used_label() == "modelscope:Qwen/Test-Instruct"
+
+
+def test_no_provider_is_asked_when_none_is_set_up(monkeypatch):
+    from app.config import settings
+    _ai_ready(monkeypatch)
+    monkeypatch.setattr(settings, "gemini_api_key", None)
+    assert AI.providers() == [] and not AI.available()
+    with pytest.raises(AI.AiUnavailable):
+        AI.call({})

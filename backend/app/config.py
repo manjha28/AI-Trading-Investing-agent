@@ -274,6 +274,11 @@ class Settings(BaseSettings):
     # IPO document reader only (app/research/ipo/ai.py): the minimum gap enforced between calls, so a read's many
     # sequential questions do not burst past Gemini's shared per-minute quota and get rate-limited mid-read.
     ipo_ai_min_interval_seconds: float = Field(default=4.5, ge=0, le=60)
+    modelscope_api_key: SecretStr | None = None                     # IPO reader: second AI reader after Gemini (MODELSCOPE_API_KEY, set only in the server's .env)
+    modelscope_model: str = "Qwen/Qwen3-235B-A22B-Instruct-2507"
+    modelscope_base_url: str = "https://api-inference.modelscope.cn/v1"
+    modelscope_timeout_seconds: int = Field(default=120, ge=5, le=600)
+    ipo_ai_order: str = "gemini,modelscope"                         # IPO reader: AI providers in the order tried; the next is asked when one still fails after retrying
     # Authorised fundamentals feed (e.g. a licensed vendor). OFF by default; Screener.in has no authorised automated access.
     fundamentals_feed_enabled: bool = False
     fundamentals_feed_base_url: str | None = None
