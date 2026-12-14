@@ -103,3 +103,22 @@ class IpoOutcome(Base):
     withdrawn: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False)               # dhan (daily candles); never estimated
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class IpoMlForecast(Base):
+    """The model's listing call for one mainboard issue, written once its final bids are in and before it lists (migration 0093), then scored against the listing.
+    The 'ML GMP' is the expected listing-day gain times the issue price: what the model expects one share to gain, in rupees. It is a forward test, never advice."""
+    __tablename__ = "ipo_ml_forecasts"
+
+    issue_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("ipo_issues.id", ondelete="CASCADE"), primary_key=True)
+    made_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    bids_taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    model_version: Mapped[str | None] = mapped_column(String(32))
+    model_state: Mapped[str] = mapped_column(String(16), nullable=False)            # passed | learning: the model's state when the call was made
+    p_higher: Mapped[float] = mapped_column(Float, nullable=False)
+    expected_gain_pct: Mapped[float] = mapped_column(Float, nullable=False)          # listing-day close against the issue price, as the model was trained
+    issue_price: Mapped[Decimal] = mapped_column(Numeric(24, 4), nullable=False)
+    gmp_rs: Mapped[Decimal] = mapped_column(Numeric(24, 4), nullable=False)          # expected_gain_pct / 100 x issue_price
+    actual_gain_open_pct: Mapped[float | None] = mapped_column(Float)
+    actual_gain_close_pct: Mapped[float | None] = mapped_column(Float)
+    scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

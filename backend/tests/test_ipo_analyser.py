@@ -318,10 +318,10 @@ def test_calendar_and_bid_snapshot_cycle(test_engine, tmp_path):  # noqa: F811
     with Session(test_engine) as db:
         assert SV.refresh_calendar(db, c, now=now) == {"current": 2, "upcoming": 0, "unrecognised": 0}
         got = SV.snapshot_open(db, c, now=now)
-        assert got["read"] == 1                                   # the SME issue is not read
+        assert got["read"] == 2                                   # the NSE SME issue's bids are read too
         issue = db.query(IpoIssue).filter_by(symbol="TESTCO").one()
         assert issue.status == "open" and issue.price_high == Decimal("210")
-        snap = db.query(IpoSubscriptionSnapshot).one()
+        snap = db.query(IpoSubscriptionSnapshot).filter_by(issue_id=issue.id).one()
         assert snap.categories["qib"]["times"] == 45.0 and snap.is_final is False
         assert SV.snapshot_open(db, c, now=now)["read"] == 0      # the same reading is not stored twice
         issue.lot_size = 70
@@ -722,7 +722,7 @@ def test_each_layer_carries_the_points_it_can_give_so_the_page_can_draw_the_weig
     assert out["thresholds"] == {"apply_small": 1, "apply": 3}
 
 
-def test_upcoming_lists_the_next_ten_days_marks_sme_and_shows_layers_before_bids(test_engine):  # noqa: F811
+def test_upcoming_lists_the_next_ten_days_sme_has_its_own_list_and_layers_show_before_bids(test_engine):  # noqa: F811
     now = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
     with Session(test_engine) as db:
         store.upsert_issue(db, {"symbol": "SOONFIX", "company_name": "Soonfix Ltd", "status": "upcoming", "open_date": date(2026, 12, 17),
@@ -733,8 +733,10 @@ def test_upcoming_lists_the_next_ten_days_marks_sme_and_shows_layers_before_bids
         db.commit()
         body = SV.page(db, now=now)
         up = {c["symbol"]: c for c in body["groups"]["upcoming"]}
-        assert set(up) == {"SOONFIX", "SMEUP"} and body["totals"]["upcoming_later"] == 1 and body["totals"]["upcoming_days"] == 10
-        assert up["SMEUP"]["board"] == "sme" and up["SMEUP"]["verdict"]["held_reason"] == "SME issues are not analysed."
+        assert set(up) == {"SOONFIX"} and body["totals"]["upcoming_later"] == 1 and body["totals"]["upcoming_days"] == 10
+        sme = {c["symbol"]: c for c in body["groups"]["sme"]}
+        assert set(sme) == {"SMEUP"} and body["totals"]["sme"] == 1
+        assert sme["SMEUP"]["board"] == "sme" and sme["SMEUP"]["verdict"]["held_reason"].startswith("SME issue:") and sme["SMEUP"]["verdict"]["decision"] is None
         v = up["SOONFIX"]["verdict"]
         assert v["held_reason"].startswith("No category bids yet") and v["decision"] is None
         layers = {x["key"]: x for x in v["layers"]}
@@ -1589,3 +1591,35 @@ def test_pe_on_the_shares_after_the_issue_counts_the_fresh_shares():
     assert D.derived(sold_only, price_high=Decimal("222"))["issue_pe_post"] == 59.7
     unknown = {**facts, "offer": {"fresh_issue_cr": {"value": None, "page": 2}}}
     assert "issue_pe_post" not in D.derived(unknown, price_high=Decimal("222"))
+
+
+def test_ml_gmp_is_written_before_listing_and_scored_after(test_engine):  # noqa: F811
+    """TEST FIXTURE: a made-up issue and a made-up model document. The call is written once the final bids are in, never twice, and scored on the listing."""
+    from app.research.ipo import forward as FWD
+    from app.models.ipo import IpoMlForecast
+    now = datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        i = store.upsert_issue(db, {"symbol": "GMPFIX", "company_name": "Gmpfix Ltd", "status": "closed", "open_date": date(2026, 12, 9),
+                                    "close_date": date(2026, 12, 11), "price_high": Decimal("200")}, source="t", now=now)
+        db.add(IpoSubscriptionSnapshot(issue_id=i.id, taken_at=now, fetched_at=now, is_final=True, source="t",
+                                       categories={"qib": {"times": 40.0}, "nii": {"times": 20.0}, "retail": {"times": 8.0}, "total": {"times": 21.0}}))
+        db.commit()
+        fake = {"state": "learning", "version": "test"}
+        import app.research.ipo.model as Mod
+        real = Mod.score
+        Mod.score = lambda doc, feats: {"p_higher": 0.8, "expected_gain_pct": 12.5}
+        try:
+            assert FWD.record(db, now=now, doc=fake) == 1
+            assert FWD.record(db, now=now, doc=fake) == 0            # written once
+        finally:
+            Mod.score = real
+        f = db.get(IpoMlForecast, i.id)
+        assert f.gmp_rs == Decimal("25.00") and f.model_state == "learning"
+        assert FWD.score(db, now=now) == 0                           # not listed yet
+        i.status, i.listing_date = "listed", date(2026, 12, 16)
+        db.add(IpoOutcome(issue_id=i.id, listing_date=i.listing_date, gain_open_pct=8.0, gain_close_pct=5.0, withdrawn=False, source="dhan_nse", recorded_at=now))
+        db.commit()
+        assert FWD.score(db, now=now) == 1
+        s = FWD.summary(db)
+        assert s["made"] == 1 and s["scored"] == 1 and s["direction_right_pct"] == 100.0 and s["avg_miss_pct"] == 7.5 and s["avg_miss_rs"] == 15.0
+        assert s["recent"][0]["actual_rs"] == 10.0

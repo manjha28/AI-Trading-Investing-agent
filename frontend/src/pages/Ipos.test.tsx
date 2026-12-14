@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock, WeightChart, allotmentText, Results, ReadingLine, periodLabel } from './Ipos';
+import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock, WeightChart, allotmentText, Results, ReadingLine, periodLabel, ForwardPanel } from './Ipos';
 
 const mockApi = vi.hoisted(() => vi.fn());
 vi.mock('../api', () => ({ apiRequest: mockApi }));
@@ -173,15 +173,27 @@ describe('IPOs page', () => {
     expect(screen.getByText(/Only 1 of these listed in the past year\. No listing between 12 Jan 2023 and/)).toBeTruthy();
   });
 
-  it('lists issues opening in the next ten days, labels SME ones and says how many open later', async () => {
-    const sme = { ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000005', symbol: 'SMEFIX', status: 'upcoming', board: 'sme', subscription: null, verdict: null };
-    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, upcoming: [sme] }, totals: { upcoming_days: 10, upcoming_later: 3 } });
+  it('lists issues opening in the next ten days and says how many open later', async () => {
+    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, upcoming: [{ ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000007', symbol: 'SOONFIX', status: 'upcoming', subscription: null, verdict: null }] }, totals: { upcoming_days: 10, upcoming_later: 3 } });
     render(<IposPage />);
     await screen.findByRole('article', { name: 'TESTCO IPO' });
     fireEvent.click(screen.getByRole('tab', { name: /Upcoming/ }));
     expect(screen.getByText('Opening in the next 10 days')).toBeTruthy();
-    expect(screen.getByText('SME (not analysed)')).toBeTruthy();
     expect(screen.getByText(/3 more on NSE's list open later/)).toBeTruthy();
+  });
+
+  it('shows NSE SME issues on their own tab: live ones as cards without Apply or Skip, upcoming ones as a list', async () => {
+    const held = { ...openIssue.verdict, held_reason: 'SME issue: the bids and the offer document points are shown, but there is no Apply or Skip.', decision: null, score: null };
+    const live = { ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000005', symbol: 'SMEFIX', board: 'sme', verdict: held };
+    const soon = { ...openIssue, id: 'b1d8a6f0-0000-4000-8000-000000000008', symbol: 'SMESOON', board: 'sme', status: 'upcoming', subscription: null, verdict: null };
+    mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, sme: [live, soon] } });
+    render(<IposPage />);
+    await screen.findByRole('article', { name: 'TESTCO IPO' });
+    fireEvent.click(screen.getByRole('tab', { name: /SME/ }));
+    const card = screen.getByRole('article', { name: 'SMEFIX IPO' });
+    expect(within(card).getByText('NSE SME')).toBeTruthy();
+    expect(within(card).getByText(/no Apply or Skip/)).toBeTruthy();
+    expect(screen.getByText('SMESOON')).toBeTruthy();
   });
 
   it('says where an unread offer document stands: queued, or why it could not be read and when it is tried again', async () => {
@@ -354,5 +366,17 @@ describe('InvestorNotes', () => {
     const { InvestorNotes } = await import('./Ipos');
     const { container } = render(<InvestorNotes n={null} />);
     expect(container.textContent).toBe('');
+  });
+
+  it('shows the ML GMP forward test as a record: calls before listing and how each listed', () => {
+    render(<ForwardPanel f={{ made: 2, scored: 1, min_to_trust: 30, direction_right_pct: 100, avg_miss_pct: 7.5, avg_miss_rs: 15,
+      recent: [{ symbol: 'GMPFIX', company_name: 'Gmpfix Ltd', made_at: '2026-12-11T15:00:00+00:00', model_state: 'learning', issue_price: 200, gmp_rs: 25, expected_gain_pct: 12.5, p_higher: 0.8,
+        actual_gain_close_pct: 5, actual_gain_open_pct: 8, actual_rs: 10 },
+      { symbol: 'NEWFIX', company_name: 'Newfix Ltd', made_at: '2026-12-12T15:00:00+00:00', model_state: 'learning', issue_price: 100, gmp_rs: -3, expected_gain_pct: -3, p_higher: 0.4,
+        actual_gain_close_pct: null, actual_gain_open_pct: null, actual_rs: null }] }} />);
+    expect(screen.getByText('2 calls made · 1 scored on listing')).toBeTruthy();
+    expect(screen.getByText('29 more listings before it is judged')).toBeTruthy();
+    expect(screen.getByText('₹25')).toBeTruthy();
+    expect(screen.getByText('not listed yet')).toBeTruthy();
   });
 });

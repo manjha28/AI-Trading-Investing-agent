@@ -1236,5 +1236,5 @@ from app.models.forward_record import ForwardRecordReport  # noqa: F401
 from app.models.delivery import DeliveryPercentage  # noqa: F401
 from app.models.dhan_daily_realised import DhanDailyRealised  # noqa: F401,E402
 from app.models.computed_board import ComputedBoard  # noqa: F401,E402
-from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot  # noqa: F401,E402
+from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoMlForecast, IpoOutcome, IpoSubscriptionSnapshot  # noqa: F401,E402
 from app.models.buy_band_alert import BuyBandAlert  # noqa: F401,E402

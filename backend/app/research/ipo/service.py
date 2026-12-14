@@ -15,7 +15,7 @@ from typing import Any
 from uuid import UUID
 
 import pandas as pd
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session, defer
 
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
@@ -25,6 +25,9 @@ from app.services.nse_data import NseBlocked, NseDocumentUnavailable, PoliteNse
 
 logger = logging.getLogger(__name__)
 IST = store.IST
+BOARDS_READ = ("mainboard", "sme")    # NSE's own SME platform (Emerge) is read like the mainboard: dates, bids and the offer document
+SME_HELD = ("SME issue: the bids and the offer document's points are shown, but there is no Apply or Skip, because the verdict's thresholds and the model are "
+            "built on mainboard listings, and SME bids and listings behave differently (small issues, one lot is a large sum, a market maker on the book).")
 DOC_PREFERENCE = ("rhp", "prospectus", "drhp")
 
 
@@ -66,11 +69,11 @@ def _categories_from(data: Any) -> dict[str, dict[str, Any]] | None:
 
 
 def snapshot_open(db: Session, c: PoliteNse, *, now: datetime | None = None) -> dict[str, Any]:
-    """One reading of the category bids of every open mainboard issue (and the closing reading of one that closed today or yesterday)."""
+    """One reading of the category bids of every open mainboard or NSE SME issue (and the closing reading of one that closed today or yesterday)."""
     now = now or datetime.now(timezone.utc)
     local = now_ist(now)
     out: dict[str, Any] = {"read": 0, "unrecognised": [], "final": 0}
-    q = select(IpoIssue).where(IpoIssue.board == "mainboard", IpoIssue.symbol.is_not(None), IpoIssue.status.in_(("open", "closed")),
+    q = select(IpoIssue).where(IpoIssue.board.in_(BOARDS_READ), IpoIssue.symbol.is_not(None), IpoIssue.status.in_(("open", "closed")),
                                IpoIssue.close_date >= local.date() - timedelta(days=4))
     for issue in db.scalars(q):
         after_close = issue.close_date is not None and (local.date() > issue.close_date or (local.date() == issue.close_date and local.time() >= time(17, 30)))
@@ -205,12 +208,12 @@ def apply_detail(issue: IpoIssue, data: Any, *, now: datetime) -> list[str]:
 
 
 def refresh_open_details(db: Session, c: PoliteNse, *, now: datetime | None = None) -> dict[str, Any]:
-    """For every open, upcoming or just-closed mainboard issue: its NSE issue page, which holds the bid lot, the issue size text, the offer documents and the latest
+    """For every open, upcoming or just-closed mainboard or NSE SME issue: its NSE issue page, which holds the bid lot, the issue size text, the offer documents and the latest
     consolidated category bids with NSE's own update time. Works on any day: on a weekend it stores Friday's closing reading, stamped with NSE's time, once."""
     now = now or datetime.now(timezone.utc)
     local = now_ist(now)
     out: dict[str, Any] = {"issues": 0, "filled": 0, "bids": 0, "documents": 0}
-    q = select(IpoIssue).where(IpoIssue.board == "mainboard", IpoIssue.symbol.is_not(None),
+    q = select(IpoIssue).where(IpoIssue.board.in_(BOARDS_READ), IpoIssue.symbol.is_not(None),
                                or_(IpoIssue.status.in_(("open", "upcoming")), and_(IpoIssue.status == "closed", IpoIssue.close_date >= local.date() - timedelta(days=4))))
     for issue in list(db.scalars(q)):
         try:
@@ -551,7 +554,8 @@ def _live_filter(today: date) -> Any:
 
 
 def live_document_queue(db: Session, *, now: datetime | None = None) -> list[IpoDocument]:
-    """Offer documents of live mainboard issues waiting to be read, in reading order: open issues first, then just-closed, then upcoming; the red herring
+    """Offer documents of live mainboard and NSE SME issues waiting to be read, in reading order: open issues first, then just-closed, then upcoming, mainboard
+    before SME within each; the red herring
     prospectus or prospectus before a draft (a draft is skipped once the issue has one of those); waiting documents before ones that failed (tried again after
     READ_RETRY_AFTER, or OPEN_RETRY_AFTER while the issue is open)."""
     now = now or datetime.now(timezone.utc)
@@ -562,13 +566,13 @@ def live_document_queue(db: Session, *, now: datetime | None = None) -> list[Ipo
                      and_(IpoIssue.status == "open", IpoDocument.fetched_at < now - OPEN_RETRY_AFTER)))
     current = select(IpoDocumentAnalysis.document_id).where(IpoDocumentAnalysis.reader_version == D.READER_VERSION)
     older = and_(IpoDocument.status == "read", IpoDocument.id.not_in(current))      # read by an older reader: read again (the file is kept, so no new download)
-    q = (select(IpoDocument, IpoIssue.status).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id)
-         .where(IpoIssue.board == "mainboard", _live_filter(today), IpoDocument.kind.in_(tuple(KIND_ORDER)),
+    q = (select(IpoDocument, IpoIssue.status, IpoIssue.board).join(IpoIssue, IpoIssue.id == IpoDocument.issue_id)
+         .where(IpoIssue.board.in_(BOARDS_READ), _live_filter(today), IpoDocument.kind.in_(tuple(KIND_ORDER)),
                 or_(IpoDocument.status == "pending", retry, older),
                 or_(IpoDocument.kind != "drhp", IpoDocument.issue_id.not_in(final))))
     rows = db.execute(q).all()
     rank = {"open": 0, "closed": 1, "upcoming": 2}
-    rows.sort(key=lambda r: (rank.get(r[1], 3), r[0].status not in ("pending", "read"), KIND_ORDER.get(r[0].kind, 9), -(r[0].filed_on or date.min).toordinal()))
+    rows.sort(key=lambda r: (rank.get(r[1], 3), r[2] != "mainboard", r[0].status not in ("pending", "read"), KIND_ORDER.get(r[0].kind, 9), -(r[0].filed_on or date.min).toordinal()))
     return [r[0] for r in rows]
 
 
@@ -880,7 +884,7 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
                            "p_higher": None, "expected_gain_pct": None, "rule": None, "decision": None, "layers": [], "score": None, "score_range": [lo, hi],
                            "thresholds": V.thresholds(cfg), "bid_phase": None, "projection": None, "quality": None}
     if issue.board != "mainboard":
-        out["held_reason"] = "SME issues are not analysed."
+        out["held_reason"] = SME_HELD
         return out
     stale = False
     if snap is None:
@@ -993,17 +997,21 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     lists = {
         "open": list(db.scalars(base.where(or_(IpoIssue.status == "open", and_(IpoIssue.status == "closed", IpoIssue.close_date >= today - timedelta(days=7))))
                                 .order_by(IpoIssue.close_date.asc().nulls_last(), IpoIssue.company_name))),
-        # opening in the next UPCOMING_DAYS days (or dates not announced yet); SME issues are listed too, marked, and get no verdict
-        "upcoming": list(db.scalars(select(IpoIssue).options(defer(IpoIssue.raw)).where(IpoIssue.status == "upcoming", or_(IpoIssue.open_date.is_(None), IpoIssue.open_date <= soon))
-                                    .order_by(IpoIssue.board, IpoIssue.open_date.asc().nulls_last(), IpoIssue.company_name).limit(100))),
+        # opening in the next UPCOMING_DAYS days (or dates not announced yet)
+        "upcoming": list(db.scalars(base.where(IpoIssue.status == "upcoming", or_(IpoIssue.open_date.is_(None), IpoIssue.open_date <= soon))
+                                    .order_by(IpoIssue.open_date.asc().nulls_last(), IpoIssue.company_name).limit(100))),
+        # SME issues (NSE Emerge) taking bids, closed in the last week, or opening soon: bids and the offer document's points, no Apply or Skip
+        "sme": list(db.scalars(select(IpoIssue).options(defer(IpoIssue.raw)).where(IpoIssue.board == "sme", _live_filter(today))
+                               .order_by(case((IpoIssue.status == "open", 0), (IpoIssue.status == "closed", 1), else_=2), IpoIssue.close_date.asc().nulls_last(),
+                                         IpoIssue.open_date.asc().nulls_last(), IpoIssue.company_name).limit(60))),
         "drhp_filed": list(db.scalars(drafts.outerjoin(filed, filed.c.issue_id == IpoIssue.id)
                                       .order_by(filed.c.filed_on.desc().nulls_last(), IpoIssue.updated_at.desc()).limit(DRAFTS_ON_PAGE))),
         "listed": list(db.scalars(base.where(IpoIssue.status.in_(("listed", "withdrawn")))
                                   .order_by(IpoIssue.listing_date.desc().nulls_last(), IpoIssue.open_date.desc().nulls_last()).limit(LISTED_ON_PAGE))),
     }
-    with_bids = [i.id for g in ("open", "upcoming", "listed") for i in lists[g]]
+    with_bids = [i.id for g in ("open", "upcoming", "listed", "sme") for i in lists[g]]
     snaps = latest_snapshots(db, with_bids)
-    for i in lists["open"] + [x for x in lists["upcoming"] if x.board == "mainboard"]:
+    for i in lists["open"] + lists["upcoming"] + lists["sme"]:
         a_ = best_analysis(db, i.id)
         if a_:
             _notes_for(db, a_[0], a_[1], i)           # once per reading: the notes' points are counted among the flags shown on the cards
@@ -1016,28 +1024,29 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = {}
     for g, issues in lists.items():
         groups[g] = [_card(i, snap=snaps.get(i.id), flags=flags.get(i.id), outcome=outs.get(i.id),
-                           verdict=verdict_for(db, i, doc, now=now, snap=snaps.get(i.id), nifty=nifty, mood=mood, pool=pool) if g in {"open", "upcoming"} else None)
+                           verdict=verdict_for(db, i, doc, now=now, snap=snaps.get(i.id), nifty=nifty, mood=mood, pool=pool) if g in {"open", "upcoming", "sme"} else None)
                      for i in issues]
     for card, i in zip(groups["listed"], lists["listed"], strict=True):
         snap = snaps.get(i.id)
         card["bid_source"] = snap.source if snap else None
-    states = document_states(db, [i.id for g in ("open", "upcoming") for i in lists[g] if i.id not in flags], now=now)
-    for g in ("open", "upcoming"):
+    states = document_states(db, [i.id for g in ("open", "upcoming", "sme") for i in lists[g] if i.id not in flags], now=now)
+    for g in ("open", "upcoming", "sme"):
         for card, i in zip(groups[g], lists[g], strict=True):
             card["document"] = states.get(i.id) if i.id not in flags else None
             if i.id in flags:
                 a = best_analysis(db, i.id)
                 card["doc_summary"] = document_summary(db, i, a)
-                if g == "open":
+                if g in {"open", "sme"} and i.status != "upcoming":
                     card["sector"] = SECT.issue_sector(db, i.symbol, i.status, a[1].answers if a else None, a[1].facts if a else None)
     last = db.scalar(select(IpoSubscriptionSnapshot.fetched_at).order_by(IpoSubscriptionSnapshot.fetched_at.desc()).limit(1))
     counts = {g: n for g, n in db.execute(select(IpoIssue.status, func.count()).where(IpoIssue.board == "mainboard").group_by(IpoIssue.status))}
     later = db.scalar(select(func.count()).select_from(IpoIssue).where(IpoIssue.status == "upcoming", IpoIssue.open_date > soon)) or 0
     drafts_total = db.scalar(select(func.count()).select_from(drafts.subquery())) or 0
     unread = db.scalar(select(func.count()).select_from(_pending_drafts().subquery())) or 0
-    return {"groups": groups, "model": model_card(doc),
+    from app.research.ipo import forward as FWD
+    return {"groups": groups, "model": {**model_card(doc), "forward_test": FWD.summary(db)},
             "totals": {"drhp_filed": drafts_total, "listed": counts.get("listed", 0) + counts.get("withdrawn", 0), "upcoming_later": later, "drafts_unread": unread,
-                       "upcoming_days": UPCOMING_DAYS},
+                       "upcoming_days": UPCOMING_DAYS, "sme": len(lists["sme"])},
             "market": mood,
             "sources": {"nse_enabled": _nse_on(), "watch_enabled": _watch_on(), "last_bid_reading": last.isoformat() if last else None, "ai_reader": reader.ai_available()}, "disclaimer": DISCLAIMER}
 

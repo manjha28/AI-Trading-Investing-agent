@@ -1,5 +1,5 @@
 """The IPO watch loop (IPO_WATCH_ENABLED and IPO_NSE_ENABLED): a reading of the category bids every 30 minutes from 9:30 to 17:45 IST on bidding days, and once each
-evening (after 20:00 IST) the calendar, new drafts, documents, closing bids and listing outcomes. Every 3 hours on any day (and soon after a restart) the issue pages of
+evening (after 20:00 IST) the calendar, new drafts, documents, closing bids, listing outcomes and the ML GMP forward test. Every 3 hours on any day (and soon after a restart) the issue pages of
 open and upcoming issues: bid lot, issue size, offer documents and NSE's latest category bids, so a weekend or a restart never leaves the open issues empty; then
 their offer documents in order (open issues, just-closed, upcoming; a failed read is tried again after 12 hours), and only then a few unread drafts (DRHPs). Leader-only (one replica), polite to NSE, and it never stops the app."""
 from __future__ import annotations
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import engine
 from app.models import User
-from app.research.ipo import history, service as SV, sources as S
+from app.research.ipo import forward as FWD, history, service as SV, sources as S
 from app.services.nse_data import NseBlocked
 
 logger = logging.getLogger(__name__)
@@ -75,6 +75,11 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
                 owner = _owner_id(db)
                 if owner is not None:
                     out["outcomes"] = SV.record_outcomes(db, owner, now=now, nse=c)
+                try:                                                  # the ML GMP forward test, after the outcomes; a failure here never repeats the evening
+                    out["ml_gmp"] = {"scored": FWD.score(db, now=now), "made": FWD.record(db, now=now)}
+                except Exception as exc:  # noqa: BLE001
+                    db.rollback()
+                    out["ml_gmp_failed"] = type(exc).__name__
                 _state["evening_done"] = local.date()
         except NseBlocked as exc:
             out["stopped"] = str(exc)[:160]

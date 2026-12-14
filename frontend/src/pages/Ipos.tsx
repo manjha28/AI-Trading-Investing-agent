@@ -49,10 +49,13 @@ type DocState = { state: 'none' | 'queued' | 'reading' | 'failed' | 'unavailable
 type YearTest = { year: number; status: string; train_rows: number; test_rows: number; auc?: number; rule_auc?: number; base_rate?: number; apply_picks?: number;
   apply_hit_rate?: number | null; apply_mean_gain_pct?: number | null; all_mean_gain_pct?: number; passed?: boolean };
 type ModelCard = { state: string; reason?: string | null; version?: string; built_at?: string; rows?: number; listed_higher?: number; data_range?: { from: string; to: string } | null;
-  validation: { years: YearTest[]; passed: boolean; reason: string | null } | null; weights?: { feature: string; weight: number }[] | null };
-type PageResp = { groups: Record<'open' | 'upcoming' | 'drhp_filed' | 'listed', IpoCard[]>; model: ModelCard;
+  validation: { years: YearTest[]; passed: boolean; reason: string | null } | null; weights?: { feature: string; weight: number }[] | null; forward_test?: ForwardTest | null };
+export type ForwardTest = { made: number; scored: number; min_to_trust: number; direction_right_pct: number | null; avg_miss_pct: number | null; avg_miss_rs: number | null;
+  recent: { symbol: string | null; company_name: string; made_at: string; model_state: string; issue_price: number; gmp_rs: number; expected_gain_pct: number; p_higher: number;
+    actual_gain_close_pct: number | null; actual_gain_open_pct: number | null; actual_rs: number | null }[] };
+type PageResp = { groups: Record<'open' | 'upcoming' | 'drhp_filed' | 'listed', IpoCard[]> & { sme?: IpoCard[] }; model: ModelCard;
   sources: { nse_enabled: boolean; watch_enabled?: boolean; last_bid_reading: string | null; ai_reader: boolean }; disclaimer: string;
-  totals?: { drhp_filed: number; listed: number; upcoming_later?: number; drafts_unread?: number; upcoming_days?: number };
+  totals?: { drhp_filed: number; listed: number; upcoming_later?: number; drafts_unread?: number; upcoming_days?: number; sme?: number };
   market?: { listings: number; avg_gain_pct: number | null } };
 type Reading = { ai: boolean; asked: number; checked: number; unchecked: number; not_stated: number; no_chapter: number; failed: number };
 type KeyPoint = { id: string; question: string; answer: string; summary: string; quote: string; page: number | null };
@@ -138,6 +141,7 @@ export function IposPage() {
   const tabs = [
     { id: 'open', label: 'Open now', count: live.length }, { id: 'closed', label: 'Closed, not listed', count: done.length },
     { id: 'upcoming', label: 'Upcoming', count: g?.upcoming.length ?? 0 },
+    { id: 'sme', label: 'SME', count: g?.sme?.length ?? 0 },
     { id: 'last10', label: 'Last 10 listings', count: Math.min(10, g?.listed.length ?? 0) },
     { id: 'drhp_filed', label: 'DRHP filed', count: data?.totals?.drhp_filed ?? g?.drhp_filed.length ?? 0 }, { id: 'listed', label: 'Track record', count: data?.totals?.listed ?? g?.listed.length ?? 0 }, { id: 'model', label: 'Model' },
   ];
@@ -174,11 +178,12 @@ export function IposPage() {
           {detail}
         </section>
       ) : <EmptyState>No mainboard issue has closed and is waiting to list.</EmptyState>)}
-      {tab !== 'open' && tab !== 'closed' && tab !== 'model' && detail}
+      {tab !== 'open' && tab !== 'closed' && tab !== 'sme' && tab !== 'model' && detail}
+      {tab === 'sme' && <SmePanel rows={g!.sme ?? []} selected={selected} onOpen={(i) => setSelected(selected?.id === i.id ? null : i)} detail={detail} />}
       {tab === 'upcoming' && <Panel title={`Opening in the next ${data.totals?.upcoming_days ?? 10} days`} note="from NSE's upcoming list">
         <SimpleList label="Upcoming issues" rows={g!.upcoming} onOpen={setSelected} cols={['Board', 'Opens', 'Closes', 'Price band', 'Issue size', 'Layers so far']}
           empty={`No issue on NSE's upcoming list opens in the next ${data.totals?.upcoming_days ?? 10} days. A mainboard issue usually appears there about a week before bidding.`}
-          cells={(i) => [i.board === 'sme' ? 'SME (not analysed)' : 'Mainboard', day(i.open_date), day(i.close_date), band(i), crore(i.size_cr), layersSoFar(i.verdict)]} />
+          cells={(i) => [i.board === 'sme' ? 'NSE SME' : 'Mainboard', day(i.open_date), day(i.close_date), band(i), crore(i.size_cr), layersSoFar(i.verdict)]} />
         {(data.totals?.upcoming_later ?? 0) > 0 && <p className="ui-muted ipo-small">{data.totals!.upcoming_later} more on NSE's list open later than that.</p>}
         <p className="ui-muted ipo-small">Before bidding, the document, the issue and the market layers are already judged. The verdict comes once bids arrive.</p></Panel>}
       {tab === 'last10' && <LastListings rows={g!.listed} onOpen={setSelected} />}
@@ -189,6 +194,51 @@ export function IposPage() {
       {tab === 'model' && <ModelPanel model={data.model} />}
       <p className="ui-muted ipo-disclaimer">{data.disclaimer} A number that is not stored shows as {dash}.</p>
     </section>
+  );
+}
+
+/** SME issues on NSE's Emerge platform: bids by category and the offer document's points, with no Apply or Skip (the thresholds and the model are built on
+ * mainboard listings). Issues taking bids or closed in the last week show as cards; those opening soon as a list. BSE SME issues are not read yet. */
+function SmePanel({ rows, selected, onOpen, detail }: { rows: IpoCard[]; selected: IpoCard | null; onOpen: (i: IpoCard) => void; detail: ReactNode }) {
+  const live = rows.filter((i) => i.status !== 'upcoming');
+  const soon = rows.filter((i) => i.status === 'upcoming');
+  return (
+    <section className="ipo-closed" aria-label="SME issues">
+      <div className="ipo-sech"><h2>SME issues on NSE Emerge</h2><span className="ipo-cnt">{live.length} taking bids or waiting to list · {soon.length} opening soon</span></div>
+      <p className="ui-muted ipo-small">Bids and the offer document's red, amber and good points are read as for mainboard issues. There is no Apply or Skip: the thresholds and the model are built on mainboard listings, and SME issues are small, one lot is a large sum and a market maker sits on the book. BSE SME issues are not read yet.</p>
+      {live.length ? <div className="ipo-grid">{live.map((i) => <OpenCard key={i.id} issue={i} selected={selected?.id === i.id} onOpen={() => onOpen(i)} />)}</div>
+        : <EmptyState>No NSE SME issue is taking bids or waiting to list.</EmptyState>}
+      {detail}
+      {soon.length > 0 && <SimpleList label="SME issues opening soon" rows={soon} onOpen={onOpen} cols={['Opens', 'Closes', 'Price band', 'Issue size']}
+        empty="" cells={(i) => [day(i.open_date), day(i.close_date), band(i), crore(i.size_cr)]} />}
+    </section>
+  );
+}
+
+const rs = (n: number | null | undefined) => (n == null ? dash : `${n < 0 ? '−' : ''}₹${Math.abs(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`);
+
+/** The ML GMP forward test: the model's expected listing-day gain times the issue price, written once an issue's final bids are in and before it lists, then
+ * scored on the listing. Shown here only, as a record, until enough listings are scored to judge it. */
+export function ForwardPanel({ f }: { f: ForwardTest }) {
+  const trusted = f.scored >= f.min_to_trust;
+  return (
+    <Panel title="ML GMP forward test" note={`${f.made} calls made · ${f.scored} scored on listing`}>
+      <div className="ipo-tiles">
+        <Tile value={f.direction_right_pct == null ? dash : `${Math.round(f.direction_right_pct)}%`} label="Direction right" sub="listed higher or not, as called" />
+        <Tile value={f.avg_miss_pct == null ? dash : `${f.avg_miss_pct.toFixed(1)} pts`} label="Average miss" sub="expected vs actual listing-day gain" />
+        <Tile value={rs(f.avg_miss_rs)} label="Average miss a share" tone={trusted ? '' : 'ipo-amber'} sub={trusted ? undefined : `${f.min_to_trust - f.scored} more listings before it is judged`} />
+      </div>
+      <p className="ui-muted ipo-small">The ML GMP is the model's expected listing-day gain times the issue price. It is written when an issue's final bids are in, before it lists, and checked against the listing-day close on NSE. It is not a grey market figure and not advice, and it is not shown beside an issue until {f.min_to_trust} listings are scored.</p>
+      {f.recent.length > 0 ? (
+        <div className="ipo-scroll">
+          <table className="ipo-table" aria-label="ML GMP calls"><thead><tr><th>Issue</th><th>Issue price</th><th>ML GMP</th><th>Expected gain</th><th>Actual a share</th><th>Actual gain</th></tr></thead>
+            <tbody>{f.recent.map((r) => (
+              <tr key={`${r.symbol}-${r.made_at}`}><td>{r.symbol ?? r.company_name}</td><td>{rs(r.issue_price)}</td><td className={gainTone(r.gmp_rs)}>{rs(r.gmp_rs)}</td>
+                <td className={gainTone(r.expected_gain_pct)}>{pct(r.expected_gain_pct, true)}</td><td className={gainTone(r.actual_rs)}>{r.actual_rs == null ? 'not listed yet' : rs(r.actual_rs)}</td>
+                <td className={gainTone(r.actual_gain_close_pct)}>{pct(r.actual_gain_close_pct, true)}</td></tr>))}</tbody></table>
+        </div>
+      ) : <p className="ui-muted">No call yet. The first is written on the evening an issue closes with its final bids.</p>}
+    </Panel>
   );
 }
 
@@ -525,6 +575,7 @@ function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: bo
         <Ring v={i.verdict} tone={tone} />
       </header>
       <div className="ipo-chips">
+        {i.board === 'sme' && <span className="ipo-pill ipo-pill-amber">NSE SME</span>}
         <span className="ipo-pill">{band(i)}</span>
         <span className="ipo-pill">Lot {i.lot_size ?? dash}</span>
         <span className="ipo-pill">{crore(i.size_cr)}</span>
@@ -762,6 +813,7 @@ export function ModelPanel({ model }: { model: ModelCard }) {
           </Panel>
         )}
       </div>
+      {model.forward_test && <ForwardPanel f={model.forward_test} />}
     </section>
   );
 }
