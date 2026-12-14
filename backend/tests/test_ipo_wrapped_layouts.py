@@ -3,7 +3,10 @@ whose names wrap over lines, borrowings split between non-current and current li
 ipo_fixtures_wrapped.py (TEST FIXTURES)."""
 from decimal import Decimal
 
+import pytest
+
 from app.research.ipo import ai as AI, documents as D, notes as N
+from app.services import ai_analyst
 from tests import ipo_fixtures_wrapped as W
 
 PAGES = [W.COVER, W.COVER_2, W.PLEDGE, W.LITIGATION, W.KPI, W.BALANCE_SHEET, W.PROFIT_LOSS, W.EPS]
@@ -59,35 +62,69 @@ def test_pledge_investigation_and_share_claim_sentences():
     assert not [s for s in N._sentences(clean, [1]) if s["key"] == "pledge"]
 
 
-def test_zai_requests_and_answers_take_the_gemini_shape(monkeypatch):
+def _ai_ready(monkeypatch):
+    """Minimal settings so AI.available() is True, with pacing out of the way (last call "long ago") unless a test overrides it."""
     from app.config import settings
-    monkeypatch.setattr(settings, "zai_model", "glm-test")
-    payload = {"systemInstruction": {"parts": [{"text": "Read the section."}]}, "contents": [{"role": "user", "parts": [{"text": "Section text"}]}],
-               "generationConfig": {"responseSchema": {"type": "OBJECT", "properties": {"page": {"type": "INTEGER", "nullable": True}}}, "maxOutputTokens": 2048,
-                                    "temperature": 0.0}}
-    req = AI.zai_request(payload)
-    assert req["model"] == "glm-test" and req["max_tokens"] == 2048 and req["response_format"] == {"type": "json_object"}
-    assert req["messages"][0]["role"] == "system" and '"page":{"type":["INTEGER","null"]}' in req["messages"][0]["content"]
-    assert req["messages"][1]["content"] == "Section text"
-    body = AI.zai_answer({"choices": [{"message": {"content": '```json\n{"answers": []}\n```'}, "finish_reason": "stop"}]})
-    assert body["candidates"][0]["content"]["parts"][0]["text"] == '{"answers": []}'
-
-
-def test_the_next_ai_reader_answers_when_the_first_ones_quota_is_gone(monkeypatch):
-    from app.config import settings
-    from app.services.ai_analyst import AiAnalysisError
-    monkeypatch.setattr(AI, "providers", lambda: ["gemini", "zai"])
-    monkeypatch.setattr(AI, "_cooled", {})
-    monkeypatch.setattr(settings, "zai_model", "glm-test")
-    calls = []
-
-    def gemini(_p):
-        calls.append("gemini")
-        raise AiAnalysisError("ai_rate_limited", "quota", 429)
-    monkeypatch.setattr(AI, "_call_gemini", gemini)
-    monkeypatch.setattr(AI, "_call_zai", lambda _p: calls.append("zai") or {"candidates": []})
+    monkeypatch.setattr(settings, "ai_enabled", True)
+    monkeypatch.setattr(settings, "ipo_ai_reader_enabled", True)
+    monkeypatch.setattr(settings, "gemini_api_key", type("S", (), {"get_secret_value": lambda self: "k"})())
+    monkeypatch.setattr(settings, "gemini_model", "test-model")
+    monkeypatch.setattr(settings, "ipo_ai_min_interval_seconds", 0.0)
+    monkeypatch.setattr(ai_analyst, "configured_model", lambda: "test-model")
     AI.reset_used()
+    monkeypatch.setattr(AI, "_last_call_at", -1e9)
+
+
+def test_calls_are_paced_at_least_the_configured_gap_apart(monkeypatch):
+    from app.config import settings
+    _ai_ready(monkeypatch)
+    monkeypatch.setattr(settings, "ipo_ai_min_interval_seconds", 5.0)
+    clock, sleeps = [0.0], []
+    monkeypatch.setattr(AI.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(AI, "_sleep", sleeps.append)
+    monkeypatch.setattr(ai_analyst, "_call_gemini", lambda *_a: {"candidates": []})
+    AI.call({})                                            # first call: nothing to wait for yet
+    assert sleeps == []
+    AI.call({})                                            # second call starts at the same instant: must wait out the gap
+    assert sleeps == [5.0]
+
+
+def test_a_rate_limit_is_retried_with_backoff_then_succeeds(monkeypatch):
+    from app.services.ai_analyst import AiAnalysisError
+    _ai_ready(monkeypatch)
+    sleeps, calls = [], []
+    monkeypatch.setattr(AI, "_sleep", sleeps.append)
+    outcomes = [AiAnalysisError("ai_rate_limited", "quota", 429), {"candidates": []}]
+
+    def fake(*_a):
+        calls.append(1)
+        item = outcomes.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+    monkeypatch.setattr(ai_analyst, "_call_gemini", fake)
     AI.call({})
-    AI.call({})
-    assert calls == ["gemini", "zai", "zai"]                                     # Gemini rests for an hour after its quota runs out
-    assert AI.used_label() == "zai:glm-test"
+    assert len(calls) == 2 and len(sleeps) == 1 and 10.0 <= sleeps[0] <= 13.0
+    assert AI.used_label() == "gemini:test-model"
+
+
+def test_a_persistent_rate_limit_gives_up_after_bounded_retries(monkeypatch):
+    from app.services.ai_analyst import AiAnalysisError
+    _ai_ready(monkeypatch)
+    calls = []
+    monkeypatch.setattr(AI, "_sleep", lambda _s: None)
+    monkeypatch.setattr(ai_analyst, "_call_gemini", lambda *_a: calls.append(1) or (_ for _ in ()).throw(AiAnalysisError("ai_rate_limited", "quota", 429)))
+    with pytest.raises(AI.AiUnavailable):
+        AI.call({})
+    assert len(calls) == len(AI._RATE_LIMIT_BACKOFF_S) + 1
+
+
+def test_a_non_retryable_error_is_raised_immediately(monkeypatch):
+    from app.services.ai_analyst import AiAnalysisError
+    _ai_ready(monkeypatch)
+    calls = []
+    monkeypatch.setattr(AI, "_sleep", lambda _s: pytest.fail("must not back off"))
+    monkeypatch.setattr(ai_analyst, "_call_gemini", lambda *_a: calls.append(1) or (_ for _ in ()).throw(AiAnalysisError("ai_invalid_response", "m", 502)))
+    with pytest.raises(AI.AiUnavailable):
+        AI.call({})
+    assert len(calls) == 1

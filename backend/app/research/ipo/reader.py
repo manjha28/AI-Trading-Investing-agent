@@ -68,7 +68,7 @@ MAX_SECTION_CHARS = 180_000
 
 
 def ai_available() -> bool:
-    """An AI reader (Gemini or Z.ai) is set up and switched on; see ai.py."""
+    """The AI reader (Gemini) is set up and switched on; see ai.py."""
     return AI.available()
 
 
