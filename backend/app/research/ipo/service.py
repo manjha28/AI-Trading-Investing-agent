@@ -571,6 +571,14 @@ def best_analysis(db: Session, issue_id: UUID) -> tuple[IpoDocument, IpoDocument
 SUMMARY_ROWS = ("revenue", "total_income", "ebitda", "pat", "net_worth", "borrowings", "eps_diluted", "cfo")
 
 
+def _fresh_facts(issue: IpoIssue | None, facts: dict[str, Any]) -> dict[str, Any]:
+    """The stored facts with their ratios worked out again from today's price band: the band is often announced after the document was read, and the issue
+    P/E depends on it."""
+    if issue is None or not facts:
+        return facts
+    return {**facts, "derived": {**(facts.get("derived") or {}), **D.derived(facts, price_high=issue.price_high)}}
+
+
 def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentAnalysis] | None) -> dict[str, Any] | None:
     """What the offer document said, in brief, for the card: the business, the latest full year's figures (each with its page), growth and ratios computed by code,
     the use of the money, the risks put first, the peers' P/E from the document's own table, and how much of it was read and checked. Only verified answers are
@@ -578,7 +586,7 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
     if a is None:
         return None
     d_, an = a
-    facts, answers = an.facts or {}, an.answers or {}
+    facts, answers = _fresh_facts(issue, an.facts or {}), an.answers or {}
     fin, der = facts.get("financials") or {}, facts.get("derived") or {}
 
     def said(qid: str) -> dict[str, Any] | None:
@@ -597,7 +605,7 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
         "business": said("business_summary"), "objects": said("objects_summary"), "top_risks": said("top_risks"), "promoter_holding": said("promoter_holding"),
         "latest_year": latest, "figures": figures,
         "revenue_cagr_pct": der.get("revenue_cagr_pct"), "revenue_cagr_years": der.get("revenue_cagr_years"), "pat_margin_pct": der.get("pat_margin_pct"),
-        "roe_pct": der.get("roe_pct"), "debt_to_net_worth": der.get("debt_to_net_worth"), "issue_pe": der.get("issue_pe"),
+        "roe_pct": der.get("roe_pct"), "debt_to_net_worth": der.get("debt_to_net_worth"), "issue_pe": der.get("issue_pe"), "issue_pe_basis": der.get("issue_pe_basis"), "issue_eps": der.get("issue_eps"), "issue_eps_page": der.get("issue_eps_page"),
         "peer_pe_median": round(med, 1) if med is not None else None, "peers_with_pe": n, "peer_pe_from": pe_from,
         "peers": [p for p in facts.get("peer_table") or [] if not p.get("is_company")][:6],
         "figures_checked": checked, "reading": reading_summary(answers, an.ai_model),
@@ -736,7 +744,7 @@ def quality_for(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentA
         return None
     d_, an = a
     med, n, _ = peer_pe_for(db, issue, an)
-    return QL.score(an.facts, an.answers, ofs_share_pct=_ofs_share(issue), peer_pe_median=med, peers_with_pe=n, kind=d_.kind, cfg=cfg)
+    return QL.score(_fresh_facts(issue, an.facts or {}), an.answers, ofs_share_pct=_ofs_share(issue), peer_pe_median=med, peers_with_pe=n, kind=d_.kind, cfg=cfg)
 
 
 def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now: datetime | None = None, cfg: IpoConfig = DEFAULT,

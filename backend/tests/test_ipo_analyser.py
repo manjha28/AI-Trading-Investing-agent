@@ -1465,3 +1465,66 @@ def test_bare_full_years_take_the_latest_years_in_printed_order():
     assert D._bare_full_years("March September September 31, 2026 31, 2025 31, 2024 30, 2026 30, 2025", 3) == [2026, 2025, 2024]
     assert D._bare_full_years("March 31, 2024 31, 2025 31, 2026", 3) == [2024, 2025, 2026]
     assert D._bare_full_years("March 31, 2026 31, 2024", 2) == []                     # not consecutive: left unread
+
+
+# --- reader 0.6.1: half-year dates printed after the year-end dates, dashed sub-rows, total borrowings beside revenue, date rows ------------------------------
+
+_LATE_STUB_HEADER = ("(in ₹ million, except per share data)\nParticulars For the six For the six For the year For the year For the year\n"
+                     "months period months period ended March ended March ended March\nended ended 31, 2026 31, 2025 31, 2024\n"
+                     "September 30, September 30,\n2026 2025\n")
+
+
+def _fixture_late_stub() -> list[str]:
+    """TEST FIXTURE: made-up pages. The half-year columns come first, but their 'September 30' is printed on the lines after the year-end dates; revenue's
+    parts are dashed sub-rows under a 'Revenue from operations' heading; total borrowings sit in a key indicators table outside the summary that prints the
+    same revenue; the basis for offer price page prints an EPS table by date and mentions the accounting ratios."""
+    p_and_l = ("SUMMARY OF FINANCIAL INFORMATION\nSummary of profit and loss\n" + _LATE_STUB_HEADER +
+               "Income\nRevenue from operations\n- Interest on loans 500.00 300.00 900.00 700.00 400.00\n- Fees and commission income 100.00 60.00 150.00 120.00 90.00\n"
+               "Total revenue from operations (I) 600.00 360.00 1,050.00 820.00 490.00\nTotal income (III = I + II) 620.00 370.00 1,080.00 840.00 500.00\n"
+               "Restated profit for the period/year (IX = VII - 120.00 70.00 160.00 90.00 50.00\nVIII)\n"
+               "Earnings per share – Diluted (in ₹)* 4.10 2.40 5.50 3.10 1.70\n")
+    indicators = ("Key performance indicators\n(in ₹ million)\nAs at and for the six the six the Fiscal the Fiscal the Fiscal\n"
+                  "months months ended 2026 ended 2025 ended 2024\nperiod ended period ended\nSeptember September\n30, 2026 30, 2025\n"
+                  "Total revenue from operations 600.00 360.00 1,050.00 820.00 490.00\nTotal Borrowings (in ₹ million) (C=A+B) 2,400.00 1,500.00 2,000.00 1,200.00 900.00\n")
+    basis = ("BASIS FOR OFFER PRICE\nThe information is derived from the Restated Financial Information. For details, see Other Financial Information - Accounting ratios.\n"
+             "Fiscal/Period Ended Basic EPS (in ₹) Diluted EPS (in ₹) Weight\nMarch 31, 2026 5.60 5.50 3\nMarch 31, 2025 3.20 3.10 2\nMarch 31, 2024 1.80 1.70 1\n")
+    return ["Cover page"] * 3 + [indicators] + ["Text"] * 2 + [p_and_l] + ["Text"] * 3 + [basis] + ["Text"] * 2
+
+
+def test_half_year_columns_are_read_first_when_their_dates_are_printed_last():
+    fin = D.restated_lines(_fixture_late_stub(), {"summary_financials": {"from_page": 7, "to_page": 7}})
+    assert fin["total_income"]["values"] == {"stub": "62", "stub_2": "37", "FY2026": "108", "FY2025": "84", "FY2024": "50"}
+    assert fin["eps_diluted"]["values"]["FY2026"] == "5.5" and fin["eps_diluted"]["page"] == 7
+
+
+def test_dashed_sub_rows_under_a_heading_are_not_read_as_revenue():
+    fin = D.restated_lines(_fixture_late_stub(), {"summary_financials": {"from_page": 7, "to_page": 7}})
+    assert fin["revenue"]["values"] == {"stub": "60", "stub_2": "36", "FY2026": "105", "FY2025": "82", "FY2024": "49"}
+
+
+def test_total_borrowings_read_from_a_table_that_prints_the_same_revenue():
+    fin = D.restated_lines(_fixture_late_stub(), {"summary_financials": {"from_page": 7, "to_page": 7}})
+    assert fin["borrowings"]["values"]["FY2026"] == "200" and fin["borrowings"]["page"] == 4 and fin["borrowings"]["found_by"] == "beside_revenue"
+
+
+def test_a_row_of_dates_is_never_read_as_figures():
+    assert D._row_values("March 31, 2026 5.60 5.50 3", 3) is None
+    assert D._row_values("2,026.00 31.00 5.50", 3) is not None
+
+
+def test_issue_pe_from_the_peer_tables_own_row_when_the_eps_row_was_not_read():
+    from decimal import Decimal
+    facts = {"financials": {"eps_diluted": {"values": {"stub": "31", "stub_2": "2026"}, "page": 173}},          # TEST FIXTURE: only half-year junk read
+             "peer_table": [{"name": "Our Company", "is_company": True, "eps_diluted": "8.05", "page": 174}, {"name": "Peer", "pe": "30.0", "eps_diluted": "10"}]}
+    d = D.derived(facts, price_high=Decimal("179"))
+    assert d["issue_pe"] == 22.2 and d["issue_eps"] == "8.05" and d["issue_eps_page"] == 174
+    assert "issue_pe" not in D.derived(facts, price_high=None)
+
+
+def test_issue_pe_follows_a_price_band_announced_after_the_reading():
+    from types import SimpleNamespace
+    from decimal import Decimal
+    from app.research.ipo import service as S
+    facts = {"financials": {"eps_diluted": {"values": {"FY2026": "5"}, "page": 9}}, "derived": {"roe_pct": 12.0}}   # TEST FIXTURE: read before the band
+    fresh = S._fresh_facts(SimpleNamespace(price_high=Decimal("100")), facts)
+    assert fresh["derived"]["issue_pe"] == 20.0 and fresh["derived"]["roe_pct"] == 12.0 and "issue_pe" not in facts["derived"]

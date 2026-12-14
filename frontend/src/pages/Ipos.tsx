@@ -37,7 +37,7 @@ export type DocSummary = {
   business: Said; objects: Said; top_risks: Said; promoter_holding: Said;
   latest_year: string | null; figures: Record<string, Figure>;
   revenue_cagr_pct: number | null; revenue_cagr_years: number | null; pat_margin_pct: number | null; roe_pct: number | null;
-  debt_to_net_worth: number | null; issue_pe: number | null; peer_pe_median: number | null; peers_with_pe: number; peer_pe_from?: 'stored' | 'document' | null; peers: Peer[];
+  debt_to_net_worth: number | null; issue_pe: number | null; issue_eps?: string | null; issue_eps_page?: number | null; peer_pe_median: number | null; peers_with_pe: number; peer_pe_from?: 'stored' | 'document' | null; peers: Peer[];
   figures_checked: number; reading?: Reading;
 };
 type DocState = { state: 'none' | 'queued' | 'reading' | 'failed' | 'unavailable' | 'read_no_flags'; kind?: string; place?: number; reason?: string | null; retry_after?: string };
@@ -445,6 +445,7 @@ export function DocumentSummary({ s, full = false }: { s: DocSummary | null | un
   const pe = s.issue_pe != null && s.peer_pe_median != null
     ? `Issue P/E ${s.issue_pe.toFixed(1)} against a median of ${s.peer_pe_median.toFixed(1)} for ${s.peers_with_pe} listed peer${s.peers_with_pe === 1 ? '' : 's'} named in the document${s.peer_pe_from === 'stored' ? ' (their trailing P/E stored in the app)' : s.peer_pe_from === 'document' ? ' (their P/E as the document prints it)' : ''}${s.issue_pe > s.peer_pe_median * 1.2 ? ': priced above its peers' : s.issue_pe < s.peer_pe_median * 0.8 ? ': priced below its peers' : ': priced in line with its peers'}.`
     : s.issue_pe != null ? `Issue P/E ${s.issue_pe.toFixed(1)}; no P/E for the listed peers is stored or printed in the document, so it is not compared.` : null;
+  const peBasis = s.issue_pe != null && s.issue_eps ? ` Worked out as the upper price band over diluted EPS of ₹${s.issue_eps}${s.issue_eps_page ? ` (p.${s.issue_eps_page})` : ''}.` : '';
   const said = (label: string, x: Said) => x ? <li><strong>{label}</strong> <span>{x.text}</span>{x.page ? <span className="ipo-pg">p. {x.page}</span> : null}</li> : null;
   return (
     <section className="ipo-docsum" aria-label="From the offer document">
@@ -465,7 +466,7 @@ export function DocumentSummary({ s, full = false }: { s: DocSummary | null | un
           {s.debt_to_net_worth != null && <div><dt>Debt to net worth</dt><dd>{s.debt_to_net_worth.toFixed(2)}</dd></div>}
         </dl>
       ) : <p className="ui-muted ipo-small">The results table was not read from this document yet.</p>}
-      {pe && <p className="ipo-small">{pe}</p>}
+      {pe && <p className="ipo-small">{pe}{peBasis}</p>}
       {full && peers.length > 0 && (
         <div className="ipo-scroll"><table className="ipo-table" aria-label="Listed peers in the offer document">
           <thead><tr><th>Peer named in the document</th><th>P/E</th><th>Diluted EPS (₹)</th><th>RoNW %</th><th>Page</th></tr></thead>

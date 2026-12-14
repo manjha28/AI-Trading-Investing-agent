@@ -14,7 +14,7 @@ from typing import Any
 
 from app.research.ipo import parse as P
 
-READER_VERSION = "ipo-reader-0.6.0"
+READER_VERSION = "ipo-reader-0.6.1"
 
 CHAPTERS: dict[str, tuple[str, ...]] = {
     "offer_summary": ("OFFER DOCUMENT SUMMARY", "SUMMARY OF THE OFFER DOCUMENT", "SUMMARY OF THE DRAFT RED HERRING PROSPECTUS", "SUMMARY OF THE RED HERRING PROSPECTUS",
@@ -352,7 +352,7 @@ def _header_periods(lines_above: list[str], n: int) -> list[str]:
             i -= 1
         if not block:
             return []
-        cols = _block_periods(" ".join(block), n)
+        cols = _block_periods(" ".join(block), n, lines=block)
         if cols:
             return cols
         if i < 0:
@@ -360,11 +360,27 @@ def _header_periods(lines_above: list[str], n: int) -> list[str]:
     return []
 
 
-MAX_HEADER_BLOCKS = 8
+MAX_HEADER_BLOCKS = 20           # a long statement (profit and loss down to EPS) has a dozen label-only lines between its header and its last rows
 
 
-def _block_periods(text: str, n: int) -> list[str]:
-    """The period columns one header block names, for a row with ``n`` numbers; empty when they do not add up to ``n``."""
+_STUB_MARK = re.compile(r"\b(?:three|six|nine)\b|\bmonths?\b|\bperiod\b|\b(?:january|february|april|may|june|july|august|september|october|november|december)\b", re.I)
+_YEAR_MARK = re.compile(r"\byear\b|\bfiscals?\b|\bfinancial\s+year\b|\bmarch\b|\bfy\s*'?\d", re.I)
+
+
+def _stubs_first(lines: list[str]) -> bool | None:
+    """Whether the part-year columns come before the full years, read line by line: on each header line that names both ('For the six For the six For the
+    year ...', 'months period months period ended March ...'), the kind named first comes first. None when no line names both."""
+    votes = 0
+    for line in lines:
+        s, y = _STUB_MARK.search(line), _YEAR_MARK.search(line)
+        if s and y:
+            votes += 1 if s.start() < y.start() else -1
+    return None if votes == 0 and not any(_STUB_MARK.search(x) and _YEAR_MARK.search(x) for x in lines) else votes >= 0
+
+
+def _block_periods(text: str, n: int, *, lines: list[str] | None = None) -> list[str]:
+    """The period columns one header block names, for a row with ``n`` numbers; empty when they do not add up to ``n``. Which kind comes first is read
+    from the header lines that name both kinds (see _stubs_first); otherwise from where each kind is first named in the block."""
     if not text.strip():
         return []
     fiscal = [m.group(1) for m in _FISCAL_TOKEN.finditer(text)]
@@ -387,7 +403,10 @@ def _block_periods(text: str, n: int) -> list[str]:
     first_fy = min([m.start() for m in _FISCAL_TOKEN.finditer(text)] + [m.start() for m in _MARCH_DATE.finditer(text)] + [m.start() for m in _BARE_YEAR.finditer(text)]
                    or [len(text)])
     stub_cols = ["stub" if k == 0 else f"stub_{k + 1}" for k in range(stubs)]
-    return stub_cols + fys if first_stub <= first_fy else fys + stub_cols
+    first = _stubs_first(lines) if lines else None
+    if first is None:
+        first = first_stub <= first_fy
+    return stub_cols + fys if first else fys + stub_cols
 
 
 def _bare_full_years(text: str, want: int) -> list[int]:
@@ -445,6 +464,8 @@ def _row_values(tail: str, n_periods: int) -> list[Decimal] | None:
         toks = toks[1:]
     if len(toks) == n_periods + 1 and re.fullmatch(r"\d{1,2}", toks[0]) and all("." in t for t in toks[1:]):
         toks = toks[1:]                                  # a note number column: 'Revenue from operations 21 9,123.45 6,012.34 ...'
+    if any(re.fullmatch(r"(?:19|20)\d\d", t) for t in toks):
+        return None                                      # a date ('March 31, 2026'), not a figure: amounts of 1,000 and above carry commas in these documents
     vals = [v for v in (_num(t) for t in toks) if v is not None]
     return vals if vals and len(vals) == n_periods else None
 
@@ -515,7 +536,7 @@ def _page_rows(pages: list[str], pno: int, unit: str | None, *, keys: tuple[str,
                     m = re.search(pat, low)
                     if not m:
                         continue
-                    if joined and m.end() <= len(line) and re.match(r"\s*[A-Za-z(]", lines[idx + 1]):
+                    if joined and m.end() <= len(line) and len(re.findall(r"[A-Za-z]", re.split(r"\d", lines[idx + 1], maxsplit=1)[0])) >= 3:
                         continue                  # a heading over another row ('Revenue from operations' over 'Interest income 9,812.11 ...')
                     got = _columns("\n".join(lines[:idx]), cand[m.end():])
                     if got is None:
@@ -636,12 +657,27 @@ def restated_lines(pages: list[str], sections: dict[str, dict[str, int]], *, com
         for k, v in rows.items():
             out.setdefault(k, v)
     out = _consistent(out)
+    if "borrowings" not in out and "revenue" in out:
+        out.update(_borrowings_beside_revenue(pages, out["revenue"], company_name=company_name))
     if "borrowings" not in out:
         out.update(_borrowings_from_indebtedness(pages, sections))
     missing = tuple(k for k in RATIO_ROWS if k not in out)
     if missing:
         out.update(_from_accounting_ratios(pages, sections, missing, company_name=company_name))
     return out
+
+
+def _borrowings_beside_revenue(pages: list[str], revenue: dict[str, Any], *, company_name: str | None = None) -> dict[str, Any]:
+    """'Total borrowings' from a table outside the summary (a lender's balance sheet often splits current and non-current borrowings with no total) that
+    also prints the company's total revenue from operations with exactly the summary's figures in the same columns: proof the table is the company's own
+    consolidated one, not a subsidiary's."""
+    for pno, text in enumerate(pages, start=1):
+        if "total borrowings" not in text.lower() or _is_other_entity_page(text, company_name):
+            continue
+        rows = _page_rows(pages, pno, page_unit(text) or revenue.get("source_unit"), keys=("revenue", "borrowings"))
+        if "borrowings" in rows and rows.get("revenue", {}).get("values") == revenue["values"]:
+            return {"borrowings": {**rows["borrowings"], "found_by": "beside_revenue"}}
+    return {}
 
 
 RATIO_ROWS = ("net_worth", "ebitda", "eps_diluted")
@@ -655,7 +691,7 @@ def _from_accounting_ratios(pages: list[str], sections: dict[str, dict[str, int]
     if "other_financial" in sections:
         rng = sections["other_financial"]
         cand += list(range(rng["from_page"], min(rng["to_page"], rng["from_page"] + 8) + 1))
-    cand += [p for p, t in enumerate(pages, start=1) if p not in cand and _RATIOS_PAGE.search(t)]
+    cand += [p for p, t in enumerate(pages, start=1) if p not in cand and _RATIOS_PAGE.search("\n".join(t.splitlines()[:4]))]   # a heading, not a mention
     out: dict[str, Any] = {}
     for pno in cand[:20]:
         if not 1 <= pno <= len(pages) or _is_other_entity_page(pages[pno - 1], company_name):
@@ -728,9 +764,16 @@ def derived(facts: dict[str, Any], *, price_high: Decimal | None) -> dict[str, A
     if nw and pat and nw[-1][0] == pat[-1][0] and nw[-1][1] > 0:
         out["roe_pct"] = round(float(pat[-1][1] / nw[-1][1]) * 100, 1)
     eps = _fy(fin.get("eps_diluted", {}).get("values", {})) if fin.get("eps_diluted") else []
+    own = next((r for r in facts.get("peer_table") or [] if r.get("is_company") and r.get("eps_diluted")), None)
     if eps and price_high is not None and eps[-1][1] > 0:
         out["issue_pe"] = round(float(price_high / eps[-1][1]), 1)
         out["issue_pe_basis"] = f"upper band / diluted EPS FY{eps[-1][0]}"
+        out["issue_eps"], out["issue_eps_page"] = format(eps[-1][1].normalize(), "f"), fin["eps_diluted"].get("page")
+    elif own is not None and price_high is not None and _num(str(own["eps_diluted"])) and _num(str(own["eps_diluted"])) > 0:
+        e = _num(str(own["eps_diluted"]))       # the company's own diluted EPS as the peer comparison table prints it (latest full year), checked on its page
+        out["issue_pe"] = round(float(price_high / e), 1)
+        out["issue_pe_basis"] = "upper band / diluted EPS in the document's peer table"
+        out["issue_eps"], out["issue_eps_page"] = format(e.normalize(), "f"), own.get("page")
     offer = facts.get("offer") or {}
     if offer.get("ofs_only", {}).get("value"):
         out["ofs_share_pct"] = 100.0
