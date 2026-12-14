@@ -38,8 +38,13 @@ export type DocSummary = {
   latest_year: string | null; figures: Record<string, Figure>;
   revenue_cagr_pct: number | null; revenue_cagr_years: number | null; pat_margin_pct: number | null; roe_pct: number | null;
   debt_to_net_worth: number | null; issue_pe: number | null; issue_eps?: string | null; issue_eps_page?: number | null; peer_pe_median: number | null; peers_with_pe: number; peer_pe_from?: 'stored' | 'document' | null; peers: Peer[];
-  figures_checked: number; reading?: Reading;
+  figures_checked: number; reading?: Reading; investor?: Investor | null;
 };
+type NotePoint = { level: 'red' | 'amber' | 'good' | 'info'; key: string; text: string; page: number | null };
+type KpiRow = { label: string; unit: string; page: number; values: { period: string; label: string; value: string | null }[] };
+type Investor = { version: string; valuation: { key: string; text: string; page: number | null }[]; points: NotePoint[];
+  sellers: { name: string; shares: number; avg_cost: string | null; page: number }[]; kpis: KpiRow[];
+  litigation: { page: number; rows: Record<string, string | number | null>[] } | null; risks: { first: { n: number; text: string; page: number }[]; count: number } | null };
 type DocState = { state: 'none' | 'queued' | 'reading' | 'failed' | 'unavailable' | 'read_no_flags'; kind?: string; place?: number; reason?: string | null; retry_after?: string };
 type YearTest = { year: number; status: string; train_rows: number; test_rows: number; auc?: number; rule_auc?: number; base_rate?: number; apply_picks?: number;
   apply_hit_rate?: number | null; apply_mean_gain_pct?: number | null; all_mean_gain_pct?: number; passed?: boolean };
@@ -534,6 +539,55 @@ function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: bo
   );
 }
 
+const kpiValue = (v: string | null, unit: string) => {
+  const n = num(v);
+  if (n == null) return dash;
+  if (unit === '%') return `${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`;
+  if (unit === 'cr') return `₹${n.toLocaleString('en-IN', { maximumFractionDigits: n < 100 ? 2 : 0 })} cr`;
+  return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+};
+const LIT_COLS: [string, string][] = [['criminal', 'Criminal'], ['tax', 'Tax'], ['regulatory', 'Regulatory'], ['disciplinary', 'Disciplinary'], ['civil', 'Civil'], ['cases', 'Cases'], ['amount_cr', '₹ cr involved']];
+
+/** What a seasoned investor checks in the offer document, read by code with no AI: the price against the peers' multiples, book value and what recent
+ * buyers and the sellers paid; the points to weigh; the company's own key figures; litigation; and the risks it puts first. Each line has its page. */
+export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
+  if (!n) return null;
+  const k0 = n.kpis[0];
+  const periods = k0 ? k0.values.map((v) => v.label) : [];
+  const kpis = n.kpis.filter((r) => r.values.length === periods.length && r.values.every((v, i) => v.label === periods[i]));
+  const lit = n.litigation?.rows ?? [];
+  const litCols = LIT_COLS.filter(([c]) => lit.some((r) => r[c] != null && r[c] !== ''));
+  const empty = !n.valuation.length && !n.points.length && !kpis.length && !n.sellers.length && !lit.length && !n.risks;
+  return (
+    <section className="ipo-notes" aria-label="Investor notes">
+      <div className="ipo-sech"><h3>Investor notes</h3><span className="ipo-cnt">read by code from the document, no AI · page shown for each</span></div>
+      {empty && <p className="ui-muted ipo-small">Nothing of these was found in this document yet.</p>}
+      {n.valuation.length > 0 && <><h4 className="ipo-h4">Price check</h4>
+        <ul className="ipo-flags">{n.valuation.map((v) => <li key={v.key} className="ipo-flag"><span className="ipo-dot" aria-hidden="true" /><span>{v.text}</span>{v.page ? <span className="ipo-pg">p. {v.page}</span> : <span />}</li>)}</ul></>}
+      {n.points.length > 0 && <><h4 className="ipo-h4">Points to weigh</h4>
+        <ul className="ipo-flags ipo-flags-boxed">{n.points.map((p, i) => <li key={`${p.key}-${i}`} className="ipo-flag"><span className={`ipo-dot ipo-dot-${p.level}`} aria-label={p.level === 'info' ? 'note' : `${p.level} point`} /><span>{p.text}</span>{p.page ? <span className="ipo-pg">p. {p.page}</span> : <span />}</li>)}</ul></>}
+      {n.sellers.length > 0 && <><h4 className="ipo-h4">Who is selling and what they paid</h4>
+        <div className="ipo-scroll"><table className="ipo-table" aria-label="Selling shareholders' average cost">
+          <thead><tr><th>Selling shareholder</th><th>Shares held</th><th>Average cost (₹)</th><th>Page</th></tr></thead>
+          <tbody>{n.sellers.map((x) => <tr key={x.name}><td className="ipo-name">{x.name}</td><td>{x.shares.toLocaleString('en-IN')}</td><td>{x.avg_cost ?? dash}</td><td>{x.page}</td></tr>)}</tbody>
+        </table></div></>}
+      {kpis.length > 0 && <><h4 className="ipo-h4">Key figures the document reports</h4>
+        <div className="ipo-scroll"><table className="ipo-table" aria-label="Key performance indicators">
+          <thead><tr><th>Figure</th>{periods.map((p) => <th key={p}>{p}</th>)}<th>Page</th></tr></thead>
+          <tbody>{kpis.map((r) => <tr key={r.label}><td className="ipo-name">{r.label}</td>{r.values.map((v) => <td key={v.period}>{kpiValue(v.value, r.unit)}</td>)}<td>{r.page}</td></tr>)}</tbody>
+        </table></div></>}
+      {lit.length > 0 && <><h4 className="ipo-h4">Outstanding litigation</h4>
+        <div className="ipo-scroll"><table className="ipo-table" aria-label="Outstanding litigation">
+          <thead><tr><th>Who</th>{litCols.map(([, l]) => <th key={l}>{l}</th>)}</tr></thead>
+          <tbody>{lit.map((r) => <tr key={String(r.who)}><td className="ipo-name">{String(r.who)}</td>{litCols.map(([c]) => <td key={c}>{r[c] == null ? dash : String(r[c])}</td>)}</tr>)}</tbody>
+        </table></div><p className="ui-muted ipo-small">Summary table on page {n.litigation?.page}.</p></>}
+      {n.risks && n.risks.first.length > 0 && <details><summary>Risks in the order the document puts them ({n.risks.count})</summary>
+        <ol className="ipo-reasons">{n.risks.first.map((r) => <li key={r.n}>{r.text} <span className="ipo-pg">p. {r.page}</span></li>)}</ol></details>}
+      <p className="ui-muted ipo-small">Market value, price multiples and the sellers' gains are worked out from today's price band; every other figure is printed in the document on the page shown. Decision support, not advice.</p>
+    </section>
+  );
+}
+
 function FlagRow({ f }: { f: Flag }) {
   return <li className="ipo-flag"><span className={`ipo-dot ipo-dot-${f.level}`} aria-label={`${f.level} flag`} /><span>{f.text}</span>{f.page ? <span className="ipo-pg">p. {f.page}</span> : <span />}</li>;
 }
@@ -854,6 +908,7 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
                 )}
               </>
             ) : <p className="ui-muted">{d.documents.length ? 'The offer document is stored but has not been read yet.' : 'No offer document is stored for this issue yet.'}</p>}
+            <InvestorNotes n={d.doc_summary?.investor} />
             {d.documents.length > 0 && <ul className="ipo-docs">{d.documents.map((x) => <li key={x.url}><a href={x.url} target="_blank" rel="noreferrer noopener">{x.kind.toUpperCase()}</a>
               <span className="ui-muted"> {x.status}{x.pages ? ` · ${x.pages} pages` : ''}</span></li>)}</ul>}
           </section>

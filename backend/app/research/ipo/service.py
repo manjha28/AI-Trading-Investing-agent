@@ -17,7 +17,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, defer
 
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
-from app.research.ipo import DISCLAIMER, allotment, bidphase as BP, documents as D, extract as EX, quality as QL, model as M, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
+from app.research.ipo import DISCLAIMER, allotment, bidphase as BP, documents as D, extract as EX, quality as QL, model as M, notes as N, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
 from app.research.ipo.config import DEFAULT, IpoConfig
 from app.services.nse_data import NseBlocked, NseDocumentUnavailable, PoliteNse
 
@@ -313,6 +313,10 @@ def _read_document(db: Session, c: PoliteNse, doc: IpoDocument, *, now: datetime
         if extra:
             got["facts"]["financials"].update(extra)
     got["facts"]["derived"] = D.derived(got["facts"], price_high=issue.price_high if issue else None)
+    try:
+        got["facts"]["notes"] = N.read(pages, got["sections"])
+    except Exception:                                    # the notes never stop a reading
+        logger.exception("ipo investor notes failed for %s", doc.url)
     issue_ctx = {"ofs_share_pct": _ofs_share(issue)} if issue else None
     flags = D.flags(got["facts"], answers, issue=issue_ctx)
     row = db.scalar(select(IpoDocumentAnalysis).where(IpoDocumentAnalysis.document_id == doc.id, IpoDocumentAnalysis.reader_version == D.READER_VERSION))
@@ -579,7 +583,42 @@ def _fresh_facts(issue: IpoIssue | None, facts: dict[str, Any]) -> dict[str, Any
     return {**facts, "derived": {**(facts.get("derived") or {}), **D.derived(facts, price_high=issue.price_high)}}
 
 
-def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentAnalysis] | None) -> dict[str, Any] | None:
+def _notes_for(db: Session, doc: IpoDocument, an: IpoDocumentAnalysis) -> dict[str, Any] | None:
+    """The investor notes of a reading. A reading made before this version of the notes gets them from the page text kept with it (no new download and no
+    re-read), and they are stored with the reading."""
+    have = (an.facts or {}).get("notes")
+    if have and have.get("version") == N.NOTES_VERSION:
+        return have
+    pages_ = next((t for d in _text_dirs() if (t := pdftext.load_text(d, doc.sha256)) is not None), None) if doc.sha256 else None
+    if pages_ is None:
+        return have
+    try:
+        got = N.read(pages_, an.sections or None)
+    except Exception:
+        logger.exception("ipo investor notes failed for %s", doc.url)
+        return have
+    try:
+        an.facts = {**(an.facts or {}), "notes": got}
+        db.commit()
+    except Exception:
+        db.rollback()
+    return got
+
+
+def investor_notes(issue: IpoIssue | None, notes: dict[str, Any] | None, facts: dict[str, Any]) -> dict[str, Any] | None:
+    """What the card shows of the notes: valuation checks worked out from today's price band, the points to weigh, and the document's own tables."""
+    if not notes:
+        return None
+    worked = N.points(notes, price_high=issue.price_high if issue else None, fin=facts.get("financials") or {}, fresh_cr=issue.fresh_cr if issue else None)
+    lit = notes.get("litigation") or {}
+    return {
+        "version": notes.get("version"), "valuation": worked["valuation"], "points": worked["points"],
+        "industry_pe": notes.get("industry_pe"), "industry_pb": notes.get("industry_pb"), "nav": notes.get("nav"), "waca": notes.get("waca") or {},
+        "sellers": notes.get("selling_costs") or [], "kpis": notes.get("kpi_table") or [], "litigation": lit or None, "risks": notes.get("risks"),
+    }
+
+
+def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocumentAnalysis] | None, *, investor: bool = False) -> dict[str, Any] | None:
     """What the offer document said, in brief, for the card: the business, the latest full year's figures (each with its page), growth and ratios computed by code,
     the use of the money, the risks put first, the peers' P/E from the document's own table, and how much of it was read and checked. Only verified answers are
     used. ``rereading`` is True while a newer reader is going through the document again (the figures shown are from the earlier reading until it ends)."""
@@ -609,6 +648,7 @@ def document_summary(db: Session, issue: IpoIssue, a: tuple[IpoDocument, IpoDocu
         "peer_pe_median": round(med, 1) if med is not None else None, "peers_with_pe": n, "peer_pe_from": pe_from,
         "peers": [p for p in facts.get("peer_table") or [] if not p.get("is_company")][:6],
         "figures_checked": checked, "reading": reading_summary(answers, an.ai_model),
+        "investor": investor_notes(issue, _notes_for(db, d_, an), facts) if investor else None,
     }
 
 
@@ -1056,7 +1096,7 @@ def detail(db: Session, issue_id: UUID, *, now: datetime | None = None) -> dict[
     else:
         card["analysis"] = None
     card["quality"] = (card.get("verdict") or {}).get("quality") if card.get("verdict") else quality_for(db, issue, a)
-    card["doc_summary"] = document_summary(db, issue, a)
+    card["doc_summary"] = document_summary(db, issue, a, investor=True)
     fsnap = store.latest_snapshot(db, issue.id, final_only=True) or snap
     analysis = {"flags": a[1].flags, "facts": a[1].facts} if a else None
     card["sector"] = SECT.issue_sector(db, issue.symbol, issue.status, a[1].answers if a else None, a[1].facts if a else None)

@@ -307,3 +307,37 @@ describe('DocumentSummary', () => {
     expect(screen.getByText('The results table was not read from this document yet.')).toBeTruthy();
   });
 });
+
+describe('InvestorNotes', () => {
+  // TEST DATA: made-up notes of a made-up lender.
+  const n = {
+    version: 'ipo-notes-1',
+    valuation: [{ key: 'pb', text: 'Price to book at the upper band: 2.25x (₹180 over net asset value ₹80 per share as on September 30, 2026); listed peers average 3.4x.', page: 6 }],
+    points: [{ level: 'red' as const, key: 'guarantee_losses', text: 'Losses paid on default guarantees were ₹150 cr in FY26, more than that year\'s profit of ₹120 cr.', page: 4 },
+      { level: 'info' as const, key: 'no_promoter', text: 'The company has no identifiable promoter; no shares are locked in as promoter\'s contribution.', page: 5 }],
+    sellers: [{ name: 'Sample Ventures Fixture', shares: 8000000, avg_cost: '10.7', page: 5 }],
+    kpis: [{ label: 'Gross stage 3 loans ratio', unit: '%', page: 7, values: [{ period: '2026-09', label: 'Sep 2026', value: '1.8' }, { period: 'FY2026', label: 'FY26', value: '1.5' }] },
+      { label: 'Total Assets Under Management', unit: 'cr', page: 7, values: [{ period: '2026-09', label: 'Sep 2026', value: '5000' }, { period: 'FY2026', label: 'FY26', value: '4000' }] }],
+    litigation: { page: 8, rows: [{ who: 'Against our Material Subsidiary', criminal: 0, tax: 6, regulatory: 2, civil: 0, amount_cr: '7' }] },
+    risks: { count: 2, first: [{ n: 1, text: 'Our business depends on one subsidiary.', page: 4 }] },
+  };
+  it('shows the price check, points, sellers, key figures and litigation with their pages', async () => {
+    const { InvestorNotes } = await import('./Ipos');
+    render(<InvestorNotes n={n} />);
+    const box = screen.getByRole('region', { name: 'Investor notes' });
+    expect(within(box).getByText(/Price to book at the upper band: 2.25x/)).toBeTruthy();
+    expect(within(box).getByLabelText('red point')).toBeTruthy();
+    expect(within(box).getByRole('table', { name: "Selling shareholders' average cost" }).textContent).toContain('80,00,000');
+    const kpi = within(box).getByRole('table', { name: 'Key performance indicators' });
+    expect(kpi.textContent).toContain('Sep 2026');
+    expect(kpi.textContent).toContain('1.8%');
+    expect(kpi.textContent).toContain('₹5,000 cr');
+    expect(within(box).getByRole('table', { name: 'Outstanding litigation' }).textContent).toContain('Against our Material Subsidiary');
+    expect(within(box).getByText(/Risks in the order the document puts them \(2\)/)).toBeTruthy();
+  });
+  it('shows nothing without notes', async () => {
+    const { InvestorNotes } = await import('./Ipos');
+    const { container } = render(<InvestorNotes n={null} />);
+    expect(container.textContent).toBe('');
+  });
+});

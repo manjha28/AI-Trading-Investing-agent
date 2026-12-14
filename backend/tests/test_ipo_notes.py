@@ -1,0 +1,260 @@
+"""Investor notes read by code from offer documents. TEST FIXTURE: every page below copies the layout of real offer documents (wrapped labels, footnote
+marks, unit columns, part-year columns first or last, Indian digit grouping) with made-up companies and made-up numbers."""
+from decimal import Decimal
+
+from app.research.ipo import notes as N
+from test_research_pipeline import test_engine  # noqa: F401
+
+# TEST FIXTURE: a lender's KPI table, part years first, header split over lines, unit column, footnote marks, a label carried onto the next line.
+KPI_LENDER = """Key Performance Indicators
+Particulars Unit As of/ For the six As of / For the Financial Year
+months period ended ended March 31,
+September 30
+2026 2025 2026 2025 2024
+Unique active customers(1) Nos. 12,00,000 9,00,000 11,00,000 8,00,000 6,00,000
+Total Assets Under Management (“AUM”)(15) in ₹ million 50,000.00 30,000.00 40,000.00 25,000.00 20,000.00
+Gross Stage 3 Loans(8) in ₹ million 900.00 500.00 600.00 650.00 400.00
+Gross stage 3 loans ratio(9) % 1.80% 1.67% 1.50% 2.60% 2.00%
+Net stage 3 loans ratio(10) % 0.40% 0.45% 0.35% 0.80% 0.60%
+Provision coverage ratio(12) % 78.00% 73.00% 77.00% 69.00% 70.00%
+Total Gross Loans (on-book)(16) in ₹ million 40,000.00 25,000.00 32,000.00 20,000.00 15,000.00
+Return on Equity(13) % 14.00% 12.00% 13.50% 9.00% 3.00%
+"""
+
+# TEST FIXTURE: risk factor tables with 'Fiscal' columns and part years named by bare years under 'September'.
+RISKS = """RISK FACTORS
+1. Our business is significantly dependent on the lending activities of our Material
+Subsidiary and any adverse development could affect us.
+Some text about the risk.
+Particulars As of and for the six months As of and for the Fiscal
+period ended September 30,
+2026 2025 2026 2025 2024
+AUM-Secured loans (as a % 2.00% 0.50% 1.00% 0.20% Nil
+of Total AUM)
+Particulars For the six For the six Fiscal 2026 Fiscal 2025 Fiscal 2024
+months months
+period ended period ended
+September September
+30, 2026 30, 2025
+Loss on guarantees settled (in ₹ million) 400.00 300.00 1,500.00 900.00 200.00
+Contribution of our Material Subsidiary to our 94.00% 80.00% 82.00% 78.00% 84.00%
+total revenue from operations (in %)
+Finance Costs (in ₹ million) 2,000.00 1,000.00 2,500.00 1,500.00 1,000.00
+Current Borrowings (as a % of total borrowing) 58.00% 50.00% 55.00% 40.00% 30.00%
+2. We operate in a highly competitive industry and may not be able to
+compete effectively.
+On January 2, 2025, trading in one series of non-convertible debentures issued by our Material Subsidiary was suspended by the BSE for a delay in filing.
+There are no instances of default in repayment of principal or interest in the past.
+"""
+
+# TEST FIXTURE: basis for offer price.
+BASIS = """BASIS FOR OFFER PRICE
+C. Industry Peer Group P/E ratio
+Particulars P/E ratio
+Highest 70.10
+Lowest 15.20
+Average 35.50
+D. Industry Peer Group P/B ratio
+Highest 5.40
+Lowest 2.40
+Average 3.40
+F. Net Asset Value (“NAV”) per Share
+Period NAV per Equity Share (₹)
+As on September 30, 2026 80.00
+As on March 31, 2026 70.00
+- At the Cap Price [●]*
+G. Comparison of accounting ratios with Listed Industry Peers
+O. Weighted average cost of acquisition
+(a) Weighted average cost of acquisition of Primary Issuances Nil [●] [●]
+(b) Weighted average cost of acquisition of Secondary Transactions Nil [●] [●]
+- Based on Primary Issuance Nil [●] [●]
+- Based on Secondary Transactions 200.00 [●] [●]
+"""
+
+# TEST FIXTURE: capital structure with the selling shareholders' cost and WACA by period.
+CAPITAL = """CAPITAL STRUCTURE
+The aggregate of 30,00,00,000 Equity Shares outstanding prior to the Offer.
+Last one year preceding the date of this Red Herring 120.00 [●] Nil – 104,000
+Prospectus
+Last three years preceding the date 140.00 [●] Nil – 104,000
+of this Red Herring Prospectus
+30. Average cost of acquisition of Specified Securities for the Selling Shareholders
+Name of the Selling Shareholder Number of Equity Average cost of
+Shares acquisition per Equity
+Share* (in ₹)
+The Example Fund III Pte. Ltd. 70,000,000 90.50
+Sample Ventures 8,000,000 10.70
+Notes:
+Each equity share of face value of ₹10 has been sub-divided into two Equity Shares of face value of ₹5 each. Bonus issue in the ratio of 399:1 was made.
+Our Company does not have an identifiable promoter in terms of the SEBI ICDR Regulations.
+"""
+
+# TEST FIXTURE: litigation summary table.
+LITIGATION = """OUTSTANDING LITIGATION AND MATERIAL DEVELOPMENTS
+Category of individuals / entities Criminal Tax proceedings Statutory or Material civil Aggregate
+proceedings regulatory litigation amount
+proceedings involved (in ₹
+million)(1)
+Against the Company Nil 3 Nil Nil 140.00
+By our Material Subsidiary 1,200 NA NA Nil 250.00
+Against our Material Subsidiary Nil 6 2 Nil 70.00
+Against the Directors Nil Nil Nil Nil Nil
+The RBI carried out an inspection of our Material Subsidiary and made certain observations regarding deficiencies in its collection practices.
+"""
+
+
+def _doc():
+    pages = ["cover"] * 3 + [RISKS, CAPITAL, BASIS, KPI_LENDER, LITIGATION]
+    sections = {"risk_factors": {"from_page": 4, "to_page": 4}, "capital_structure": {"from_page": 5, "to_page": 5},
+                "basis_price": {"from_page": 6, "to_page": 7}, "litigation": {"from_page": 8, "to_page": 8}}
+    return pages, sections
+
+
+def test_kpi_rows_get_their_periods_units_and_clean_labels():
+    pages, sections = _doc()
+    n = N.read(pages, sections)
+    k = {r["label"]: r for r in n["kpi_table"]}
+    aum = k["Total Assets Under Management (“AUM”)"]
+    assert aum["unit"] == "cr" and [v["period"] for v in aum["values"]] == ["2026-09", "2025-09", "FY2026", "FY2025", "FY2024"]
+    assert aum["values"][0]["value"] == "5000" and aum["values"][0]["label"] == "Sep 2026"
+    assert k["Unique active customers"]["values"][2]["value"] == "1100000"
+    assert k["Gross stage 3 loans ratio"]["unit"] == "%"
+    m = n["metrics"]
+    assert m["gs3_ratio"]["values"][0]["value"] == "1.8" and m["pcr"]["values"][2]["value"] == "77"
+    assert m["gs3_amount"]["page"] == 7 and m["gross_loans"]["values"][0]["value"] == "4000"
+
+
+def test_risk_tables_with_fiscal_columns_and_wrapped_labels():
+    pages, sections = _doc()
+    m = N.read(pages, sections)["metrics"]
+    g = m["guarantee_losses"]
+    assert [v["period"] for v in g["values"]] == ["2026-09", "2025-09", "FY2026", "FY2025", "FY2024"]
+    assert g["values"][2]["value"] == "150" and g["unit"] == "cr"
+    assert m["subsidiary_revenue_share"]["values"][0]["value"] == "94"
+    assert m["current_borrowings_share"]["values"][0]["value"] == "58"
+    assert m["finance_costs"]["values"][1]["value"] == "100"
+
+
+def test_basis_waca_sellers_and_shares():
+    pages, sections = _doc()
+    n = N.read(pages, sections)
+    assert n["industry_pe"] == {"page": 6, "high": "70.1", "low": "15.2", "avg": "35.5"}
+    assert n["industry_pb"]["avg"] == "3.4"
+    assert n["nav"]["value"] == "80" and "September 30, 2026" in n["nav"]["as_of"]
+    w = n["waca"]
+    assert w["secondary_waca"]["value"] == "200" and w["primary_waca"]["value"] is None
+    assert w["selling_waca_1y"]["value"] == "120" and w["selling_waca_3y"]["value"] == "140"
+    s = n["selling_costs"]
+    assert [x["name"] for x in s] == ["The Example Fund III Pte. Ltd.", "Sample Ventures"] and s[1]["avg_cost"] == "10.7"
+    assert n["pre_offer_shares"]["value"] == 300_000_000
+    assert {a["kind"] for a in n["corporate_actions"]} == {"bonus", "split"}
+    assert n["no_promoter_page"] == 5
+
+
+def test_litigation_risks_and_sentences():
+    pages, sections = _doc()
+    n = N.read(pages, sections)
+    rows = {r["who"]: r for r in n["litigation"]["rows"]}
+    assert rows["Against our Material Subsidiary"]["tax"] == 6 and rows["Against our Material Subsidiary"]["regulatory"] == 2
+    assert rows["By our Material Subsidiary"]["criminal"] == 1200 and rows["Against the Company"]["amount_cr"] == "14"
+    assert n["risks"]["count"] == 2 and n["risks"]["first"][0]["text"].startswith("Our business is significantly dependent")
+    keys = {s["key"] for s in n["sentences"]}
+    assert "suspension" in keys and "regulator_inspection" in keys and "default" not in keys
+
+
+def test_points_worked_out_from_the_band():
+    pages, sections = _doc()
+    n = N.read(pages, sections)
+    fin = {"pat": {"values": {"FY2026": "120", "FY2025": "50"}}}
+    out = N.points(n, price_high=Decimal("180"), fin=fin, fresh_cr=Decimal("750"))
+    v = {x["key"]: x["text"] for x in out["valuation"]}
+    assert "2.25x" in v["pb"] and "3.4x" in v["pb"]
+    assert "41,666,667 of them new" in v["market_cap"] and "₹6,150 cr" in v["market_cap"] and "51.3x FY26 profit" in v["market_cap"]
+    assert "10% below" in v["secondary_waca"]
+    p = {x["key"]: x for x in out["points"]}
+    assert p["guarantee_losses"]["level"] == "red" and "FY26" in p["guarantee_losses"]["text"]     # 150 cr paid against 120 cr profit
+    assert p["seller_low_cost"]["text"].startswith("Sample Ventures")
+    assert p["subsidiary_revenue_share"]["level"] == "amber" and p["no_promoter"]["level"] == "info"
+    assert p["bad_loans_faster"]["level"] == "red"           # bad loans +50% from FY26 to Sep 2026, loans +25%
+    assert out["points"][0]["level"] == "red"
+
+
+# TEST FIXTURE: a manufacturer's document, worded differently: '(₹ in crore)' as a page unit, 'Fiscal' columns only, ratios in their own words.
+KPI_MAKER = """Key Performance Indicators
+(₹ in crore, unless otherwise stated)
+Particulars Fiscal 2026 Fiscal 2025 Fiscal 2024
+Revenue from operations (₹ in crore) 1,250.50 1,000.25 800.10
+EBITDA Margin (%) 18.20 17.10 15.00
+Capacity utilisation (%) 72.5 68.0 61.0
+Attrition rate (%) 31.00 29.00 25.00
+Revenue from top 10 customers (% of revenue) 64.00 60.00 55.00
+"""
+
+BASIS_MAKER = """BASIS FOR ISSUE PRICE
+Industry Peer Group P/E ratio
+Highest 48.0
+Lowest 22.0
+Industry Average 33.0
+Net Asset Value per Equity Share
+As at March 31, 2026 145.20
+There has been no issuance of Equity Shares in the last 18 months.
+"""
+
+
+def test_a_differently_worded_document():
+    pages = ["cover", BASIS_MAKER, KPI_MAKER]
+    sections = {"basis_price": {"from_page": 2, "to_page": 3}}
+    n = N.read(pages, sections)
+    m = n["metrics"]
+    assert [v["period"] for v in m["ebitda_margin"]["values"]] == ["FY2026", "FY2025", "FY2024"]
+    assert m["attrition"]["values"][0]["value"] == "31" and m["top_customers"]["values"][0]["value"] == "64"
+    assert m["capacity_utilisation"]["values"][0]["value"] == "72.5"
+    assert n["industry_pe"]["avg"] == "33" and n["nav"]["value"] == "145.2"
+    p = {x["key"]: x for x in N.points(n, price_high=Decimal("290"))["points"]}
+    assert p["attrition"]["level"] == "amber" and p["top_customers"]["level"] == "amber"
+    assert "gs3_ratio" not in p
+
+
+def test_waca_by_period_skips_the_span_and_names_carry_over():
+    page = """CAPITAL STRUCTURE
+Last 18 months preceding the date of this Red Herring Prospectus 130.00 [●]
+Average cost of acquisition of Equity Shares for the Selling Shareholders
+Name of the Selling Shareholder Number of Equity Shares Average cost of acquisition per Equity Share (in ₹)
+The Long Named Investment Holdings
+Fund Example Limited 1,00,000 25.00
+Another Holder LLP 2,000,000 Nil
+31. Shareholding of our top ten shareholders
+1. The Long Named Investment 1,00,000 23.26% [●]
+"""
+    n = N.read(["cover", page], {"capital_structure": {"from_page": 2, "to_page": 2}})
+    assert n["waca"]["selling_waca_18m"]["value"] == "130"
+    assert [x["name"] for x in n["selling_costs"]] == ["The Long Named Investment Holdings Fund Example Limited", "Another Holder LLP"]
+
+
+def test_a_reading_made_before_the_notes_gets_them_from_its_kept_text(test_engine, tmp_path, monkeypatch):  # noqa: F811
+    from datetime import datetime, timezone
+
+    from sqlalchemy.orm import Session
+
+    from app.config import settings
+    from app.models.ipo import IpoDocument, IpoDocumentAnalysis
+    from app.research.ipo import documents as D, pdftext, service as SV, store
+    monkeypatch.setattr(settings, "ipo_raw_dir", str(tmp_path))
+    now = datetime(2026, 12, 14, 5, 0, tzinfo=timezone.utc)
+    pages, sections = _doc()
+    with Session(test_engine) as db:
+        i = store.upsert_issue(db, {"symbol": "NOTESFIX", "company_name": "Notes Fixture Limited", "status": "open", "price_high": "180"}, source="t", now=now)
+        doc = IpoDocument(issue_id=i.id, kind="rhp", url="https://example.invalid/NOTESFIX.pdf", status="read", sha256="notesfix", pages=len(pages))
+        db.add(doc)
+        db.flush()
+        an = IpoDocumentAnalysis(document_id=doc.id, reader_version=D.READER_VERSION, built_at=now, sections=sections, facts={}, answers={}, flags=[])
+        db.add(an)
+        db.commit()
+        pdftext.save_text(str(tmp_path), "notesfix", pages)
+        s = SV.document_summary(db, i, (doc, an), investor=True)
+        inv = s["investor"]
+        assert inv["version"] == N.NOTES_VERSION and inv["industry_pe"]["avg"] == "35.5" and len(inv["sellers"]) == 2
+        assert any(p["key"] == "guarantee_losses" for p in inv["points"])
+        db.refresh(an)
+        assert an.facts["notes"]["version"] == N.NOTES_VERSION                    # kept with the reading
+        assert SV.document_summary(db, i, (doc, an))["investor"] is None          # the list view leaves them out
