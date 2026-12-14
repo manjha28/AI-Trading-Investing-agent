@@ -141,7 +141,7 @@ def _call(payload: dict[str, Any], call: Any) -> dict[str, Any] | None:
     for attempt in range(2):
         try:
             model = ai_analyst.configured_model() or ""
-            body = call(payload) if call is not None else ai_analyst._call_gemini(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
+            body = call(payload) if call is not None else ai_analyst.call_reader_ai(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
             out = json.loads(reader._text_of(body) or "{}")
             return out if isinstance(out, dict) else None
         except Exception as exc:  # noqa: BLE001 - the code reader's rows stand

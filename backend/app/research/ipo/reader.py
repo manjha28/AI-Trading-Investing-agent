@@ -170,7 +170,7 @@ def ask(pages: list[str], sections: dict[str, dict[str, int]], *, call: Any = No
             parsed = None
             for attempt in range(2):                 # one more try: a cut-off or malformed reply is often fine the second time
                 try:
-                    body = call(payload) if call is not None else ai_analyst._call_gemini(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
+                    body = call(payload) if call is not None else ai_analyst.call_reader_ai(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
                     parsed = json.loads(_text_of(body) or "{}")
                     break
                 except Exception as exc:  # noqa: BLE001 - one failed call leaves its questions unanswered; the rest go on
@@ -250,7 +250,7 @@ def ask_financials(pages: list[str], sections: dict[str, dict[str, int]], missin
     }
     try:
         model = ai_analyst.configured_model() or ""
-        body = call(payload) if call is not None else ai_analyst._call_gemini(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
+        body = call(payload) if call is not None else ai_analyst.call_reader_ai(model, payload, settings.gemini_api_key.get_secret_value(), float(settings.gemini_timeout_seconds))  # type: ignore[union-attr]
         parsed = json.loads(_text_of(body) or "{}")
     except Exception as exc:  # noqa: BLE001 - the rows stay unread
         logger.warning("ipo_reader_financials_failed error_class=%s", type(exc).__name__)

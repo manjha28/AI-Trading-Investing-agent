@@ -271,6 +271,9 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-2.5-flash"
     gemini_timeout_seconds: int = Field(default=90, ge=5, le=300)
+    # Tried before Gemini for IPO document reading only (reader.py, extract.py); Gemini is still the fallback.
+    zai_api_key: SecretStr | None = None
+    zai_model: str = "glm-4.6"
     # Authorised fundamentals feed (e.g. a licensed vendor). OFF by default; Screener.in has no authorised automated access.
     fundamentals_feed_enabled: bool = False
     fundamentals_feed_base_url: str | None = None
