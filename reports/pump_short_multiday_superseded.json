@@ -1,0 +1,4926 @@
+{
+ "events": 138,
+ "coins": 75,
+ "delisted_coins_with_events": 8,
+ "buckets": {
+  "3-day only (never +100% in 24h)": 73,
+  "+200-400%": 9,
+  "+100-200%": 52,
+  "+400% or more": 4
+ },
+ "split_events": {
+  "train": 82,
+  "val": 28,
+  "hold": 28
+ },
+ "split_dates": [
+  "2026-05-07 14:00:00+00:00",
+  "2026-08-09 10:00:00+00:00"
+ ],
+ "event_list": [
+  {
+   "symbol": "TRXUSD",
+   "t": "2024-12-03 23:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.96,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AIXBTUSD",
+   "t": "2025-01-16 05:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.4,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "TRUMPUSD",
+   "t": "2025-01-19 17:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 2.05,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "VINEUSD",
+   "t": "2025-01-25 19:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 2.21,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "VVVUSD",
+   "t": "2025-02-06 01:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.27,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "ARCUSD",
+   "t": "2025-02-11 04:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.81,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AVAAIUSD",
+   "t": "2025-02-12 21:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.33,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "PIUSD",
+   "t": "2025-02-23 06:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.0,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "VINEUSD",
+   "t": "2025-03-31 09:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.47,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "POPCATUSD",
+   "t": "2025-04-12 14:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.3,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "GRIFFAINUSD",
+   "t": "2025-04-23 04:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.87,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "MOODENGUSD",
+   "t": "2025-05-09 00:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.87,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "PNUTUSD",
+   "t": "2025-05-09 13:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.87,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "GOATUSD",
+   "t": "2025-05-09 20:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.84,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "MUBARAKUSD",
+   "t": "2025-05-09 23:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.9,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "ETHFIUSD",
+   "t": "2025-05-10 22:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.63,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "INITUSD",
+   "t": "2025-05-11 03:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.49,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "PIUSD",
+   "t": "2025-05-12 07:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.75,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "COOKIEUSD",
+   "t": "2025-05-23 13:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.22,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "TRBUSD",
+   "t": "2025-05-29 14:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.34,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "OMNIUSD",
+   "t": "2025-07-11 01:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 2.36,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "VINEUSD",
+   "t": "2025-07-27 09:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.26,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "OMNIUSD",
+   "t": "2025-07-29 08:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.07,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "MEMEFIUSD",
+   "t": "2025-08-06 16:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 2.84,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "BIOUSD",
+   "t": "2025-08-10 04:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.38,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AVAAIUSD",
+   "t": "2025-08-10 18:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.77,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "API3USD",
+   "t": "2025-08-19 08:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.86,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "BIOUSD",
+   "t": "2025-08-22 23:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.48,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "MUSD",
+   "t": "2025-08-30 08:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.9,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "WLDUSD",
+   "t": "2025-09-09 03:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.67,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "BIDUSD",
+   "t": "2025-09-09 22:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.94,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "BAKEUSD",
+   "t": "2025-09-10 05:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 4.19,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "HUSD",
+   "t": "2025-09-13 17:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.77,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "TSTUSD",
+   "t": "2025-09-17 02:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.51,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "1000SATSUSD",
+   "t": "2025-09-27 15:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.53,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "COAIUSD",
+   "t": "2025-10-08 08:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.1,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "ZECUSD",
+   "t": "2025-10-11 08:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.49,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "HUSD",
+   "t": "2025-10-13 19:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.52,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "FFUSD",
+   "t": "2025-10-13 22:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.38,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "COAIUSD",
+   "t": "2025-10-15 08:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.59,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "BLESSUSD",
+   "t": "2025-10-15 16:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 5.92,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "EVAAUSD",
+   "t": "2025-10-16 12:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.89,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AIAUSD",
+   "t": "2025-10-21 15:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.46,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "COAIUSD",
+   "t": "2025-10-22 17:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 2.76,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "HUSD",
+   "t": "2025-10-24 18:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.55,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "BLESSUSD",
+   "t": "2025-10-25 10:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.92,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "VIRTUALUSD",
+   "t": "2025-10-27 01:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.31,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "EVAAUSD",
+   "t": "2025-10-27 09:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.39,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "ZKUSD",
+   "t": "2025-11-02 05:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.2,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AIAUSD",
+   "t": "2025-11-04 16:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 7.01,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "FILUSD",
+   "t": "2025-11-07 16:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.22,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "HUSD",
+   "t": "2025-11-07 18:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.12,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "ARUSD",
+   "t": "2025-11-07 22:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.57,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "CROSSUSD",
+   "t": "2025-11-15 23:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.02,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "XANUSD",
+   "t": "2025-11-18 22:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.7,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AIAUSD",
+   "t": "2025-11-22 13:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.02,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "PIPPINUSD",
+   "t": "2025-12-10 02:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.0,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "HUSD",
+   "t": "2025-12-22 17:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.45,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "IPUSD",
+   "t": "2026-01-13 16:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.47,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "HANAUSD",
+   "t": "2026-01-21 05:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.14,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "RIVERUSD",
+   "t": "2026-01-22 22:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.58,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "YALAUSD",
+   "t": "2026-02-10 08:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.51,
+   "split": "train",
+   "delisted": true
+  },
+  {
+   "symbol": "PIPPINUSD",
+   "t": "2026-02-10 12:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.53,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "BERAUSD",
+   "t": "2026-02-11 21:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.01,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "VVVUSD",
+   "t": "2026-02-15 05:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.51,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "INITUSD",
+   "t": "2026-02-16 17:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.61,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "XANUSD",
+   "t": "2026-03-15 06:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.11,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AINUSD",
+   "t": "2026-03-19 00:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.38,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "SOLVUSD",
+   "t": "2026-04-02 12:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.51,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "REDUSD",
+   "t": "2026-04-07 07:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.05,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "FFUSD",
+   "t": "2026-04-10 18:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.02,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AINUSD",
+   "t": "2026-04-12 10:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.05,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "BLESSUSD",
+   "t": "2026-04-13 09:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 2.47,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "BIOUSD",
+   "t": "2026-04-16 00:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.3,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "ORDIUSD",
+   "t": "2026-04-16 07:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.98,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "1000SATSUSD",
+   "t": "2026-04-16 15:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.82,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "NEIROUSD",
+   "t": "2026-04-16 16:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.92,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "SIRENUSD",
+   "t": "2026-04-16 19:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.65,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "RAVEUSD",
+   "t": "2026-04-18 07:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 3.0,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "AIOTUSD",
+   "t": "2026-04-28 04:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.6,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "TSTUSD",
+   "t": "2026-05-04 08:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.99,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "DOGSUSD",
+   "t": "2026-05-05 04:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.16,
+   "split": "train",
+   "delisted": false
+  },
+  {
+   "symbol": "LABUSD",
+   "t": "2026-05-07 14:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.28,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "SAGAUSD",
+   "t": "2026-05-12 12:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.21,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "BUSD",
+   "t": "2026-05-13 11:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.17,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "EDENUSD",
+   "t": "2026-05-19 16:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.88,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "BEATUSD",
+   "t": "2026-05-22 18:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.81,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "LABUSD",
+   "t": "2026-05-31 21:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.06,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "HUSD",
+   "t": "2026-06-01 00:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.12,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "SKYAIUSD",
+   "t": "2026-06-06 19:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.93,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "BEATUSD",
+   "t": "2026-06-07 16:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.0,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "BLESSUSD",
+   "t": "2026-06-07 23:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.59,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "PIPPINUSD",
+   "t": "2026-06-08 18:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.79,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "AIOUSD",
+   "t": "2026-06-11 02:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.04,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "HUSD",
+   "t": "2026-06-11 10:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.53,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "COAIUSD",
+   "t": "2026-06-13 13:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.87,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "SKYAIUSD",
+   "t": "2026-06-13 19:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.32,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "EVAAUSD",
+   "t": "2026-06-15 03:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.34,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "VELVETUSD",
+   "t": "2026-06-27 05:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.63,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "RAVEUSD",
+   "t": "2026-06-29 05:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.81,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "MUSD",
+   "t": "2026-07-02 06:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.73,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "LABUSD",
+   "t": "2026-07-04 14:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.74,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "EVAAUSD",
+   "t": "2026-07-07 13:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.84,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "EVAAUSD",
+   "t": "2026-07-15 00:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.46,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "BUSD",
+   "t": "2026-07-19 12:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.56,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "BANKUSD",
+   "t": "2026-07-25 14:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.29,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "ESPORTSUSD",
+   "t": "2026-07-25 18:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.38,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "GIGGLEUSD",
+   "t": "2026-08-01 05:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.7,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "BLESSUSD",
+   "t": "2026-08-02 14:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.93,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "SKYAIUSD",
+   "t": "2026-08-04 14:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.6,
+   "split": "val",
+   "delisted": false
+  },
+  {
+   "symbol": "BMTUSD",
+   "t": "2026-08-09 10:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.95,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "BEATUSD",
+   "t": "2026-08-09 22:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.43,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "MUBARAKUSD",
+   "t": "2026-08-09 22:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.84,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "TSTUSD",
+   "t": "2026-08-10 09:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.65,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "AKEUSD",
+   "t": "2026-08-13 19:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.07,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "VELVETUSD",
+   "t": "2026-08-14 05:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.54,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "TRUMPUSD",
+   "t": "2026-08-22 04:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.91,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "TACUSD",
+   "t": "2026-08-26 07:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.15,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "AKEUSD",
+   "t": "2026-09-02 18:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.3,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "SOPHUSD",
+   "t": "2026-09-08 03:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.34,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "AINUSD",
+   "t": "2026-09-15 01:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.11,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "AKEUSD",
+   "t": "2026-09-16 05:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.62,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "MUBARAKUSD",
+   "t": "2026-09-22 10:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.89,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "AINUSD",
+   "t": "2026-10-03 17:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.64,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "STRKUSD",
+   "t": "2026-10-10 18:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.59,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "BMTUSD",
+   "t": "2026-10-24 03:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 0.73,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "ORDERUSD",
+   "t": "2026-10-24 09:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.57,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "JCTUSD",
+   "t": "2026-10-24 17:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.7,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "AINUSD",
+   "t": "2026-10-27 02:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 2.47,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "EVAAUSD",
+   "t": "2026-10-27 23:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.57,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "ESPORTSUSD",
+   "t": "2026-11-01 14:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.23,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "AKEUSD",
+   "t": "2026-11-06 06:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.46,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "JCTUSD",
+   "t": "2026-11-08 10:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 4.05,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "INITUSD",
+   "t": "2026-11-10 14:00:00+00:00",
+   "kind": "24h",
+   "peak_gain24": 1.02,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "AKEUSD",
+   "t": "2026-11-13 08:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 3.83,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "EVAAUSD",
+   "t": "2026-11-15 08:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.13,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "BLESSUSD",
+   "t": "2026-11-16 14:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.11,
+   "split": "hold",
+   "delisted": false
+  },
+  {
+   "symbol": "MMTUSD",
+   "t": "2026-11-18 05:00:00+00:00",
+   "kind": "3-day",
+   "peak_gain24": 1.21,
+   "split": "hold",
+   "delisted": false
+  }
+ ],
+ "passes": [],
+ "versions": [
+  {
+   "version": "C1|x1.05|a",
+   "train": {
+    "n": 62,
+    "mean": 4.19,
+    "median": 2.09,
+    "win": 54.8,
+    "worst": -58.9,
+    "sr": 0.19674321504735698,
+    "no_top3": 2.19
+   },
+   "val": {
+    "n": 21,
+    "mean": 3.56,
+    "median": -4.85,
+    "win": 42.9,
+    "worst": -29.1,
+    "sr": 0.14883093056237648,
+    "no_top3": -3.39
+   },
+   "hold": {
+    "n": 18,
+    "mean": 1.82,
+    "median": 3.54,
+    "win": 50.0,
+    "worst": -51.6,
+    "sr": 0.06908028577834234,
+    "no_top3": -5.25
+   },
+   "all": {
+    "n": 101,
+    "mean": 3.64,
+    "median": 0.63,
+    "win": 51.5,
+    "worst": -58.9,
+    "sr": 0.1592050000209766,
+    "no_top3": 2.06
+   },
+   "signals_before_limits": 103,
+   "null_tv": {
+    "n": 1516,
+    "mean": 1.81,
+    "median": -2.84,
+    "win": 44.1,
+    "worst": -60.2,
+    "sr": 0.09869716846296196,
+    "no_top3": 1.69
+   },
+   "tv": {
+    "n": 83,
+    "mean": 4.03,
+    "median": 0.63,
+    "win": 51.8,
+    "worst": -58.9,
+    "sr": 0.1833012738860315,
+    "no_top3": 2.15
+   },
+   "top_coin_share": 0.34,
+   "total_usd": 575.0,
+   "funding_pct_mean": -0.479,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.019,
+   "shorts_paid_funding_share": 0.49,
+   "dsr": 0.32,
+   "enough_events": true,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1|x1.05|b",
+   "train": {
+    "n": 62,
+    "mean": 4.57,
+    "median": 3.33,
+    "win": 58.1,
+    "worst": -58.9,
+    "sr": 0.22063123488089,
+    "no_top3": 2.62
+   },
+   "val": {
+    "n": 21,
+    "mean": 2.09,
+    "median": -2.37,
+    "win": 47.6,
+    "worst": -29.1,
+    "sr": 0.10286307679806059,
+    "no_top3": -4.27
+   },
+   "hold": {
+    "n": 18,
+    "mean": -0.48,
+    "median": -3.74,
+    "win": 50.0,
+    "worst": -51.6,
+    "sr": -0.019659178295764874,
+    "no_top3": -7.13
+   },
+   "all": {
+    "n": 101,
+    "mean": 3.15,
+    "median": 2.48,
+    "win": 54.5,
+    "worst": -58.9,
+    "sr": 0.146858587604832,
+    "no_top3": 1.75
+   },
+   "signals_before_limits": 103,
+   "null_tv": {
+    "n": 1510,
+    "mean": 1.9,
+    "median": -1.52,
+    "win": 45.7,
+    "worst": -55.7,
+    "sr": 0.10336888523004892,
+    "no_top3": 1.76
+   },
+   "tv": {
+    "n": 83,
+    "mean": 3.94,
+    "median": 3.08,
+    "win": 55.4,
+    "worst": -58.9,
+    "sr": 0.1910235522584947,
+    "no_top3": 2.25
+   },
+   "top_coin_share": 0.27,
+   "total_usd": 460.2,
+   "funding_pct_mean": -0.452,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.018,
+   "shorts_paid_funding_share": 0.43,
+   "dsr": 0.389,
+   "enough_events": true,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1|x1.05|c",
+   "train": {
+    "n": 58,
+    "mean": 4.82,
+    "median": 3.83,
+    "win": 53.4,
+    "worst": -58.9,
+    "sr": 0.16255724902854668,
+    "no_top3": 1.34
+   },
+   "val": {
+    "n": 20,
+    "mean": 9.34,
+    "median": 1.1,
+    "win": 50.0,
+    "worst": -29.1,
+    "sr": 0.2831164677487544,
+    "no_top3": -1.04
+   },
+   "hold": {
+    "n": 17,
+    "mean": -0.19,
+    "median": -16.62,
+    "win": 35.3,
+    "worst": -52.7,
+    "sr": -0.005118607928345167,
+    "no_top3": -12.73
+   },
+   "all": {
+    "n": 95,
+    "mean": 4.87,
+    "median": -0.8,
+    "win": 49.5,
+    "worst": -58.9,
+    "sr": 0.15179151707206465,
+    "no_top3": 2.05
+   },
+   "signals_before_limits": 103,
+   "null_tv": {
+    "n": 1534,
+    "mean": 3.5,
+    "median": -2.67,
+    "win": 48.6,
+    "worst": -65.5,
+    "sr": 0.12241218114540449,
+    "no_top3": 3.32
+   },
+   "tv": {
+    "n": 78,
+    "mean": 5.98,
+    "median": 3.83,
+    "win": 52.6,
+    "worst": -58.9,
+    "sr": 0.19536500395587186,
+    "no_top3": 2.87
+   },
+   "top_coin_share": 0.35,
+   "total_usd": 662.4,
+   "funding_pct_mean": -0.509,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.019,
+   "shorts_paid_funding_share": 0.46,
+   "dsr": 0.239,
+   "enough_events": true,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1|x1.1|a",
+   "train": {
+    "n": 58,
+    "mean": 6.63,
+    "median": 3.81,
+    "win": 62.1,
+    "worst": -32.2,
+    "sr": 0.3303883331826003,
+    "no_top3": 4.6
+   },
+   "val": {
+    "n": 21,
+    "mean": 1.44,
+    "median": -4.85,
+    "win": 42.9,
+    "worst": -35.2,
+    "sr": 0.05561117450440732,
+    "no_top3": -5.86
+   },
+   "hold": {
+    "n": 16,
+    "mean": 5.34,
+    "median": 16.92,
+    "win": 62.5,
+    "worst": -58.9,
+    "sr": 0.18340209443149397,
+    "no_top3": -2.25
+   },
+   "all": {
+    "n": 95,
+    "mean": 5.26,
+    "median": 3.57,
+    "win": 57.9,
+    "worst": -58.9,
+    "sr": 0.22623833588613831,
+    "no_top3": 3.64
+   },
+   "signals_before_limits": 100,
+   "null_tv": {
+    "n": 1415,
+    "mean": 0.85,
+    "median": -2.67,
+    "win": 43.8,
+    "worst": -66.6,
+    "sr": 0.044213590900959346,
+    "no_top3": 0.7
+   },
+   "tv": {
+    "n": 79,
+    "mean": 5.25,
+    "median": 3.09,
+    "win": 57.0,
+    "worst": -35.2,
+    "sr": 0.23975086096487172,
+    "no_top3": 3.32
+   },
+   "top_coin_share": 0.27,
+   "total_usd": 517.5,
+   "funding_pct_mean": -0.581,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.015,
+   "shorts_paid_funding_share": 0.49,
+   "dsr": 0.705,
+   "enough_events": true,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1|x1.1|b",
+   "train": {
+    "n": 58,
+    "mean": 7.05,
+    "median": 5.4,
+    "win": 65.5,
+    "worst": -32.2,
+    "sr": 0.3690362844984296,
+    "no_top3": 5.1
+   },
+   "val": {
+    "n": 21,
+    "mean": 0.24,
+    "median": -2.37,
+    "win": 47.6,
+    "worst": -35.2,
+    "sr": 0.010922121414014805,
+    "no_top3": -6.42
+   },
+   "hold": {
+    "n": 17,
+    "mean": 5.55,
+    "median": 15.01,
+    "win": 64.7,
+    "worst": -58.9,
+    "sr": 0.19136032113875157,
+    "no_top3": -2.09
+   },
+   "all": {
+    "n": 96,
+    "mean": 5.3,
+    "median": 4.06,
+    "win": 61.5,
+    "worst": -58.9,
+    "sr": 0.24062364200936434,
+    "no_top3": 3.78
+   },
+   "signals_before_limits": 100,
+   "null_tv": {
+    "n": 1432,
+    "mean": 1.82,
+    "median": -0.79,
+    "win": 47.4,
+    "worst": -57.2,
+    "sr": 0.09388943767359739,
+    "no_top3": 1.68
+   },
+   "tv": {
+    "n": 79,
+    "mean": 5.24,
+    "median": 3.57,
+    "win": 60.8,
+    "worst": -35.2,
+    "sr": 0.2595693330461449,
+    "no_top3": 3.52
+   },
+   "top_coin_share": 0.17,
+   "total_usd": 532.8,
+   "funding_pct_mean": -0.545,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.43,
+   "dsr": 0.793,
+   "enough_events": true,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1|x1.1|c",
+   "train": {
+    "n": 54,
+    "mean": 8.37,
+    "median": 12.62,
+    "win": 63.0,
+    "worst": -54.9,
+    "sr": 0.2790290137583106,
+    "no_top3": 4.83
+   },
+   "val": {
+    "n": 20,
+    "mean": 10.48,
+    "median": 11.51,
+    "win": 55.0,
+    "worst": -35.2,
+    "sr": 0.30315969460686043,
+    "no_top3": 0.31
+   },
+   "hold": {
+    "n": 15,
+    "mean": 7.72,
+    "median": -0.8,
+    "win": 46.7,
+    "worst": -58.9,
+    "sr": 0.18971532552996642,
+    "no_top3": -6.08
+   },
+   "all": {
+    "n": 89,
+    "mean": 8.73,
+    "median": 11.36,
+    "win": 58.4,
+    "worst": -58.9,
+    "sr": 0.2640168530952873,
+    "no_top3": 5.85
+   },
+   "signals_before_limits": 100,
+   "null_tv": {
+    "n": 1397,
+    "mean": 3.5,
+    "median": 0.27,
+    "win": 50.1,
+    "worst": -68.1,
+    "sr": 0.11302487314204891,
+    "no_top3": 3.3
+   },
+   "tv": {
+    "n": 74,
+    "mean": 8.94,
+    "median": 12.62,
+    "win": 60.8,
+    "worst": -54.9,
+    "sr": 0.28551662794265836,
+    "no_top3": 5.79
+   },
+   "top_coin_share": 0.19,
+   "total_usd": 907.5,
+   "funding_pct_mean": -0.709,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.015,
+   "shorts_paid_funding_share": 0.51,
+   "dsr": 0.562,
+   "enough_events": true,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2|x1.05|a",
+   "train": {
+    "n": 56,
+    "mean": 2.11,
+    "median": -1.23,
+    "win": 46.4,
+    "worst": -21.1,
+    "sr": 0.1318552329276039,
+    "no_top3": -0.08
+   },
+   "val": {
+    "n": 17,
+    "mean": 11.64,
+    "median": 4.77,
+    "win": 64.7,
+    "worst": -14.3,
+    "sr": 0.5406826030506483,
+    "no_top3": 4.03
+   },
+   "hold": {
+    "n": 13,
+    "mean": -1.29,
+    "median": -6.69,
+    "win": 38.5,
+    "worst": -31.2,
+    "sr": -0.06268363630714706,
+    "no_top3": -9.34
+   },
+   "all": {
+    "n": 86,
+    "mean": 3.48,
+    "median": -0.42,
+    "win": 48.8,
+    "worst": -31.2,
+    "sr": 0.18877985320064,
+    "no_top3": 1.6
+   },
+   "signals_before_limits": 87,
+   "null_tv": {
+    "n": 1507,
+    "mean": 1.2,
+    "median": -3.07,
+    "win": 42.1,
+    "worst": -52.0,
+    "sr": 0.06728044824042952,
+    "no_top3": 1.08
+   },
+   "tv": {
+    "n": 73,
+    "mean": 4.33,
+    "median": 0.74,
+    "win": 50.7,
+    "worst": -21.1,
+    "sr": 0.24167754536158773,
+    "no_top3": 2.14
+   },
+   "top_coin_share": 0.4,
+   "total_usd": 319.3,
+   "funding_pct_mean": -0.379,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.5,
+   "dsr": 0.178,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2|x1.05|b",
+   "train": {
+    "n": 56,
+    "mean": 2.27,
+    "median": -0.85,
+    "win": 48.2,
+    "worst": -21.1,
+    "sr": 0.13908565533694295,
+    "no_top3": -0.17
+   },
+   "val": {
+    "n": 17,
+    "mean": 13.09,
+    "median": 8.12,
+    "win": 58.8,
+    "worst": -14.3,
+    "sr": 0.5596702273218277,
+    "no_top3": 4.68
+   },
+   "hold": {
+    "n": 13,
+    "mean": -2.34,
+    "median": -6.69,
+    "win": 38.5,
+    "worst": -31.2,
+    "sr": -0.11990700315626336,
+    "no_top3": -10.4
+   },
+   "all": {
+    "n": 86,
+    "mean": 3.71,
+    "median": -0.42,
+    "win": 48.8,
+    "worst": -31.2,
+    "sr": 0.19472519548853534,
+    "no_top3": 1.6
+   },
+   "signals_before_limits": 87,
+   "null_tv": {
+    "n": 1521,
+    "mean": 2.28,
+    "median": -0.87,
+    "win": 46.7,
+    "worst": -60.2,
+    "sr": 0.12210732867182843,
+    "no_top3": 2.13
+   },
+   "tv": {
+    "n": 73,
+    "mean": 4.79,
+    "median": 0.74,
+    "win": 50.7,
+    "worst": -21.1,
+    "sr": 0.25504516861071475,
+    "no_top3": 2.33
+   },
+   "top_coin_share": 0.45,
+   "total_usd": 355.6,
+   "funding_pct_mean": -0.408,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.47,
+   "dsr": 0.192,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2|x1.05|c",
+   "train": {
+    "n": 54,
+    "mean": -0.49,
+    "median": 4.23,
+    "win": 53.7,
+    "worst": -56.6,
+    "sr": -0.01621097555495572,
+    "no_top3": -4.17
+   },
+   "val": {
+    "n": 15,
+    "mean": 10.81,
+    "median": 18.29,
+    "win": 66.7,
+    "worst": -69.9,
+    "sr": 0.28964900593093473,
+    "no_top3": -1.62
+   },
+   "hold": {
+    "n": 13,
+    "mean": -10.29,
+    "median": -24.18,
+    "win": 38.5,
+    "worst": -51.2,
+    "sr": -0.33808411819680656,
+    "no_top3": -23.86
+   },
+   "all": {
+    "n": 82,
+    "mean": 0.02,
+    "median": 4.23,
+    "win": 53.7,
+    "worst": -69.9,
+    "sr": 0.0006878927433040896,
+    "no_top3": -2.98
+   },
+   "signals_before_limits": 87,
+   "null_tv": {
+    "n": 1524,
+    "mean": 3.0,
+    "median": -4.47,
+    "win": 47.8,
+    "worst": -69.9,
+    "sr": 0.10252142830994077,
+    "no_top3": 2.82
+   },
+   "tv": {
+    "n": 69,
+    "mean": 1.97,
+    "median": 4.52,
+    "win": 56.5,
+    "worst": -69.9,
+    "sr": 0.06081658684802881,
+    "no_top3": -1.54
+   },
+   "top_coin_share": null,
+   "total_usd": -111.1,
+   "funding_pct_mean": -0.298,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.52,
+   "dsr": 0.023,
+   "enough_events": false,
+   "beats_null": false,
+   "passes": false
+  },
+  {
+   "version": "C2|x1.1|a",
+   "train": {
+    "n": 50,
+    "mean": 2.58,
+    "median": -1.16,
+    "win": 48.0,
+    "worst": -20.6,
+    "sr": 0.15853478345221747,
+    "no_top3": 0.13
+   },
+   "val": {
+    "n": 16,
+    "mean": 7.55,
+    "median": 1.57,
+    "win": 56.2,
+    "worst": -24.5,
+    "sr": 0.32913925393609017,
+    "no_top3": -1.5
+   },
+   "hold": {
+    "n": 13,
+    "mean": -2.19,
+    "median": -6.55,
+    "win": 38.5,
+    "worst": -37.4,
+    "sr": -0.10082229903184647,
+    "no_top3": -10.53
+   },
+   "all": {
+    "n": 79,
+    "mean": 2.8,
+    "median": -0.78,
+    "win": 48.1,
+    "worst": -37.4,
+    "sr": 0.14745062521096483,
+    "no_top3": 0.72
+   },
+   "signals_before_limits": 79,
+   "null_tv": {
+    "n": 1437,
+    "mean": 0.74,
+    "median": -2.89,
+    "win": 43.6,
+    "worst": -60.0,
+    "sr": 0.03813936251098111,
+    "no_top3": 0.6
+   },
+   "tv": {
+    "n": 66,
+    "mean": 3.79,
+    "median": -0.02,
+    "win": 50.0,
+    "worst": -24.5,
+    "sr": 0.20748775878656972,
+    "no_top3": 1.32
+   },
+   "top_coin_share": 0.47,
+   "total_usd": 220.7,
+   "funding_pct_mean": -0.425,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.52,
+   "dsr": 0.247,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2|x1.1|b",
+   "train": {
+    "n": 50,
+    "mean": 2.75,
+    "median": -0.02,
+    "win": 50.0,
+    "worst": -20.6,
+    "sr": 0.16598864983102193,
+    "no_top3": 0.03
+   },
+   "val": {
+    "n": 16,
+    "mean": 9.19,
+    "median": 0.34,
+    "win": 50.0,
+    "worst": -24.5,
+    "sr": 0.36475709917946086,
+    "no_top3": -0.77
+   },
+   "hold": {
+    "n": 13,
+    "mean": -3.25,
+    "median": -6.55,
+    "win": 38.5,
+    "worst": -37.4,
+    "sr": -0.1563563984832568,
+    "no_top3": -11.58
+   },
+   "all": {
+    "n": 79,
+    "mean": 3.07,
+    "median": -0.78,
+    "win": 48.1,
+    "worst": -37.4,
+    "sr": 0.1558289513645641,
+    "no_top3": 0.74
+   },
+   "signals_before_limits": 79,
+   "null_tv": {
+    "n": 1429,
+    "mean": 1.55,
+    "median": -0.84,
+    "win": 47.7,
+    "worst": -66.6,
+    "sr": 0.07906397230579135,
+    "no_top3": 1.4
+   },
+   "tv": {
+    "n": 66,
+    "mean": 4.31,
+    "median": -0.02,
+    "win": 50.0,
+    "worst": -24.5,
+    "sr": 0.22427475026986593,
+    "no_top3": 1.56
+   },
+   "top_coin_share": 0.53,
+   "total_usd": 247.4,
+   "funding_pct_mean": -0.448,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.48,
+   "dsr": 0.263,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2|x1.1|c",
+   "train": {
+    "n": 48,
+    "mean": 0.17,
+    "median": 4.24,
+    "win": 54.2,
+    "worst": -63.8,
+    "sr": 0.005276857037858111,
+    "no_top3": -3.95
+   },
+   "val": {
+    "n": 15,
+    "mean": 18.45,
+    "median": 20.14,
+    "win": 73.3,
+    "worst": -78.0,
+    "sr": 0.4384776537439855,
+    "no_top3": 2.48
+   },
+   "hold": {
+    "n": 13,
+    "mean": -13.03,
+    "median": -29.15,
+    "win": 38.5,
+    "worst": -58.3,
+    "sr": -0.396264866037556,
+    "no_top3": -27.42
+   },
+   "all": {
+    "n": 76,
+    "mean": 1.52,
+    "median": 4.39,
+    "win": 55.3,
+    "worst": -78.0,
+    "sr": 0.04254043315432947,
+    "no_top3": -1.98
+   },
+   "signals_before_limits": 79,
+   "null_tv": {
+    "n": 1426,
+    "mean": 3.13,
+    "median": 0.72,
+    "win": 50.6,
+    "worst": -222.5,
+    "sr": 0.09985920851712973,
+    "no_top3": 2.94
+   },
+   "tv": {
+    "n": 63,
+    "mean": 4.52,
+    "median": 9.11,
+    "win": 58.7,
+    "worst": -78.0,
+    "sr": 0.12720617157691202,
+    "no_top3": 0.42
+   },
+   "top_coin_share": 2.19,
+   "total_usd": 53.3,
+   "funding_pct_mean": -0.382,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.58,
+   "dsr": 0.042,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3|x1.05|a",
+   "train": {
+    "n": 50,
+    "mean": 3.06,
+    "median": 1.02,
+    "win": 54.0,
+    "worst": -38.7,
+    "sr": 0.18914219973632707,
+    "no_top3": 1.21
+   },
+   "val": {
+    "n": 16,
+    "mean": 9.97,
+    "median": -1.19,
+    "win": 50.0,
+    "worst": -18.0,
+    "sr": 0.4137098098928312,
+    "no_top3": 1.84
+   },
+   "hold": {
+    "n": 12,
+    "mean": 18.87,
+    "median": 22.27,
+    "win": 83.3,
+    "worst": -18.5,
+    "sr": 1.0903118344872549,
+    "no_top3": 12.83
+   },
+   "all": {
+    "n": 78,
+    "mean": 6.91,
+    "median": 2.49,
+    "win": 57.7,
+    "worst": -38.7,
+    "sr": 0.3609397253105543,
+    "no_top3": 5.26
+   },
+   "signals_before_limits": 79,
+   "null_tv": {
+    "n": 1506,
+    "mean": 2.15,
+    "median": -2.79,
+    "win": 43.6,
+    "worst": -59.3,
+    "sr": 0.11305982945226606,
+    "no_top3": 2.02
+   },
+   "tv": {
+    "n": 66,
+    "mean": 4.74,
+    "median": 1.02,
+    "win": 53.0,
+    "worst": -38.7,
+    "sr": 0.25388684800802486,
+    "no_top3": 2.81
+   },
+   "top_coin_share": 0.17,
+   "total_usd": 652.1,
+   "funding_pct_mean": -0.413,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.016,
+   "shorts_paid_funding_share": 0.53,
+   "dsr": 0.319,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3|x1.05|b",
+   "train": {
+    "n": 50,
+    "mean": 4.08,
+    "median": 1.94,
+    "win": 58.0,
+    "worst": -38.7,
+    "sr": 0.2505238928709576,
+    "no_top3": 2.16
+   },
+   "val": {
+    "n": 16,
+    "mean": 6.66,
+    "median": -1.19,
+    "win": 50.0,
+    "worst": -18.0,
+    "sr": 0.30646093823731596,
+    "no_top3": -1.72
+   },
+   "hold": {
+    "n": 12,
+    "mean": 13.54,
+    "median": 17.03,
+    "win": 75.0,
+    "worst": -18.5,
+    "sr": 0.7447414157580634,
+    "no_top3": 6.43
+   },
+   "all": {
+    "n": 78,
+    "mean": 6.07,
+    "median": 2.49,
+    "win": 59.0,
+    "worst": -38.7,
+    "sr": 0.33436769440748515,
+    "no_top3": 4.5
+   },
+   "signals_before_limits": 79,
+   "null_tv": {
+    "n": 1510,
+    "mean": 2.42,
+    "median": -1.42,
+    "win": 46.0,
+    "worst": -60.2,
+    "sr": 0.13113888933330345,
+    "no_top3": 2.27
+   },
+   "tv": {
+    "n": 66,
+    "mean": 4.71,
+    "median": 1.94,
+    "win": 56.1,
+    "worst": -38.7,
+    "sr": 0.26444372117906684,
+    "no_top3": 2.78
+   },
+   "top_coin_share": 0.22,
+   "total_usd": 526.3,
+   "funding_pct_mean": -0.413,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.016,
+   "shorts_paid_funding_share": 0.46,
+   "dsr": 0.482,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3|x1.05|c",
+   "train": {
+    "n": 48,
+    "mean": 0.41,
+    "median": 2.22,
+    "win": 52.1,
+    "worst": -45.8,
+    "sr": 0.01529778488466059,
+    "no_top3": -2.82
+   },
+   "val": {
+    "n": 15,
+    "mean": 20.05,
+    "median": 15.33,
+    "win": 60.0,
+    "worst": -27.3,
+    "sr": 0.5522134341290722,
+    "no_top3": 5.02
+   },
+   "hold": {
+    "n": 11,
+    "mean": 21.54,
+    "median": 32.02,
+    "win": 72.7,
+    "worst": -40.4,
+    "sr": 0.5887790902420805,
+    "no_top3": 6.67
+   },
+   "all": {
+    "n": 74,
+    "mean": 7.53,
+    "median": 11.8,
+    "win": 56.8,
+    "worst": -45.8,
+    "sr": 0.23614689113082238,
+    "no_top3": 4.13
+   },
+   "signals_before_limits": 79,
+   "null_tv": {
+    "n": 1514,
+    "mean": 3.06,
+    "median": -5.08,
+    "win": 48.0,
+    "worst": -64.3,
+    "sr": 0.10322692959081464,
+    "no_top3": 2.88
+   },
+   "tv": {
+    "n": 63,
+    "mean": 5.08,
+    "median": 6.4,
+    "win": 54.0,
+    "worst": -45.8,
+    "sr": 0.16758484198825438,
+    "no_top3": 1.27
+   },
+   "top_coin_share": 0.21,
+   "total_usd": 698.5,
+   "funding_pct_mean": -0.406,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.017,
+   "shorts_paid_funding_share": 0.55,
+   "dsr": 0.049,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3|x1.1|a",
+   "train": {
+    "n": 50,
+    "mean": 4.3,
+    "median": 1.51,
+    "win": 58.0,
+    "worst": -33.0,
+    "sr": 0.2787401211009903,
+    "no_top3": 2.52
+   },
+   "val": {
+    "n": 15,
+    "mean": 9.64,
+    "median": 2.48,
+    "win": 53.3,
+    "worst": -23.6,
+    "sr": 0.3702708297371789,
+    "no_top3": 0.75
+   },
+   "hold": {
+    "n": 11,
+    "mean": 17.74,
+    "median": 18.82,
+    "win": 81.8,
+    "worst": -24.1,
+    "sr": 0.932536817117834,
+    "no_top3": 10.53
+   },
+   "all": {
+    "n": 76,
+    "mean": 7.3,
+    "median": 2.8,
+    "win": 60.5,
+    "worst": -33.0,
+    "sr": 0.3817864260061494,
+    "no_top3": 5.62
+   },
+   "signals_before_limits": 77,
+   "null_tv": {
+    "n": 1437,
+    "mean": 1.22,
+    "median": -2.44,
+    "win": 44.7,
+    "worst": -64.4,
+    "sr": 0.06286786458198726,
+    "no_top3": 1.08
+   },
+   "tv": {
+    "n": 65,
+    "mean": 5.53,
+    "median": 1.59,
+    "win": 56.9,
+    "worst": -33.0,
+    "sr": 0.2980285482711043,
+    "no_top3": 3.61
+   },
+   "top_coin_share": 0.15,
+   "total_usd": 530.6,
+   "funding_pct_mean": -0.482,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.013,
+   "shorts_paid_funding_share": 0.54,
+   "dsr": 0.559,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3|x1.1|b",
+   "train": {
+    "n": 50,
+    "mean": 5.24,
+    "median": 2.4,
+    "win": 62.0,
+    "worst": -33.0,
+    "sr": 0.34044033539951823,
+    "no_top3": 3.39
+   },
+   "val": {
+    "n": 15,
+    "mean": 6.1,
+    "median": 2.48,
+    "win": 53.3,
+    "worst": -23.6,
+    "sr": 0.2582731947725824,
+    "no_top3": -3.11
+   },
+   "hold": {
+    "n": 11,
+    "mean": 12.34,
+    "median": 15.25,
+    "win": 72.7,
+    "worst": -24.1,
+    "sr": 0.6257809330540673,
+    "no_top3": 3.89
+   },
+   "all": {
+    "n": 76,
+    "mean": 6.44,
+    "median": 2.8,
+    "win": 61.8,
+    "worst": -33.0,
+    "sr": 0.35527695029472167,
+    "no_top3": 4.84
+   },
+   "signals_before_limits": 77,
+   "null_tv": {
+    "n": 1410,
+    "mean": 2.1,
+    "median": -0.45,
+    "win": 48.3,
+    "worst": -66.6,
+    "sr": 0.1080861564799422,
+    "no_top3": 1.95
+   },
+   "tv": {
+    "n": 65,
+    "mean": 5.44,
+    "median": 2.48,
+    "win": 60.0,
+    "worst": -33.0,
+    "sr": 0.30831972547868486,
+    "no_top3": 3.52
+   },
+   "top_coin_share": 0.19,
+   "total_usd": 424.7,
+   "funding_pct_mean": -0.485,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.013,
+   "shorts_paid_funding_share": 0.47,
+   "dsr": 0.715,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3|x1.1|c",
+   "train": {
+    "n": 48,
+    "mean": 4.16,
+    "median": 8.46,
+    "win": 62.5,
+    "worst": -50.2,
+    "sr": 0.15594070057962606,
+    "no_top3": 1.12
+   },
+   "val": {
+    "n": 15,
+    "mean": 14.37,
+    "median": 15.37,
+    "win": 60.0,
+    "worst": -27.3,
+    "sr": 0.4288475940734299,
+    "no_top3": 1.3
+   },
+   "hold": {
+    "n": 11,
+    "mean": 21.17,
+    "median": 32.11,
+    "win": 72.7,
+    "worst": -39.5,
+    "sr": 0.5726132054391985,
+    "no_top3": 6.16
+   },
+   "all": {
+    "n": 74,
+    "mean": 8.76,
+    "median": 14.64,
+    "win": 63.5,
+    "worst": -50.2,
+    "sr": 0.2863231334980829,
+    "no_top3": 5.64
+   },
+   "signals_before_limits": 77,
+   "null_tv": {
+    "n": 1437,
+    "mean": 3.49,
+    "median": -0.04,
+    "win": 50.0,
+    "worst": -69.3,
+    "sr": 0.11314925666533403,
+    "no_top3": 3.3
+   },
+   "tv": {
+    "n": 63,
+    "mean": 6.59,
+    "median": 10.4,
+    "win": 61.9,
+    "worst": -50.2,
+    "sr": 0.22895070902533612,
+    "no_top3": 3.18
+   },
+   "top_coin_share": 0.17,
+   "total_usd": 683.1,
+   "funding_pct_mean": -0.44,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.58,
+   "dsr": 0.245,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3|x1.05|a",
+   "train": {
+    "n": 55,
+    "mean": 1.6,
+    "median": -4.11,
+    "win": 43.6,
+    "worst": -34.5,
+    "sr": 0.09631577517954147,
+    "no_top3": -0.64
+   },
+   "val": {
+    "n": 17,
+    "mean": 11.67,
+    "median": 4.77,
+    "win": 64.7,
+    "worst": -14.3,
+    "sr": 0.5425524881188106,
+    "no_top3": 4.06
+   },
+   "hold": {
+    "n": 13,
+    "mean": -1.64,
+    "median": -6.69,
+    "win": 38.5,
+    "worst": -31.2,
+    "sr": -0.0860215950087699,
+    "no_top3": -9.68
+   },
+   "all": {
+    "n": 85,
+    "mean": 3.12,
+    "median": -0.92,
+    "win": 47.1,
+    "worst": -34.5,
+    "sr": 0.1675045554813668,
+    "no_top3": 1.2
+   },
+   "signals_before_limits": 87,
+   "null_tv": {
+    "n": 1528,
+    "mean": 1.22,
+    "median": -3.19,
+    "win": 43.3,
+    "worst": -60.7,
+    "sr": 0.06651916108877995,
+    "no_top3": 1.09
+   },
+   "tv": {
+    "n": 72,
+    "mean": 3.98,
+    "median": -0.85,
+    "win": 48.6,
+    "worst": -34.5,
+    "sr": 0.21625932087866762,
+    "no_top3": 1.73
+   },
+   "top_coin_share": 0.4,
+   "total_usd": 314.5,
+   "funding_pct_mean": -0.371,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.52,
+   "dsr": 0.119,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3|x1.05|b",
+   "train": {
+    "n": 56,
+    "mean": 1.76,
+    "median": -0.85,
+    "win": 48.2,
+    "worst": -34.5,
+    "sr": 0.1056637123026917,
+    "no_top3": -0.65
+   },
+   "val": {
+    "n": 17,
+    "mean": 13.11,
+    "median": 8.12,
+    "win": 58.8,
+    "worst": -14.3,
+    "sr": 0.561399476951023,
+    "no_top3": 4.71
+   },
+   "hold": {
+    "n": 13,
+    "mean": -1.98,
+    "median": -6.69,
+    "win": 38.5,
+    "worst": -31.2,
+    "sr": -0.10646138183953562,
+    "no_top3": -9.68
+   },
+   "all": {
+    "n": 86,
+    "mean": 3.44,
+    "median": -0.42,
+    "win": 48.8,
+    "worst": -34.5,
+    "sr": 0.1799077318123062,
+    "no_top3": 1.31
+   },
+   "signals_before_limits": 87,
+   "null_tv": {
+    "n": 1495,
+    "mean": 2.18,
+    "median": -1.7,
+    "win": 45.6,
+    "worst": -52.8,
+    "sr": 0.11768570978436145,
+    "no_top3": 2.01
+   },
+   "tv": {
+    "n": 73,
+    "mean": 4.4,
+    "median": 0.1,
+    "win": 50.7,
+    "worst": -34.5,
+    "sr": 0.2313267522247502,
+    "no_top3": 1.92
+   },
+   "top_coin_share": 0.44,
+   "total_usd": 360.0,
+   "funding_pct_mean": -0.392,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.48,
+   "dsr": 0.131,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3|x1.05|c",
+   "train": {
+    "n": 54,
+    "mean": 0.42,
+    "median": 4.37,
+    "win": 53.7,
+    "worst": -56.6,
+    "sr": 0.01314373650908984,
+    "no_top3": -3.67
+   },
+   "val": {
+    "n": 15,
+    "mean": 10.65,
+    "median": 18.29,
+    "win": 66.7,
+    "worst": -69.9,
+    "sr": 0.2853755555361952,
+    "no_top3": -1.82
+   },
+   "hold": {
+    "n": 13,
+    "mean": -11.95,
+    "median": -28.47,
+    "win": 38.5,
+    "worst": -51.2,
+    "sr": -0.3804227965922468,
+    "no_top3": -25.72
+   },
+   "all": {
+    "n": 82,
+    "mean": 0.33,
+    "median": 4.5,
+    "win": 53.7,
+    "worst": -69.9,
+    "sr": 0.009814624811358518,
+    "no_top3": -2.71
+   },
+   "signals_before_limits": 87,
+   "null_tv": {
+    "n": 1505,
+    "mean": 3.09,
+    "median": -3.91,
+    "win": 47.8,
+    "worst": -69.9,
+    "sr": 0.10602446027134749,
+    "no_top3": 2.9
+   },
+   "tv": {
+    "n": 69,
+    "mean": 2.64,
+    "median": 4.69,
+    "win": 56.5,
+    "worst": -69.9,
+    "sr": 0.07931083109786333,
+    "no_top3": -0.89
+   },
+   "top_coin_share": null,
+   "total_usd": -32.7,
+   "funding_pct_mean": -0.298,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.54,
+   "dsr": 0.038,
+   "enough_events": false,
+   "beats_null": false,
+   "passes": false
+  },
+  {
+   "version": "C2+C3|x1.1|a",
+   "train": {
+    "n": 50,
+    "mean": 2.1,
+    "median": -2.82,
+    "win": 46.0,
+    "worst": -40.9,
+    "sr": 0.12264391379747802,
+    "no_top3": -0.34
+   },
+   "val": {
+    "n": 16,
+    "mean": 7.58,
+    "median": 1.57,
+    "win": 56.2,
+    "worst": -24.5,
+    "sr": 0.33063892049836113,
+    "no_top3": -1.46
+   },
+   "hold": {
+    "n": 11,
+    "mean": -3.49,
+    "median": -6.55,
+    "win": 36.4,
+    "worst": -37.4,
+    "sr": -0.17875596484071518,
+    "no_top3": -12.96
+   },
+   "all": {
+    "n": 77,
+    "mean": 2.44,
+    "median": -1.55,
+    "win": 46.8,
+    "worst": -40.9,
+    "sr": 0.12781431954917902,
+    "no_top3": 0.28
+   },
+   "signals_before_limits": 78,
+   "null_tv": {
+    "n": 1403,
+    "mean": 0.85,
+    "median": -2.54,
+    "win": 43.3,
+    "worst": -60.0,
+    "sr": 0.045234679391080494,
+    "no_top3": 0.7
+   },
+   "tv": {
+    "n": 66,
+    "mean": 3.43,
+    "median": -1.16,
+    "win": 48.5,
+    "worst": -40.9,
+    "sr": 0.18194564103103408,
+    "no_top3": 0.94
+   },
+   "top_coin_share": 0.48,
+   "total_usd": 217.6,
+   "funding_pct_mean": -0.424,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.55,
+   "dsr": 0.174,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3|x1.1|b",
+   "train": {
+    "n": 51,
+    "mean": 2.26,
+    "median": 0.1,
+    "win": 51.0,
+    "worst": -40.9,
+    "sr": 0.13203291217603305,
+    "no_top3": -0.36
+   },
+   "val": {
+    "n": 16,
+    "mean": 9.21,
+    "median": 0.34,
+    "win": 50.0,
+    "worst": -24.5,
+    "sr": 0.36615113477225425,
+    "no_top3": -0.74
+   },
+   "hold": {
+    "n": 11,
+    "mean": -3.49,
+    "median": -6.55,
+    "win": 36.4,
+    "worst": -37.4,
+    "sr": -0.17913695375033165,
+    "no_top3": -12.96
+   },
+   "all": {
+    "n": 78,
+    "mean": 2.88,
+    "median": -0.42,
+    "win": 48.7,
+    "worst": -40.9,
+    "sr": 0.14580209093822016,
+    "no_top3": 0.5
+   },
+   "signals_before_limits": 78,
+   "null_tv": {
+    "n": 1412,
+    "mean": 1.35,
+    "median": -1.3,
+    "win": 47.0,
+    "worst": -57.2,
+    "sr": 0.070823556701566,
+    "no_top3": 1.2
+   },
+   "tv": {
+    "n": 67,
+    "mean": 3.92,
+    "median": 0.1,
+    "win": 50.7,
+    "worst": -40.9,
+    "sr": 0.20032560235512015,
+    "no_top3": 1.19
+   },
+   "top_coin_share": 0.51,
+   "total_usd": 255.8,
+   "funding_pct_mean": -0.439,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.5,
+   "dsr": 0.189,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3|x1.1|c",
+   "train": {
+    "n": 49,
+    "mean": 1.38,
+    "median": 4.52,
+    "win": 55.1,
+    "worst": -63.8,
+    "sr": 0.04132183863466455,
+    "no_top3": -3.09
+   },
+   "val": {
+    "n": 15,
+    "mean": 18.29,
+    "median": 20.14,
+    "win": 73.3,
+    "worst": -78.0,
+    "sr": 0.43439642616646645,
+    "no_top3": 2.28
+   },
+   "hold": {
+    "n": 11,
+    "mean": -14.84,
+    "median": -30.08,
+    "win": 36.4,
+    "worst": -58.3,
+    "sr": -0.44237642088838397,
+    "no_top3": -32.87
+   },
+   "all": {
+    "n": 75,
+    "mean": 2.38,
+    "median": 6.02,
+    "win": 56.0,
+    "worst": -78.0,
+    "sr": 0.06500191302199135,
+    "no_top3": -1.13
+   },
+   "signals_before_limits": 78,
+   "null_tv": {
+    "n": 1424,
+    "mean": 3.26,
+    "median": 0.6,
+    "win": 50.6,
+    "worst": -78.0,
+    "sr": 0.10538543177359173,
+    "no_top3": 3.07
+   },
+   "tv": {
+    "n": 64,
+    "mean": 5.34,
+    "median": 8.7,
+    "win": 59.4,
+    "worst": -78.0,
+    "sr": 0.1469330297541339,
+    "no_top3": 1.35
+   },
+   "top_coin_share": 0.88,
+   "total_usd": 146.2,
+   "funding_pct_mean": -0.387,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.59,
+   "dsr": 0.068,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3|x1.05|a",
+   "train": {
+    "n": 46,
+    "mean": 2.03,
+    "median": -1.07,
+    "win": 45.7,
+    "worst": -34.5,
+    "sr": 0.12333962156969583,
+    "no_top3": -0.64
+   },
+   "val": {
+    "n": 12,
+    "mean": 7.77,
+    "median": -1.53,
+    "win": 50.0,
+    "worst": -19.0,
+    "sr": 0.34756995075379,
+    "no_top3": -2.94
+   },
+   "hold": {
+    "n": 9,
+    "mean": 4.43,
+    "median": 7.51,
+    "win": 55.6,
+    "worst": -31.2,
+    "sr": 0.23183113688844204,
+    "no_top3": -5.93
+   },
+   "all": {
+    "n": 67,
+    "mean": 3.38,
+    "median": -0.92,
+    "win": 47.8,
+    "worst": -34.5,
+    "sr": 0.18628723063239072,
+    "no_top3": 1.18
+   },
+   "signals_before_limits": 69,
+   "null_tv": {
+    "n": 1510,
+    "mean": 1.34,
+    "median": -3.04,
+    "win": 44.0,
+    "worst": -58.9,
+    "sr": 0.07321608414935799,
+    "no_top3": 1.21
+   },
+   "tv": {
+    "n": 58,
+    "mean": 3.22,
+    "median": -1.07,
+    "win": 46.6,
+    "worst": -34.5,
+    "sr": 0.1788831690659748,
+    "no_top3": 0.64
+   },
+   "top_coin_share": 0.46,
+   "total_usd": 271.7,
+   "funding_pct_mean": -0.432,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.58,
+   "dsr": 0.186,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3|x1.05|b",
+   "train": {
+    "n": 47,
+    "mean": 2.32,
+    "median": 0.1,
+    "win": 51.1,
+    "worst": -34.5,
+    "sr": 0.13991188133446456,
+    "no_top3": -0.54
+   },
+   "val": {
+    "n": 12,
+    "mean": 7.88,
+    "median": -1.53,
+    "win": 50.0,
+    "worst": -19.0,
+    "sr": 0.36987282739215566,
+    "no_top3": -1.78
+   },
+   "hold": {
+    "n": 9,
+    "mean": 3.94,
+    "median": 7.51,
+    "win": 55.6,
+    "worst": -31.2,
+    "sr": 0.21249479689749493,
+    "no_top3": -5.93
+   },
+   "all": {
+    "n": 68,
+    "mean": 3.51,
+    "median": 0.42,
+    "win": 51.5,
+    "worst": -34.5,
+    "sr": 0.1965541196221195,
+    "no_top3": 1.25
+   },
+   "signals_before_limits": 69,
+   "null_tv": {
+    "n": 1536,
+    "mean": 2.02,
+    "median": -1.4,
+    "win": 46.2,
+    "worst": -60.2,
+    "sr": 0.1081343829571945,
+    "no_top3": 1.87
+   },
+   "tv": {
+    "n": 59,
+    "mean": 3.45,
+    "median": 0.1,
+    "win": 50.8,
+    "worst": -34.5,
+    "sr": 0.1940504989286083,
+    "no_top3": 0.82
+   },
+   "top_coin_share": 0.56,
+   "total_usd": 281.8,
+   "funding_pct_mean": -0.45,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.51,
+   "dsr": 0.215,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3|x1.05|c",
+   "train": {
+    "n": 45,
+    "mean": 0.04,
+    "median": 1.9,
+    "win": 53.3,
+    "worst": -56.6,
+    "sr": 0.001267893754965254,
+    "no_top3": -4.9
+   },
+   "val": {
+    "n": 11,
+    "mean": 23.53,
+    "median": 18.8,
+    "win": 81.8,
+    "worst": -39.2,
+    "sr": 0.6698082078809657,
+    "no_top3": 7.42
+   },
+   "hold": {
+    "n": 9,
+    "mean": -3.92,
+    "median": 6.02,
+    "win": 55.6,
+    "worst": -51.2,
+    "sr": -0.11322978599697547,
+    "no_top3": -22.79
+   },
+   "all": {
+    "n": 65,
+    "mean": 3.47,
+    "median": 6.02,
+    "win": 58.5,
+    "worst": -56.6,
+    "sr": 0.10115211503037776,
+    "no_top3": -0.56
+   },
+   "signals_before_limits": 69,
+   "null_tv": {
+    "n": 1521,
+    "mean": 2.31,
+    "median": -5.66,
+    "win": 47.0,
+    "worst": -239.4,
+    "sr": 0.07767817826276822,
+    "no_top3": 2.12
+   },
+   "tv": {
+    "n": 56,
+    "mean": 4.65,
+    "median": 6.24,
+    "win": 58.9,
+    "worst": -56.6,
+    "sr": 0.13657416338680867,
+    "no_top3": 0.01
+   },
+   "top_coin_share": 0.43,
+   "total_usd": 340.0,
+   "funding_pct_mean": -0.583,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.013,
+   "shorts_paid_funding_share": 0.62,
+   "dsr": 0.045,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3|x1.1|a",
+   "train": {
+    "n": 40,
+    "mean": 2.0,
+    "median": -1.38,
+    "win": 45.0,
+    "worst": -40.9,
+    "sr": 0.1135387266914295,
+    "no_top3": -1.11
+   },
+   "val": {
+    "n": 10,
+    "mean": 3.76,
+    "median": -4.92,
+    "win": 40.0,
+    "worst": -24.5,
+    "sr": 0.16278650775266298,
+    "no_top3": -8.92
+   },
+   "hold": {
+    "n": 7,
+    "mean": 3.25,
+    "median": 7.51,
+    "win": 57.1,
+    "worst": -37.4,
+    "sr": 0.15898292747288156,
+    "no_top3": -10.36
+   },
+   "all": {
+    "n": 57,
+    "mean": 2.46,
+    "median": -1.55,
+    "win": 45.6,
+    "worst": -40.9,
+    "sr": 0.12920352943744395,
+    "no_top3": -0.2
+   },
+   "signals_before_limits": 58,
+   "null_tv": {
+    "n": 1406,
+    "mean": 0.34,
+    "median": -2.91,
+    "win": 42.7,
+    "worst": -64.4,
+    "sr": 0.018586238364388444,
+    "no_top3": 0.21
+   },
+   "tv": {
+    "n": 50,
+    "mean": 2.35,
+    "median": -2.82,
+    "win": 44.0,
+    "worst": -40.9,
+    "sr": 0.12475520461065975,
+    "no_top3": -0.71
+   },
+   "top_coin_share": 0.64,
+   "total_usd": 162.7,
+   "funding_pct_mean": -0.509,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.011,
+   "shorts_paid_funding_share": 0.61,
+   "dsr": 0.186,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3|x1.1|b",
+   "train": {
+    "n": 41,
+    "mean": 2.33,
+    "median": 0.1,
+    "win": 51.2,
+    "worst": -40.9,
+    "sr": 0.13153120786073325,
+    "no_top3": -0.98
+   },
+   "val": {
+    "n": 10,
+    "mean": 5.22,
+    "median": -1.53,
+    "win": 50.0,
+    "worst": -24.5,
+    "sr": 0.23709094382320473,
+    "no_top3": -7.26
+   },
+   "hold": {
+    "n": 7,
+    "mean": 3.25,
+    "median": 7.51,
+    "win": 57.1,
+    "worst": -37.4,
+    "sr": 0.15951730296151312,
+    "no_top3": -10.36
+   },
+   "all": {
+    "n": 58,
+    "mean": 2.94,
+    "median": 0.42,
+    "win": 51.7,
+    "worst": -40.9,
+    "sr": 0.1556344464515111,
+    "no_top3": 0.24
+   },
+   "signals_before_limits": 58,
+   "null_tv": {
+    "n": 1420,
+    "mean": 1.5,
+    "median": -1.42,
+    "win": 46.0,
+    "worst": -64.4,
+    "sr": 0.07627173874229702,
+    "no_top3": 1.36
+   },
+   "tv": {
+    "n": 51,
+    "mean": 2.9,
+    "median": 0.1,
+    "win": 51.0,
+    "worst": -40.9,
+    "sr": 0.15513498394565953,
+    "no_top3": -0.2
+   },
+   "top_coin_share": 0.73,
+   "total_usd": 179.7,
+   "funding_pct_mean": -0.521,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.011,
+   "shorts_paid_funding_share": 0.53,
+   "dsr": 0.215,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3|x1.1|c",
+   "train": {
+    "n": 39,
+    "mean": -0.64,
+    "median": 1.12,
+    "win": 51.3,
+    "worst": -63.8,
+    "sr": -0.01941255227631738,
+    "no_top3": -6.05
+   },
+   "val": {
+    "n": 10,
+    "mean": 18.99,
+    "median": 18.5,
+    "win": 80.0,
+    "worst": -24.5,
+    "sr": 0.6665622593582896,
+    "no_top3": 7.56
+   },
+   "hold": {
+    "n": 7,
+    "mean": -2.78,
+    "median": 6.02,
+    "win": 57.1,
+    "worst": -58.3,
+    "sr": -0.07687800535865398,
+    "no_top3": -29.7
+   },
+   "all": {
+    "n": 56,
+    "mean": 2.59,
+    "median": 5.36,
+    "win": 57.1,
+    "worst": -63.8,
+    "sr": 0.07697159928245478,
+    "no_top3": -1.99
+   },
+   "signals_before_limits": 58,
+   "null_tv": {
+    "n": 1418,
+    "mean": 2.28,
+    "median": -0.57,
+    "win": 49.5,
+    "worst": -68.1,
+    "sr": 0.07512537932761258,
+    "no_top3": 2.08
+   },
+   "tv": {
+    "n": 49,
+    "mean": 3.36,
+    "median": 4.69,
+    "win": 57.1,
+    "worst": -63.8,
+    "sr": 0.10110637268998693,
+    "no_top3": -1.87
+   },
+   "top_coin_share": 0.57,
+   "total_usd": 213.3,
+   "funding_pct_mean": -0.574,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.011,
+   "shorts_paid_funding_share": 0.66,
+   "dsr": 0.044,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3+C4|x1.05|a",
+   "train": {
+    "n": 45,
+    "mean": 4.89,
+    "median": 3.1,
+    "win": 64.4,
+    "worst": -25.2,
+    "sr": 0.3365179458940962,
+    "no_top3": 2.95
+   },
+   "val": {
+    "n": 15,
+    "mean": 6.67,
+    "median": -4.85,
+    "win": 46.7,
+    "worst": -18.0,
+    "sr": 0.316045465066419,
+    "no_top3": -0.92
+   },
+   "hold": {
+    "n": 9,
+    "mean": 21.37,
+    "median": 25.74,
+    "win": 88.9,
+    "worst": -8.2,
+    "sr": 1.4729599551247388,
+    "no_top3": 14.08
+   },
+   "all": {
+    "n": 69,
+    "mean": 7.42,
+    "median": 3.45,
+    "win": 63.8,
+    "worst": -25.2,
+    "sr": 0.43487262580990815,
+    "no_top3": 5.95
+   },
+   "signals_before_limits": 70,
+   "null_tv": {
+    "n": 1520,
+    "mean": 1.37,
+    "median": -3.18,
+    "win": 42.7,
+    "worst": -58.9,
+    "sr": 0.07566716822224294,
+    "no_top3": 1.24
+   },
+   "tv": {
+    "n": 60,
+    "mean": 5.33,
+    "median": 2.39,
+    "win": 60.0,
+    "worst": -25.2,
+    "sr": 0.3245029552323606,
+    "no_top3": 3.67
+   },
+   "top_coin_share": 0.18,
+   "total_usd": 647.5,
+   "funding_pct_mean": 0.097,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.016,
+   "shorts_paid_funding_share": 0.43,
+   "dsr": 0.696,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3+C4|x1.05|b",
+   "train": {
+    "n": 45,
+    "mean": 5.7,
+    "median": 3.13,
+    "win": 64.4,
+    "worst": -25.2,
+    "sr": 0.40402662061399797,
+    "no_top3": 3.9
+   },
+   "val": {
+    "n": 15,
+    "mean": 3.67,
+    "median": -4.85,
+    "win": 46.7,
+    "worst": -18.0,
+    "sr": 0.19321058772055563,
+    "no_top3": -4.5
+   },
+   "hold": {
+    "n": 9,
+    "mean": 13.52,
+    "median": 14.95,
+    "win": 77.8,
+    "worst": -11.5,
+    "sr": 0.864421276556164,
+    "no_top3": 5.27
+   },
+   "all": {
+    "n": 69,
+    "mean": 6.28,
+    "median": 3.13,
+    "win": 62.3,
+    "worst": -25.2,
+    "sr": 0.39819915423766544,
+    "no_top3": 4.85
+   },
+   "signals_before_limits": 70,
+   "null_tv": {
+    "n": 1527,
+    "mean": 2.89,
+    "median": -0.85,
+    "win": 47.2,
+    "worst": -59.2,
+    "sr": 0.15745513531667582,
+    "no_top3": 2.75
+   },
+   "tv": {
+    "n": 60,
+    "mean": 5.19,
+    "median": 2.79,
+    "win": 60.0,
+    "worst": -25.2,
+    "sr": 0.33501350684179915,
+    "no_top3": 3.52
+   },
+   "top_coin_share": 0.22,
+   "total_usd": 509.4,
+   "funding_pct_mean": 0.089,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.015,
+   "shorts_paid_funding_share": 0.36,
+   "dsr": 0.826,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3+C4|x1.05|c",
+   "train": {
+    "n": 44,
+    "mean": 3.71,
+    "median": 9.25,
+    "win": 56.8,
+    "worst": -50.5,
+    "sr": 0.14228646001359974,
+    "no_top3": 0.39
+   },
+   "val": {
+    "n": 14,
+    "mean": 14.84,
+    "median": 12.87,
+    "win": 57.1,
+    "worst": -27.3,
+    "sr": 0.4680471176293473,
+    "no_top3": 1.57
+   },
+   "hold": {
+    "n": 8,
+    "mean": 21.31,
+    "median": 25.88,
+    "win": 75.0,
+    "worst": -40.4,
+    "sr": 0.5443004762120248,
+    "no_top3": -0.54
+   },
+   "all": {
+    "n": 66,
+    "mean": 8.21,
+    "median": 13.68,
+    "win": 59.1,
+    "worst": -50.5,
+    "sr": 0.2740862792782671,
+    "no_top3": 4.81
+   },
+   "signals_before_limits": 70,
+   "null_tv": {
+    "n": 1512,
+    "mean": 3.04,
+    "median": -5.94,
+    "win": 47.7,
+    "worst": -239.4,
+    "sr": 0.10133809074347584,
+    "no_top3": 2.86
+   },
+   "tv": {
+    "n": 58,
+    "mean": 6.4,
+    "median": 10.11,
+    "win": 56.9,
+    "worst": -50.5,
+    "sr": 0.22886651336746888,
+    "no_top3": 2.84
+   },
+   "top_coin_share": 0.19,
+   "total_usd": 760.9,
+   "funding_pct_mean": 0.034,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.017,
+   "shorts_paid_funding_share": 0.47,
+   "dsr": 0.227,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3+C4|x1.1|a",
+   "train": {
+    "n": 44,
+    "mean": 5.08,
+    "median": 2.71,
+    "win": 63.6,
+    "worst": -30.8,
+    "sr": 0.34564524629626103,
+    "no_top3": 3.1
+   },
+   "val": {
+    "n": 14,
+    "mean": 6.08,
+    "median": -1.19,
+    "win": 50.0,
+    "worst": -23.6,
+    "sr": 0.2625019260618495,
+    "no_top3": -2.36
+   },
+   "hold": {
+    "n": 7,
+    "mean": 21.67,
+    "median": 27.81,
+    "win": 85.7,
+    "worst": -8.2,
+    "sr": 1.3396049660579195,
+    "no_top3": 10.96
+   },
+   "all": {
+    "n": 65,
+    "mean": 7.08,
+    "median": 3.46,
+    "win": 63.1,
+    "worst": -30.8,
+    "sr": 0.39853313583248356,
+    "no_top3": 5.49
+   },
+   "signals_before_limits": 66,
+   "null_tv": {
+    "n": 1419,
+    "mean": 0.9,
+    "median": -2.62,
+    "win": 43.8,
+    "worst": -66.6,
+    "sr": 0.04749973245438557,
+    "no_top3": 0.76
+   },
+   "tv": {
+    "n": 58,
+    "mean": 5.32,
+    "median": 2.39,
+    "win": 60.3,
+    "worst": -30.8,
+    "sr": 0.3105699459063754,
+    "no_top3": 3.59
+   },
+   "top_coin_share": 0.17,
+   "total_usd": 466.9,
+   "funding_pct_mean": 0.113,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.013,
+   "shorts_paid_funding_share": 0.43,
+   "dsr": 0.714,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3+C4|x1.1|b",
+   "train": {
+    "n": 44,
+    "mean": 6.02,
+    "median": 3.5,
+    "win": 65.9,
+    "worst": -30.8,
+    "sr": 0.423458632462095,
+    "no_top3": 4.2
+   },
+   "val": {
+    "n": 14,
+    "mean": 2.86,
+    "median": -1.19,
+    "win": 50.0,
+    "worst": -23.6,
+    "sr": 0.13631651707474352,
+    "no_top3": -6.27
+   },
+   "hold": {
+    "n": 7,
+    "mean": 12.23,
+    "median": 14.83,
+    "win": 71.4,
+    "worst": -11.4,
+    "sr": 0.7021589663795431,
+    "no_top3": -1.13
+   },
+   "all": {
+    "n": 65,
+    "mean": 6.01,
+    "median": 3.34,
+    "win": 63.1,
+    "worst": -30.8,
+    "sr": 0.3651686880063917,
+    "no_top3": 4.48
+   },
+   "signals_before_limits": 66,
+   "null_tv": {
+    "n": 1414,
+    "mean": 2.07,
+    "median": -0.09,
+    "win": 49.9,
+    "worst": -57.2,
+    "sr": 0.10768035820192381,
+    "no_top3": 1.92
+   },
+   "tv": {
+    "n": 58,
+    "mean": 5.26,
+    "median": 3.23,
+    "win": 62.1,
+    "worst": -30.8,
+    "sr": 0.32508245456464346,
+    "no_top3": 3.53
+   },
+   "top_coin_share": 0.22,
+   "total_usd": 359.2,
+   "funding_pct_mean": 0.095,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.013,
+   "shorts_paid_funding_share": 0.37,
+   "dsr": 0.852,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C3+C4|x1.1|c",
+   "train": {
+    "n": 43,
+    "mean": 5.43,
+    "median": 14.21,
+    "win": 62.8,
+    "worst": -57.5,
+    "sr": 0.19773001451605335,
+    "no_top3": 2.15
+   },
+   "val": {
+    "n": 14,
+    "mean": 8.75,
+    "median": 12.89,
+    "win": 57.1,
+    "worst": -27.3,
+    "sr": 0.32401904299524975,
+    "no_top3": -1.82
+   },
+   "hold": {
+    "n": 7,
+    "mean": 21.79,
+    "median": 32.11,
+    "win": 71.4,
+    "worst": -39.5,
+    "sr": 0.5241247752255586,
+    "no_top3": -5.18
+   },
+   "all": {
+    "n": 64,
+    "mean": 7.94,
+    "median": 15.22,
+    "win": 62.5,
+    "worst": -57.5,
+    "sr": 0.26774578150017786,
+    "no_top3": 4.75
+   },
+   "signals_before_limits": 66,
+   "null_tv": {
+    "n": 1419,
+    "mean": 3.34,
+    "median": 0.76,
+    "win": 50.5,
+    "worst": -222.5,
+    "sr": 0.10743686693303295,
+    "no_top3": 3.15
+   },
+   "tv": {
+    "n": 57,
+    "mean": 6.24,
+    "median": 14.21,
+    "win": 61.4,
+    "worst": -57.5,
+    "sr": 0.22803290124392273,
+    "no_top3": 3.36
+   },
+   "top_coin_share": 0.17,
+   "total_usd": 637.2,
+   "funding_pct_mean": 0.17,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.013,
+   "shorts_paid_funding_share": 0.48,
+   "dsr": 0.352,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3+C4|x1.05|a",
+   "train": {
+    "n": 49,
+    "mean": 1.87,
+    "median": 0.1,
+    "win": 51.0,
+    "worst": -34.5,
+    "sr": 0.12881943850855299,
+    "no_top3": -0.0
+   },
+   "val": {
+    "n": 16,
+    "mean": 7.39,
+    "median": 3.22,
+    "win": 62.5,
+    "worst": -25.2,
+    "sr": 0.37148368559286377,
+    "no_top3": 0.47
+   },
+   "hold": {
+    "n": 12,
+    "mean": 1.44,
+    "median": -3.38,
+    "win": 41.7,
+    "worst": -27.4,
+    "sr": 0.08305041642832695,
+    "no_top3": -6.46
+   },
+   "all": {
+    "n": 77,
+    "mean": 2.95,
+    "median": 0.74,
+    "win": 51.9,
+    "worst": -34.5,
+    "sr": 0.18007382993845625,
+    "no_top3": 1.5
+   },
+   "signals_before_limits": 78,
+   "null_tv": {
+    "n": 1493,
+    "mean": 1.77,
+    "median": -2.84,
+    "win": 42.9,
+    "worst": -60.7,
+    "sr": 0.09748658883159671,
+    "no_top3": 1.65
+   },
+   "tv": {
+    "n": 65,
+    "mean": 3.23,
+    "median": 1.37,
+    "win": 53.8,
+    "worst": -34.5,
+    "sr": 0.19945123888158547,
+    "no_top3": 1.52
+   },
+   "top_coin_share": 0.44,
+   "total_usd": 204.6,
+   "funding_pct_mean": 0.111,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.43,
+   "dsr": 0.188,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3+C4|x1.05|b",
+   "train": {
+    "n": 49,
+    "mean": 1.36,
+    "median": 0.1,
+    "win": 51.0,
+    "worst": -34.5,
+    "sr": 0.10262269484418937,
+    "no_top3": -0.24
+   },
+   "val": {
+    "n": 16,
+    "mean": 9.39,
+    "median": 6.44,
+    "win": 56.2,
+    "worst": -25.2,
+    "sr": 0.4038561716444094,
+    "no_top3": 1.02
+   },
+   "hold": {
+    "n": 12,
+    "mean": 1.07,
+    "median": -3.38,
+    "win": 41.7,
+    "worst": -27.4,
+    "sr": 0.06385015370724764,
+    "no_top3": -6.46
+   },
+   "all": {
+    "n": 77,
+    "mean": 2.98,
+    "median": 0.1,
+    "win": 50.6,
+    "worst": -34.5,
+    "sr": 0.17868037328726397,
+    "no_top3": 1.26
+   },
+   "signals_before_limits": 78,
+   "null_tv": {
+    "n": 1520,
+    "mean": 2.06,
+    "median": -2.16,
+    "win": 44.5,
+    "worst": -60.7,
+    "sr": 0.11150256637041203,
+    "no_top3": 1.93
+   },
+   "tv": {
+    "n": 65,
+    "mean": 3.34,
+    "median": 0.74,
+    "win": 52.3,
+    "worst": -34.5,
+    "sr": 0.2002989851683359,
+    "no_top3": 1.29
+   },
+   "top_coin_share": 0.5,
+   "total_usd": 214.2,
+   "funding_pct_mean": 0.126,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.38,
+   "dsr": 0.143,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3+C4|x1.05|c",
+   "train": {
+    "n": 49,
+    "mean": 0.64,
+    "median": 4.27,
+    "win": 51.0,
+    "worst": -47.3,
+    "sr": 0.023208204902370588,
+    "no_top3": -2.79
+   },
+   "val": {
+    "n": 15,
+    "mean": 10.33,
+    "median": 18.29,
+    "win": 66.7,
+    "worst": -69.9,
+    "sr": 0.27487639557461013,
+    "no_top3": -2.22
+   },
+   "hold": {
+    "n": 12,
+    "mean": -10.66,
+    "median": -27.01,
+    "win": 41.7,
+    "worst": -51.2,
+    "sr": -0.32917709534967415,
+    "no_top3": -25.52
+   },
+   "all": {
+    "n": 76,
+    "mean": 0.77,
+    "median": 5.27,
+    "win": 52.6,
+    "worst": -69.9,
+    "sr": 0.024678907466475507,
+    "no_top3": -2.32
+   },
+   "signals_before_limits": 78,
+   "null_tv": {
+    "n": 1537,
+    "mean": 2.41,
+    "median": -6.37,
+    "win": 46.5,
+    "worst": -239.4,
+    "sr": 0.08126983257433935,
+    "no_top3": 2.23
+   },
+   "tv": {
+    "n": 64,
+    "mean": 2.91,
+    "median": 7.29,
+    "win": 54.7,
+    "worst": -69.9,
+    "sr": 0.09521197094859282,
+    "no_top3": -0.68
+   },
+   "top_coin_share": 1.23,
+   "total_usd": 119.0,
+   "funding_pct_mean": 0.114,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.014,
+   "shorts_paid_funding_share": 0.46,
+   "dsr": 0.053,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3+C4|x1.1|a",
+   "train": {
+    "n": 42,
+    "mean": 1.64,
+    "median": -0.34,
+    "win": 50.0,
+    "worst": -40.9,
+    "sr": 0.10333365644125812,
+    "no_top3": -0.59
+   },
+   "val": {
+    "n": 15,
+    "mean": 2.35,
+    "median": 1.48,
+    "win": 53.3,
+    "worst": -31.2,
+    "sr": 0.11189647959348942,
+    "no_top3": -6.12
+   },
+   "hold": {
+    "n": 10,
+    "mean": 0.65,
+    "median": -3.31,
+    "win": 40.0,
+    "worst": -27.4,
+    "sr": 0.03939262945392551,
+    "no_top3": -8.4
+   },
+   "all": {
+    "n": 67,
+    "mean": 1.65,
+    "median": -0.06,
+    "win": 49.3,
+    "worst": -40.9,
+    "sr": 0.09572081644619718,
+    "no_top3": -0.06
+   },
+   "signals_before_limits": 67,
+   "null_tv": {
+    "n": 1419,
+    "mean": 0.9,
+    "median": -2.02,
+    "win": 45.2,
+    "worst": -66.6,
+    "sr": 0.046937811418650714,
+    "no_top3": 0.77
+   },
+   "tv": {
+    "n": 57,
+    "mean": 1.83,
+    "median": 0.1,
+    "win": 50.9,
+    "worst": -40.9,
+    "sr": 0.10517149366909426,
+    "no_top3": -0.2
+   },
+   "top_coin_share": 1.11,
+   "total_usd": 61.4,
+   "funding_pct_mean": 0.106,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.45,
+   "dsr": 0.163,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3+C4|x1.1|b",
+   "train": {
+    "n": 42,
+    "mean": 1.17,
+    "median": 0.42,
+    "win": 52.4,
+    "worst": -40.9,
+    "sr": 0.0802193975818971,
+    "no_top3": -0.74
+   },
+   "val": {
+    "n": 15,
+    "mean": 4.59,
+    "median": -4.09,
+    "win": 46.7,
+    "worst": -31.2,
+    "sr": 0.18352359939349122,
+    "no_top3": -5.68
+   },
+   "hold": {
+    "n": 10,
+    "mean": 0.65,
+    "median": -3.31,
+    "win": 40.0,
+    "worst": -27.4,
+    "sr": 0.039550192850810545,
+    "no_top3": -8.4
+   },
+   "all": {
+    "n": 67,
+    "mean": 1.86,
+    "median": -0.06,
+    "win": 49.3,
+    "worst": -40.9,
+    "sr": 0.10452826829994183,
+    "no_top3": -0.2
+   },
+   "signals_before_limits": 67,
+   "null_tv": {
+    "n": 1405,
+    "mean": 1.46,
+    "median": -0.89,
+    "win": 46.2,
+    "worst": -59.2,
+    "sr": 0.07515476773416124,
+    "no_top3": 1.31
+   },
+   "tv": {
+    "n": 57,
+    "mean": 2.07,
+    "median": 0.1,
+    "win": 50.9,
+    "worst": -40.9,
+    "sr": 0.1150957831411142,
+    "no_top3": -0.36
+   },
+   "top_coin_share": 1.1,
+   "total_usd": 73.6,
+   "funding_pct_mean": 0.123,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.4,
+   "dsr": 0.129,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C2+C3+C4|x1.1|c",
+   "train": {
+    "n": 42,
+    "mean": 0.39,
+    "median": 6.17,
+    "win": 54.8,
+    "worst": -54.2,
+    "sr": 0.012816095653467613,
+    "no_top3": -3.68
+   },
+   "val": {
+    "n": 14,
+    "mean": 12.61,
+    "median": 19.47,
+    "win": 71.4,
+    "worst": -78.0,
+    "sr": 0.32595158058781654,
+    "no_top3": -0.47
+   },
+   "hold": {
+    "n": 10,
+    "mean": -12.97,
+    "median": -25.74,
+    "win": 40.0,
+    "worst": -58.3,
+    "sr": -0.37435086377501287,
+    "no_top3": -32.77
+   },
+   "all": {
+    "n": 66,
+    "mean": 0.96,
+    "median": 8.46,
+    "win": 56.1,
+    "worst": -78.0,
+    "sr": 0.02818642253268774,
+    "no_top3": -2.61
+   },
+   "signals_before_limits": 67,
+   "null_tv": {
+    "n": 1413,
+    "mean": 3.53,
+    "median": 0.49,
+    "win": 50.5,
+    "worst": -78.0,
+    "sr": 0.11538848834560199,
+    "no_top3": 3.34
+   },
+   "tv": {
+    "n": 56,
+    "mean": 3.45,
+    "median": 11.08,
+    "win": 58.9,
+    "worst": -78.0,
+    "sr": 0.10334961673537676,
+    "no_top3": -0.66
+   },
+   "top_coin_share": 2.09,
+   "total_usd": 61.5,
+   "funding_pct_mean": 0.245,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.5,
+   "dsr": 0.059,
+   "enough_events": false,
+   "beats_null": false,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3+C4|x1.05|a",
+   "train": {
+    "n": 41,
+    "mean": 2.86,
+    "median": 0.74,
+    "win": 53.7,
+    "worst": -34.5,
+    "sr": 0.20132231343862333,
+    "no_top3": 0.67
+   },
+   "val": {
+    "n": 11,
+    "mean": 3.04,
+    "median": -5.32,
+    "win": 45.5,
+    "worst": -19.0,
+    "sr": 0.1827592600763356,
+    "no_top3": -5.94
+   },
+   "hold": {
+    "n": 8,
+    "mean": 8.88,
+    "median": 11.02,
+    "win": 62.5,
+    "worst": -14.7,
+    "sr": 0.5823242833758242,
+    "no_top3": -0.88
+   },
+   "all": {
+    "n": 60,
+    "mean": 3.7,
+    "median": 1.5,
+    "win": 53.3,
+    "worst": -34.5,
+    "sr": 0.24702103636046413,
+    "no_top3": 2.21
+   },
+   "signals_before_limits": 61,
+   "null_tv": {
+    "n": 1487,
+    "mean": 1.37,
+    "median": -2.91,
+    "win": 43.4,
+    "worst": -59.2,
+    "sr": 0.07358836088036608,
+    "no_top3": 1.25
+   },
+   "tv": {
+    "n": 52,
+    "mean": 2.9,
+    "median": 0.42,
+    "win": 51.9,
+    "worst": -34.5,
+    "sr": 0.19644224785705594,
+    "no_top3": 1.12
+   },
+   "top_coin_share": 0.34,
+   "total_usd": 208.1,
+   "funding_pct_mean": 0.068,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.48,
+   "dsr": 0.364,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3+C4|x1.05|b",
+   "train": {
+    "n": 41,
+    "mean": 2.13,
+    "median": 0.74,
+    "win": 53.7,
+    "worst": -34.5,
+    "sr": 0.1693787193143119,
+    "no_top3": 0.33
+   },
+   "val": {
+    "n": 11,
+    "mean": 3.83,
+    "median": -5.32,
+    "win": 45.5,
+    "worst": -19.0,
+    "sr": 0.22178800524418094,
+    "no_top3": -5.16
+   },
+   "hold": {
+    "n": 8,
+    "mean": 8.33,
+    "median": 11.02,
+    "win": 62.5,
+    "worst": -14.7,
+    "sr": 0.5698406640114682,
+    "no_top3": -0.88
+   },
+   "all": {
+    "n": 60,
+    "mean": 3.27,
+    "median": 1.5,
+    "win": 53.3,
+    "worst": -34.5,
+    "sr": 0.23364831772052586,
+    "no_top3": 1.9
+   },
+   "signals_before_limits": 61,
+   "null_tv": {
+    "n": 1530,
+    "mean": 2.34,
+    "median": -1.36,
+    "win": 46.7,
+    "worst": -60.2,
+    "sr": 0.12390045529866686,
+    "no_top3": 2.2
+   },
+   "tv": {
+    "n": 52,
+    "mean": 2.49,
+    "median": 0.42,
+    "win": 51.9,
+    "worst": -34.5,
+    "sr": 0.18145764432143027,
+    "no_top3": 0.89
+   },
+   "top_coin_share": 0.3,
+   "total_usd": 175.8,
+   "funding_pct_mean": 0.088,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.4,
+   "dsr": 0.291,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3+C4|x1.05|c",
+   "train": {
+    "n": 41,
+    "mean": 0.44,
+    "median": 1.11,
+    "win": 51.2,
+    "worst": -47.3,
+    "sr": 0.01638978512828494,
+    "no_top3": -3.27
+   },
+   "val": {
+    "n": 10,
+    "mean": 16.55,
+    "median": 18.55,
+    "win": 80.0,
+    "worst": -39.2,
+    "sr": 0.5773087241999649,
+    "no_top3": 5.46
+   },
+   "hold": {
+    "n": 8,
+    "mean": -0.51,
+    "median": 12.91,
+    "win": 62.5,
+    "worst": -51.2,
+    "sr": -0.014533052174443553,
+    "no_top3": -21.11
+   },
+   "all": {
+    "n": 59,
+    "mean": 3.04,
+    "median": 7.8,
+    "win": 57.6,
+    "worst": -51.2,
+    "sr": 0.10421599587343174,
+    "no_top3": -0.35
+   },
+   "signals_before_limits": 61,
+   "null_tv": {
+    "n": 1524,
+    "mean": 2.58,
+    "median": -4.71,
+    "win": 47.8,
+    "worst": -239.4,
+    "sr": 0.08476842438869947,
+    "no_top3": 2.4
+   },
+   "tv": {
+    "n": 51,
+    "mean": 3.6,
+    "median": 7.8,
+    "win": 56.9,
+    "worst": -47.3,
+    "sr": 0.12816210576105624,
+    "no_top3": -0.2
+   },
+   "top_coin_share": 0.49,
+   "total_usd": 261.8,
+   "funding_pct_mean": -0.046,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.012,
+   "shorts_paid_funding_share": 0.53,
+   "dsr": 0.064,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3+C4|x1.1|a",
+   "train": {
+    "n": 34,
+    "mean": 2.95,
+    "median": 0.42,
+    "win": 52.9,
+    "worst": -40.9,
+    "sr": 0.18897042060513838,
+    "no_top3": 0.27
+   },
+   "val": {
+    "n": 9,
+    "mean": -2.46,
+    "median": -5.32,
+    "win": 33.3,
+    "worst": -24.5,
+    "sr": -0.17177448562303502,
+    "no_top3": -10.79
+   },
+   "hold": {
+    "n": 6,
+    "mean": 10.03,
+    "median": 11.03,
+    "win": 66.7,
+    "worst": -6.6,
+    "sr": 0.7752448709056458,
+    "no_top3": -1.35
+   },
+   "all": {
+    "n": 49,
+    "mean": 2.82,
+    "median": 0.1,
+    "win": 51.0,
+    "worst": -40.9,
+    "sr": 0.1825973006876356,
+    "no_top3": 0.98
+   },
+   "signals_before_limits": 49,
+   "null_tv": {
+    "n": 1437,
+    "mean": 0.71,
+    "median": -2.98,
+    "win": 43.1,
+    "worst": -66.6,
+    "sr": 0.03668591962727532,
+    "no_top3": 0.56
+   },
+   "tv": {
+    "n": 43,
+    "mean": 1.81,
+    "median": -0.78,
+    "win": 48.8,
+    "worst": -40.9,
+    "sr": 0.11704030665735231,
+    "no_top3": -0.36
+   },
+   "top_coin_share": 0.43,
+   "total_usd": 112.5,
+   "funding_pct_mean": 0.06,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.011,
+   "shorts_paid_funding_share": 0.51,
+   "dsr": 0.349,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3+C4|x1.1|b",
+   "train": {
+    "n": 34,
+    "mean": 2.22,
+    "median": 1.67,
+    "win": 55.9,
+    "worst": -40.9,
+    "sr": 0.16053519799005497,
+    "no_top3": 0.01
+   },
+   "val": {
+    "n": 9,
+    "mean": -0.02,
+    "median": -5.32,
+    "win": 44.4,
+    "worst": -24.5,
+    "sr": -0.0012248919948948524,
+    "no_top3": -9.66
+   },
+   "hold": {
+    "n": 6,
+    "mean": 10.03,
+    "median": 11.03,
+    "win": 66.7,
+    "worst": -6.6,
+    "sr": 0.7826169660842179,
+    "no_top3": -1.35
+   },
+   "all": {
+    "n": 49,
+    "mean": 2.76,
+    "median": 2.26,
+    "win": 55.1,
+    "worst": -40.9,
+    "sr": 0.19108422258743438,
+    "no_top3": 1.03
+   },
+   "signals_before_limits": 49,
+   "null_tv": {
+    "n": 1416,
+    "mean": 0.59,
+    "median": -2.5,
+    "win": 44.0,
+    "worst": -64.4,
+    "sr": 0.031061373056988053,
+    "no_top3": 0.44
+   },
+   "tv": {
+    "n": 43,
+    "mean": 1.75,
+    "median": 0.74,
+    "win": 53.5,
+    "worst": -40.9,
+    "sr": 0.12158113433877234,
+    "no_top3": -0.25
+   },
+   "top_coin_share": 0.42,
+   "total_usd": 97.3,
+   "funding_pct_mean": 0.081,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.01,
+   "shorts_paid_funding_share": 0.43,
+   "dsr": 0.291,
+   "enough_events": false,
+   "beats_null": true,
+   "passes": false
+  },
+  {
+   "version": "C1+C2+C3+C4|x1.1|c",
+   "train": {
+    "n": 34,
+    "mean": 0.97,
+    "median": 6.17,
+    "win": 55.9,
+    "worst": -54.2,
+    "sr": 0.032258424345831184,
+    "no_top3": -3.54
+   },
+   "val": {
+    "n": 9,
+    "mean": 10.74,
+    "median": 18.2,
+    "win": 77.8,
+    "worst": -24.5,
+    "sr": 0.7225957314858515,
+    "no_top3": 5.47
+   },
+   "hold": {
+    "n": 6,
+    "mean": 2.98,
+    "median": 12.93,
+    "win": 66.7,
+    "worst": -58.3,
+    "sr": 0.08282646431854325,
+    "no_top3": -27.14
+   },
+   "all": {
+    "n": 49,
+    "mean": 3.01,
+    "median": 11.61,
+    "win": 61.2,
+    "worst": -58.3,
+    "sr": 0.10410615358463775,
+    "no_top3": -0.14
+   },
+   "signals_before_limits": 49,
+   "null_tv": {
+    "n": 1419,
+    "mean": 3.34,
+    "median": 1.45,
+    "win": 51.1,
+    "worst": -69.3,
+    "sr": 0.10620472715820085,
+    "no_top3": 3.14
+   },
+   "tv": {
+    "n": 43,
+    "mean": 3.01,
+    "median": 11.61,
+    "win": 60.5,
+    "worst": -54.2,
+    "sr": 0.10850652799251508,
+    "no_top3": -0.33
+   },
+   "top_coin_share": 0.48,
+   "total_usd": 195.6,
+   "funding_pct_mean": 0.152,
+   "forced_delisting": 0,
+   "data_end": 0,
+   "liquidated": 0,
+   "mean_leverage": 0.011,
+   "shorts_paid_funding_share": 0.57,
+   "dsr": 0.098,
+   "enough_events": false,
+   "beats_null": false,
+   "passes": false
+  }
+ ],
+ "squeeze": [
+  {
+   "entry_t": "2026-08-03 19:00:00+00:00",
+   "exit_t": "2026-08-05 17:00:00+00:00",
+   "j0": 7207,
+   "entry": 0.013772214,
+   "exit": 0.024499474999999996,
+   "stop": 0.024475,
+   "legs": 2,
+   "reason": "stop",
+   "net_pct": -77.99943404415039,
+   "net_usd": -42.002928544865085,
+   "r": -0.8400585708973017,
+   "notional": 53.850299120234595,
+   "leverage": 0.00538502991202346,
+   "funding_pct": 0.05512781866989578,
+   "funding_paid_share": "0",
+   "peak_after": 0.02535,
+   "mm": 0.025,
+   "symbol": "BLESSUSD",
+   "split": "val",
+   "event": "2026-08-02 14:00:00+00:00",
+   "version": "C2|x1.1|c",
+   "adverse_pct": 84.1,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2025-09-01 03:00:00+00:00",
+   "exit_t": "2025-09-03 11:00:00+00:00",
+   "j0": 1119,
+   "entry": 0.6508664666666667,
+   "exit": 1.02556454,
+   "stop": 1.02454,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -63.79316637070155,
+   "net_usd": -55.443906624796135,
+   "r": -1.1088781324959227,
+   "notional": 86.91198411850584,
+   "leverage": 0.008691198411850584,
+   "funding_pct": -6.083928383544521,
+   "funding_paid_share": "14",
+   "peak_after": 1.1388,
+   "mm": 0.025,
+   "symbol": "MUSD",
+   "split": "train",
+   "event": "2025-08-30 08:00:00+00:00",
+   "version": "C2|x1.1|c",
+   "adverse_pct": 75.0,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2026-10-04 01:00:00+00:00",
+   "exit_t": "2026-10-04 05:00:00+00:00",
+   "j0": 10663,
+   "entry": 0.040022535,
+   "exit": 0.063621558,
+   "stop": 0.063558,
+   "legs": 2,
+   "reason": "stop",
+   "net_pct": -58.87173085849757,
+   "net_usd": -33.24016574678064,
+   "r": -0.6648033149356128,
+   "notional": 56.462015405451154,
+   "leverage": 0.005646201540545116,
+   "funding_pct": 0.22763798425562004,
+   "funding_paid_share": "0",
+   "peak_after": 0.06575,
+   "mm": 0.025,
+   "symbol": "AINUSD",
+   "split": "hold",
+   "event": "2026-10-03 17:00:00+00:00",
+   "version": "C1|x1.1|a",
+   "adverse_pct": 64.3,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2025-11-05 07:00:00+00:00",
+   "exit_t": "2025-11-06 11:00:00+00:00",
+   "j0": 713,
+   "entry": 2.0214903,
+   "exit": 3.21978657,
+   "stop": 3.2165700000000004,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -58.85984101840484,
+   "net_usd": -51.661904043283286,
+   "r": -1.0332380808656658,
+   "notional": 87.77105603654138,
+   "leverage": 0.008777105603654137,
+   "funding_pct": 0.5585091934809185,
+   "funding_paid_share": "0",
+   "peak_after": 3.2338,
+   "mm": 0.025,
+   "symbol": "AIAUSD",
+   "split": "train",
+   "event": "2025-11-04 16:00:00+00:00",
+   "version": "C1|x1.05|a",
+   "adverse_pct": 60.0,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2026-09-17 19:00:00+00:00",
+   "exit_t": "2026-09-18 17:00:00+00:00",
+   "j0": 1373,
+   "entry": 0.020796507338283813,
+   "exit": 0.03288844296831333,
+   "stop": 0.032743810000000005,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -58.2790442584878,
+   "net_usd": -50.66167678324455,
+   "r": -1.013233535664891,
+   "notional": 86.92949142841537,
+   "leverage": 0.008692949142841537,
+   "funding_pct": 0.005522968802589679,
+   "funding_paid_share": "2",
+   "peak_after": 0.0345568,
+   "mm": 0.025,
+   "symbol": "AKEUSD",
+   "split": "hold",
+   "event": "2026-09-16 05:00:00+00:00",
+   "version": "C2|x1.1|c",
+   "adverse_pct": 66.2,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2026-05-06 08:00:00+00:00",
+   "exit_t": "2026-05-07 01:00:00+00:00",
+   "j0": 12258,
+   "entry": 5.4704693395817025e-05,
+   "exit": 8.608420409214527e-05,
+   "stop": 8.569e-05,
+   "legs": 2,
+   "reason": "stop",
+   "net_pct": -57.511726093006196,
+   "net_usd": -33.51615364421129,
+   "r": -0.6703230728842259,
+   "notional": 58.27707829532015,
+   "leverage": 0.005827707829532015,
+   "funding_pct": 0.0017598490462860613,
+   "funding_paid_share": "2",
+   "peak_after": 9.39e-05,
+   "mm": 0.025,
+   "symbol": "DOGSUSD",
+   "split": "train",
+   "event": "2026-05-05 04:00:00+00:00",
+   "version": "C1+C3+C4|x1.1|c",
+   "adverse_pct": 71.6,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2025-11-03 04:00:00+00:00",
+   "exit_t": "2025-11-05 15:00:00+00:00",
+   "j0": 8225,
+   "entry": 0.054525420000000005,
+   "exit": 0.08258249999999999,
+   "stop": 0.0825,
+   "legs": 2,
+   "reason": "stop",
+   "net_pct": -51.967818847725525,
+   "net_usd": -35.07324110850538,
+   "r": -0.7014648221701075,
+   "notional": 67.49030820646118,
+   "leverage": 0.0067490308206461175,
+   "funding_pct": -0.36257917639423964,
+   "funding_paid_share": "13",
+   "peak_after": 0.08429,
+   "mm": 0.025,
+   "symbol": "ZKUSD",
+   "split": "train",
+   "event": "2025-11-02 05:00:00+00:00",
+   "version": "C1+C2+C3|x1.1|c",
+   "adverse_pct": 54.6,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2025-10-17 01:00:00+00:00",
+   "exit_t": "2025-10-22 01:00:00+00:00",
+   "j0": 229,
+   "entry": 3.8075797999999996,
+   "exit": 5.92380789,
+   "stop": 5.917890000000001,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -51.40711286364559,
+   "net_usd": -45.41686223332444,
+   "r": -0.9083372446664888,
+   "notional": 88.34742840701841,
+   "leverage": 0.008834742840701841,
+   "funding_pct": 4.3110360806549615,
+   "funding_paid_share": "0",
+   "peak_after": 6.0203,
+   "mm": 0.025,
+   "symbol": "EVAAUSD",
+   "split": "train",
+   "event": "2025-10-16 12:00:00+00:00",
+   "version": "C2|x1.1|c",
+   "adverse_pct": 58.1,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2026-03-16 10:00:00+00:00",
+   "exit_t": "2026-03-19 14:00:00+00:00",
+   "j0": 3981,
+   "entry": 0.010411300952169321,
+   "exit": 0.015246081434158423,
+   "stop": 0.015225,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -48.3298728530441,
+   "net_usd": -50.57053781438394,
+   "r": -1.0114107562876788,
+   "notional": 104.63619047406351,
+   "leverage": 0.010463619047406352,
+   "funding_pct": -1.7584259236692295,
+   "funding_paid_share": "19",
+   "peak_after": 0.0155,
+   "mm": 0.025,
+   "symbol": "XANUSD",
+   "split": "train",
+   "event": "2026-03-15 06:00:00+00:00",
+   "version": "C2|x1.05|c",
+   "adverse_pct": 48.9,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2026-11-18 02:00:00+00:00",
+   "exit_t": "2026-11-19 06:00:00+00:00",
+   "j0": 9758,
+   "entry": 3.2180695,
+   "exit": 4.723719,
+   "stop": 4.719,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -46.84468940669964,
+   "net_usd": -48.03385999766542,
+   "r": -0.9606771999533084,
+   "notional": 102.53853874585772,
+   "leverage": 0.010253853874585772,
+   "funding_pct": 0.07664618331792815,
+   "funding_paid_share": "0",
+   "peak_after": 4.8488,
+   "mm": 0.025,
+   "symbol": "EVAAUSD",
+   "split": "hold",
+   "event": "2026-11-15 08:00:00+00:00",
+   "version": "C2|x1.1|c",
+   "adverse_pct": 50.7,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2026-10-26 01:00:00+00:00",
+   "exit_t": "2026-10-27 02:00:00+00:00",
+   "j0": 57,
+   "entry": 0.006018486654446053,
+   "exit": 0.00868007377542484,
+   "stop": 0.0086499,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -43.91341206310725,
+   "net_usd": -43.045748143750814,
+   "r": -0.8609149628750162,
+   "notional": 98.02414825313612,
+   "leverage": 0.009802414825313611,
+   "funding_pct": 0.4410714624213669,
+   "funding_paid_share": "0",
+   "peak_after": 0.00872,
+   "mm": 0.05,
+   "symbol": "JCTUSD",
+   "split": "hold",
+   "event": "2026-10-24 17:00:00+00:00",
+   "version": "C2+C3|x1.05|c",
+   "adverse_pct": 44.9,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2025-04-23 20:00:00+00:00",
+   "exit_t": "2025-04-27 01:00:00+00:00",
+   "j0": 2190,
+   "entry": 0.05164927,
+   "exit": 0.07364356999999999,
+   "stop": 0.073563,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -42.42640189291736,
+   "net_usd": -51.359224827633234,
+   "r": -1.0271844965526646,
+   "notional": 121.05486804481318,
+   "leverage": 0.012105486804481317,
+   "funding_pct": 0.28859736186397206,
+   "funding_paid_share": "0",
+   "peak_after": 0.07361,
+   "mm": 0.025,
+   "symbol": "GRIFFAINUSD",
+   "split": "train",
+   "event": "2025-04-23 04:00:00+00:00",
+   "version": "C2|x1.05|c",
+   "adverse_pct": 42.5,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2026-01-23 21:00:00+00:00",
+   "exit_t": "2026-01-28 09:00:00+00:00",
+   "j0": 2601,
+   "entry": 0.022752781453467232,
+   "exit": 0.03312940470534955,
+   "stop": 0.033085500000000004,
+   "legs": 3,
+   "reason": "stop",
+   "net_pct": -42.3847277070409,
+   "net_usd": -45.294746441361085,
+   "r": -0.9058949288272217,
+   "notional": 106.86572473564993,
+   "leverage": 0.010686572473564993,
+   "funding_pct": 3.354056111542093,
+   "funding_paid_share": "0",
+   "peak_after": 0.03321,
+   "mm": 0.025,
+   "symbol": "HANAUSD",
+   "split": "train",
+   "event": "2026-01-21 05:00:00+00:00",
+   "version": "C2|x1.05|c",
+   "adverse_pct": 46.0,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2025-05-11 08:00:00+00:00",
+   "exit_t": "2025-05-11 21:00:00+00:00",
+   "j0": 3977,
+   "entry": 0.14367849,
+   "exit": 0.2023734002035658,
+   "stop": 0.202158,
+   "legs": 2,
+   "reason": "stop",
+   "net_pct": -40.91238718551809,
+   "net_usd": -33.132841901487986,
+   "r": -0.6626568380297597,
+   "notional": 80.98486590686193,
+   "leverage": 0.008098486590686193,
+   "funding_pct": 0.06348043306969609,
+   "funding_paid_share": "0",
+   "peak_after": 0.20426,
+   "mm": 0.025,
+   "symbol": "GOATUSD",
+   "split": "train",
+   "event": "2025-05-09 20:00:00+00:00",
+   "version": "C2+C3|x1.1|a",
+   "adverse_pct": 42.2,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  },
+  {
+   "entry_t": "2026-11-19 05:00:00+00:00",
+   "exit_t": "2026-11-19 18:00:00+00:00",
+   "j0": 8914,
+   "entry": 0.22194,
+   "exit": 0.31139108,
+   "stop": 0.31108,
+   "legs": 2,
+   "reason": "stop",
+   "net_pct": -40.46626144564296,
+   "net_usd": -32.86884081849654,
+   "r": -0.6573768163699307,
+   "notional": 81.22529644268772,
+   "leverage": 0.008122529644268772,
+   "funding_pct": -0.038181947940884926,
+   "funding_paid_share": "3",
+   "peak_after": 0.3169,
+   "mm": 0.025,
+   "symbol": "MMTUSD",
+   "split": "hold",
+   "event": "2026-11-18 05:00:00+00:00",
+   "version": "C2|x1.1|c",
+   "adverse_pct": 42.8,
+   "at_leverage": {
+    "5": "liquidated, margin lost",
+    "10": "liquidated, margin lost",
+    "25": "liquidated, margin lost"
+   }
+  }
+ ]
+}
