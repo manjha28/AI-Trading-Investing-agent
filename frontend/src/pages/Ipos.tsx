@@ -293,7 +293,7 @@ export function WeightChart({ v, full = false }: { v: Verdict | null; full?: boo
           const value = l.points === null ? dash : !l.counted ? 'not counted' : signed(l.points);
           const words = `${SHORT[l.key] ?? l.label}: ${l.points === null ? 'not judged yet' : !l.counted ? `would give ${p === null ? dash : signed(p)}, not counted` : `${signed(l.points)}`} (can give ${signed(fmin)} to ${signed(fmax)}${mn !== fmin || mx !== fmax ? `, ${signed(mn)} to ${signed(mx)} for now` : ''})`;
           return (
-            <li key={l.key} className={`ipo-wrow${off ? ' ipo-wrow-off' : ''}`} aria-label={words}>
+            <li key={l.key} className={`ipo-wrow ipo-tip${off ? ' ipo-wrow-off' : ''}`} aria-label={words} data-tip={words}>
               <span className="ipo-wlabel">{SHORT[l.key] ?? l.label}</span>
               <span className="ipo-wtrack" aria-hidden="true">
                 <i className="ipo-wfull" style={{ left: `${at(fmin)}%`, width: `${at(fmax) - at(fmin)}%` }} />
@@ -308,7 +308,7 @@ export function WeightChart({ v, full = false }: { v: Verdict | null; full?: boo
           );
         })}
       </ul>
-      <div className="ipo-wtotal" aria-label={`Total ${score === null ? 'not known' : signed(score)} on a scale of ${signed(lo)} to ${signed(hi)}. Apply small from ${signed(th.apply_small)}, Apply from ${signed(th.apply)} with no red flag.`}>
+      <div className="ipo-wtotal ipo-tip" data-tip={`Total ${score === null ? 'not known' : signed(score)} (Skip below ${signed(th.apply_small)}, Apply small from ${signed(th.apply_small)}, Apply from ${signed(th.apply)})`} aria-label={`Total ${score === null ? 'not known' : signed(score)} on a scale of ${signed(lo)} to ${signed(hi)}. Apply small from ${signed(th.apply_small)}, Apply from ${signed(th.apply)} with no red flag.`}>
         <span className="ipo-wlabel"><strong>Total</strong></span>
         <span className="ipo-wscale" aria-hidden="true">
           <i className="ipo-wz ipo-wz-skip" style={{ left: 0, width: `${pos(th.apply_small - 0.5)}%` }} />
@@ -402,7 +402,7 @@ export function QualityBlock({ q, full = false }: { q: Quality | undefined; full
   return (
     <div className="ipo-quality">
       <p className="ipo-quality-head">{head}</p>
-      <ul className="ipo-layers" aria-label="How the business quality score is built">
+      <ul className="ipo-layers ipo-flow" aria-label="How the business quality score is built">
         {q.parts.map((p) => (
           <li key={p.key} className={p.points === null ? 'ipo-layer-unknown' : p.points >= p.max * 0.7 ? 'ipo-layer-plus' : p.points < p.max * 0.35 ? 'ipo-layer-minus' : ''}>
             <b>{p.points === null ? dash : `${p.points}/${p.max}`}</b><span><strong>{p.label}</strong> {p.text}{p.page ? ` (page ${p.page})` : ''}</span>
@@ -423,7 +423,8 @@ export function CategoryBars({ sub, compact = false }: { sub: Subscription; comp
       {rows.map(([k, label]) => {
         const t = sub.categories[k]?.times;
         return (
-          <div role="row" key={k} className={`ipo-bar${k === 'total' ? ' ipo-bar-total' : ''}${label.startsWith('  ') ? ' ipo-bar-sub' : ''}`}>
+          <div role="row" key={k} className={`ipo-bar ipo-tip${k === 'total' ? ' ipo-bar-total' : ''}${label.startsWith('  ') ? ' ipo-bar-sub' : ''}`}
+            data-tip={t == null ? `${label.trim()}: no reading` : `${label.trim()}: bids for ${times(t)} the shares on offer`}>
             <span role="cell" className="ipo-bar-label">{label.trim()}</span>
             <span role="cell" className="ipo-bar-track">{t != null && <i className={barTone(t)} style={{ width: `${Math.max(2, (Math.log1p(t) / Math.log1p(max)) * 100)}%` }} />}</span>
             <span role="cell" className="ipo-bar-value">{times(t)}</span>
@@ -457,7 +458,7 @@ export function DocumentSummary({ s, full = false }: { s: DocSummary | null | un
       <div className="ipo-docsum-head"><strong>From the {docName}</strong>
         <span className="ui-muted ipo-small">{s.pages ? `${s.pages} pages read` : 'read'} on {formatIST(s.built_at)}{s.figures_checked ? ` · ${s.figures_checked} figures checked on their page` : ''}</span></div>
       {s.rereading && <p className="ipo-small ipo-docsum-note" role="status">Being read again with the newer reader; these are the earlier reading's figures until it finishes.</p>}
-      <ul className="ipo-docsum-said">{said('What it does', s.business)}{full && said('Use of the money', s.objects)}{said('Risks put first', s.top_risks)}{full && said('Promoter holding', s.promoter_holding)}</ul>
+      <ul className={`ipo-docsum-said${full ? ' ipo-flow' : ''}`}>{said('What it does', s.business)}{full && said('Use of the money', s.objects)}{said('Risks put first', s.top_risks)}{full && said('Promoter holding', s.promoter_holding)}</ul>
       {rows.length > 0 ? (
         <dl className="ipo-docsum-figs" aria-label={`${s.latest_year ?? 'Latest year'} figures`}>
           {rows.map(([k, label]) => { const f = fig(k);
@@ -493,7 +494,7 @@ function CardBars({ sub }: { sub: Subscription }) {
   return (
     <div className="ipo-bars" role="table" aria-label="Times subscribed by category">
       {rows.map(([k, label]) => { const t = c[k]?.times as number;
-        return <div role="row" key={k} className="ipo-bar"><span role="cell" className="ipo-bar-label">{label}</span>
+        return <div role="row" key={k} className="ipo-bar ipo-tip" data-tip={`${label}: bids for ${times(t)} the shares on offer`}><span role="cell" className="ipo-bar-label">{label}</span>
           <span role="cell" className="ipo-bar-track"><i className={barTone(t)} style={{ width: `${Math.max(2, (Math.log1p(t) / Math.log1p(max)) * 100)}%` }} /></span>
           <span role="cell" className="ipo-bar-value">{times(t)}</span></div>; })}
     </div>
@@ -565,25 +566,27 @@ export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
       <div className="ipo-sech"><h3>Investor notes</h3><span className="ipo-cnt">read by code from the document, no AI · page shown for each</span></div>
       {empty && <p className="ui-muted ipo-small">Nothing of these was found in this document yet.</p>}
       {n.valuation.length > 0 && <><h4 className="ipo-h4">Price check</h4>
-        <ul className="ipo-flags">{n.valuation.map((v) => <li key={v.key} className="ipo-flag"><span className="ipo-dot" aria-hidden="true" /><span>{v.text}</span>{v.page ? <span className="ipo-pg">p. {v.page}</span> : <span />}</li>)}</ul></>}
+        <ul className="ipo-flags ipo-flow">{n.valuation.map((v) => <li key={v.key} className="ipo-flag"><span className="ipo-dot" aria-hidden="true" /><span>{v.text}</span>{v.page ? <span className="ipo-pg">p. {v.page}</span> : <span />}</li>)}</ul></>}
       {counted > 0 && <p className="ui-muted ipo-small">{counted} red, amber and good {counted === 1 ? 'point' : 'points'} from these notes {counted === 1 ? 'is' : 'are'} counted in the flags above.</p>}
       {info.length > 0 && <><h4 className="ipo-h4">Also worth knowing</h4>
-        <ul className="ipo-flags ipo-flags-boxed">{info.map((p, i) => <li key={`${p.key}-${i}`} className="ipo-flag"><span className={`ipo-dot ipo-dot-${p.level}`} aria-label={p.level === 'info' ? 'note' : `${p.level} point`} /><span>{p.text}{p.means ? <small className="ipo-means">What it means: {p.means}</small> : null}</span>{p.page ? <span className="ipo-pg">p. {p.page}</span> : <span />}</li>)}</ul></>}
-      {n.sellers.length > 0 && <><h4 className="ipo-h4">Who is selling and what they paid</h4>
+        <ul className="ipo-flags ipo-flags-boxed ipo-flow">{info.map((p, i) => <li key={`${p.key}-${i}`} className="ipo-flag"><span className={`ipo-dot ipo-dot-${p.level}`} aria-label={p.level === 'info' ? 'note' : `${p.level} point`} /><span>{p.text}{p.means ? <small className="ipo-means">What it means: {p.means}</small> : null}</span>{p.page ? <span className="ipo-pg">p. {p.page}</span> : <span />}</li>)}</ul></>}
+      {(n.sellers.length > 0 || lit.length > 0) && <div className="ipo-pair">
+      {n.sellers.length > 0 && <div><h4 className="ipo-h4">Who is selling and what they paid</h4>
         <div className="ipo-scroll"><table className="ipo-table" aria-label="Selling shareholders' average cost">
           <thead><tr><th>Selling shareholder</th><th>Shares held</th><th>Average cost (₹)</th><th>Page</th></tr></thead>
           <tbody>{n.sellers.map((x) => <tr key={x.name}><td className="ipo-name">{x.name}</td><td>{x.shares.toLocaleString('en-IN')}</td><td>{x.avg_cost ?? dash}</td><td>{x.page}</td></tr>)}</tbody>
-        </table></div></>}
+        </table></div></div>}
+      {lit.length > 0 && <div><h4 className="ipo-h4">Outstanding litigation</h4>
+        <div className="ipo-scroll"><table className="ipo-table" aria-label="Outstanding litigation">
+          <thead><tr><th>Who</th>{litCols.map(([, l]) => <th key={l}>{l}</th>)}</tr></thead>
+          <tbody>{lit.map((r) => <tr key={String(r.who)}><td className="ipo-name">{String(r.who)}</td>{litCols.map(([c]) => <td key={c}>{r[c] == null ? dash : String(r[c])}</td>)}</tr>)}</tbody>
+        </table></div><p className="ui-muted ipo-small">Summary table on page {n.litigation?.page}.</p></div>}
+      </div>}
       {kpis.length > 0 && <><h4 className="ipo-h4">Key figures the document reports</h4>
         <div className="ipo-scroll"><table className="ipo-table" aria-label="Key performance indicators">
           <thead><tr><th>Figure</th>{periods.map((p) => <th key={p}>{p}</th>)}<th>Page</th></tr></thead>
           <tbody>{kpis.map((r) => <tr key={r.label}><td className="ipo-name">{r.label}</td>{r.values.map((v) => <td key={v.period}>{kpiValue(v.value, r.unit)}</td>)}<td>{r.page}</td></tr>)}</tbody>
         </table></div></>}
-      {lit.length > 0 && <><h4 className="ipo-h4">Outstanding litigation</h4>
-        <div className="ipo-scroll"><table className="ipo-table" aria-label="Outstanding litigation">
-          <thead><tr><th>Who</th>{litCols.map(([, l]) => <th key={l}>{l}</th>)}</tr></thead>
-          <tbody>{lit.map((r) => <tr key={String(r.who)}><td className="ipo-name">{String(r.who)}</td>{litCols.map(([c]) => <td key={c}>{r[c] == null ? dash : String(r[c])}</td>)}</tr>)}</tbody>
-        </table></div><p className="ui-muted ipo-small">Summary table on page {n.litigation?.page}.</p></>}
       {n.risks && n.risks.first.length > 0 && <details><summary>Risks in the order the document puts them ({n.risks.count})</summary>
         <ol className="ipo-reasons">{n.risks.first.map((r) => <li key={r.n}>{r.text} <span className="ipo-pg">p. {r.page}</span></li>)}</ol></details>}
       <p className="ui-muted ipo-small">Market value, price multiples and the sellers' gains are worked out from today's price band; every other figure is printed in the document on the page shown. Decision support, not advice.</p>
@@ -595,6 +598,19 @@ export function InvestorNotes({ n }: { n: Investor | null | undefined }) {
 function FlagRow({ f, means = false }: { f: Flag; means?: boolean }) {
   return <li className="ipo-flag"><span className={`ipo-dot ipo-dot-${f.level}`} aria-label={`${f.level} flag`} />
     <span>{f.text}{means && f.means ? <small className="ipo-means">What it means: {f.means}</small> : null}</span>{f.page ? <span className="ipo-pg">p. {f.page}</span> : <span />}</li>;
+}
+
+const FLAG_GROUPS: [Flag['level'], string][] = [['red', 'Red flags'], ['amber', 'Points to watch'], ['good', 'Good points']];
+
+/** The document's flags grouped under a heading per level, red first, each with what it means. */
+export function FlagGroups({ flags }: { flags: Flag[] }) {
+  const groups = FLAG_GROUPS.map(([lv, head]) => [head, flags.filter((f) => f.level === lv)] as const).filter(([, fs]) => fs.length);
+  return (
+    <div className="ipo-fgroups">
+      {groups.map(([head, fs]) => <div key={head}><h4 className="ipo-h4">{head} ({fs.length})</h4>
+        <ul className="ipo-flags ipo-flags-boxed ipo-flow">{fs.map((f) => <FlagRow key={f.code} f={f} means />)}</ul></div>)}
+    </div>
+  );
 }
 
 function SimpleList({ label, rows, cols, cells, empty, onOpen }: { label: string; rows: IpoCard[]; cols: string[]; cells: (i: IpoCard) => string[]; empty: string; onOpen: (i: IpoCard) => void }) {
@@ -731,7 +747,7 @@ export function ModelPanel({ model }: { model: ModelCard }) {
         {weights.length > 0 && (
           <Panel title="What moves the call most" note="share of the model's weight">
             <div className="ipo-bars">{weights.map((w) => (
-              <div key={w.feature} className="ipo-bar ipo-bar-wide"><span className="ipo-bar-label">{FEATURE_WORDS[w.feature] ?? w.feature.replace(/_/g, ' ')} · {w.weight > 0 ? 'raises' : 'lowers'}</span>
+              <div key={w.feature} className="ipo-bar ipo-bar-wide ipo-tip" data-tip={`${FEATURE_WORDS[w.feature] ?? w.feature.replace(/_/g, ' ')}: ${Math.round((Math.abs(w.weight) / wsum) * 100)}% of the weight, ${w.weight > 0 ? 'raises' : 'lowers'} the chance`}><span className="ipo-bar-label">{FEATURE_WORDS[w.feature] ?? w.feature.replace(/_/g, ' ')} · {w.weight > 0 ? 'raises' : 'lowers'}</span>
                 <span className="ipo-bar-track"><i className={w.weight > 0 ? 'ipo-strong' : 'ipo-weak'} style={{ width: `${(Math.abs(w.weight) / wsum) * 100}%` }} /></span>
                 <span className="ipo-bar-value">{Math.round((Math.abs(w.weight) / wsum) * 100)}%</span></div>))}</div>
           </Panel>
@@ -743,17 +759,26 @@ export function ModelPanel({ model }: { model: ModelCard }) {
 
 const DAY_CATS: [string, string][] = [['qib', 'QIB'], ['nii', 'NII'], ['retail', 'Retail'], ['total', 'Total']];
 
+/** How a category's bids moved from one day to the next, for the hover line. */
+const moved = (t: number, prev: number | null | undefined, prevDay: string) =>
+  prev == null ? '' : ` (${t >= prev ? 'up' : 'down'} ${Math.abs(t - prev).toFixed(2)}x from ${prevDay})`;
+
+/** Bids by day: one row per category, one column per bidding day, each cell a bar on a log scale with its figure; hovering a cell reads the figure and the move from the day before. */
 function ByDay({ rows }: { rows: Detail['by_day'] }) {
   const last = rows.slice(-4);
   const max = Math.max(1, ...last.flatMap((r) => DAY_CATS.map(([k]) => r.categories[k]?.times ?? 0)));
+  const label = (r: Detail['by_day'][number]) => day(r.day).replace(/ \d{4}$/, '');
   return (
-    <div className="ipo-days" role="table" aria-label="Bids by day">
-      <div role="row" className="ipo-day ipo-day-head"><span role="columnheader" />{last.map((r) => <span role="columnheader" key={r.day}>{day(r.day).replace(/ \d{4}$/, '')}</span>)}</div>
-      {DAY_CATS.map(([k, label]) => (
-        <div role="row" key={k} className="ipo-day">
-          <span role="rowheader" className="ui-muted">{label}</span>
-          {last.map((r) => { const t = r.categories[k]?.times;
-            return <span role="cell" key={r.day} className="ipo-day-col"><span>{times(t)}</span>{t != null && <i className={barTone(t)} style={{ height: `${Math.max(3, Math.sqrt(t / max) * 56)}px` }} />}</span>; })}
+    <div className="ipo-days" role="table" aria-label="Bids by day" style={{ '--days': last.length } as CSSProperties}>
+      <div role="row" className="ipo-day ipo-day-head"><span role="columnheader" />{last.map((r) => <span role="columnheader" key={r.day}>{label(r)}</span>)}</div>
+      {DAY_CATS.map(([k, name]) => (
+        <div role="row" key={k} className={`ipo-day${k === 'total' ? ' ipo-day-total' : ''}`}>
+          <span role="rowheader" className="ipo-day-name">{name}</span>
+          {last.map((r, n) => { const t = r.categories[k]?.times; const prev = n ? last[n - 1] : null;
+            const tip = t == null ? `${name} on ${label(r)}: no reading` : `${name} on ${label(r)}: ${times(t)}${prev ? moved(t, prev.categories[k]?.times, label(prev)) : ''}`;
+            return <span role="cell" key={r.day} className="ipo-day-cell ipo-tip" data-tip={tip}>
+              <span className="ipo-bar-track">{t != null && <i className={barTone(t)} style={{ width: `${Math.max(2, (Math.log1p(t) / Math.log1p(max)) * 100)}%` }} />}</span>
+              <b>{times(t)}</b></span>; })}
         </div>
       ))}
     </div>
@@ -789,20 +814,27 @@ export function Results({ fin }: { fin: NonNullable<Detail['analysis']>['facts']
   const vals = bars.map((p) => [num(rev[p]), num(pat[p])] as const);
   const max = Math.max(1, ...vals.flatMap(([r, q]) => [Math.abs(r ?? 0), Math.abs(q ?? 0)]));
   const cell = (k: string, p: string) => { const v = num(fin?.[k]?.values?.[p]); return v == null ? dash : v.toLocaleString('en-IN', { maximumFractionDigits: k === 'eps_diluted' ? 2 : 0 }); };
+  const money = (v: number | null) => (v == null ? dash : `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 0 })} cr`);
   return (
     <>
-      {bars.length > 0 && <div className="ipo-fin" role="table" aria-label="Revenue and profit by year">
-        {bars.map((p, n) => { const [r, q] = vals[n];
-          return (<div role="row" key={p}><div className="ipo-fpair" aria-hidden="true">
-            <i className="ipo-rev" style={{ height: `${((r ?? 0) / max) * 100}%` }} /><i className={q != null && q < 0 ? 'ipo-loss' : 'ipo-pat'} style={{ height: `${(Math.abs(q ?? 0) / max) * 100}%` }} /></div>
-            <span role="rowheader">{p}</span><span role="cell" className="ipo-small">{r == null ? dash : r.toLocaleString('en-IN', { maximumFractionDigits: 0 })} · <b className={gainTone(q)}>{q == null ? dash : q.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</b></span></div>); })}
-      </div>}
-      <div className="ipo-scroll">
-        <table className="ipo-table" aria-label="Restated results">
-          <thead><tr><th>₹ crore</th>{cols.map((c) => <th key={c}>{periodLabel(c)}</th>)}<th>Page</th></tr></thead>
-          <tbody>{shown.map(([k, label]) => <tr key={k}><td className="ipo-name">{label}</td>{cols.map((c) => <td key={c}>{cell(k, c)}</td>)}
-            <td>{fin?.[k]?.page ?? dash}</td></tr>)}</tbody>
-        </table>
+      <div className={`ipo-results${bars.length ? '' : ' ipo-results-table'}`}>
+        {bars.length > 0 && <div className="ipo-fin-wrap">
+          <div className="ipo-fin" role="table" aria-label="Revenue and profit by year">
+            {bars.map((p, n) => { const [r, q] = vals[n];
+              const tip = `${p}\nRevenue ${money(r)}\nProfit after tax ${money(q)}${r && q != null ? `\nProfit margin ${((q / r) * 100).toFixed(1)}%` : ''}`;
+              return (<div role="row" key={p} className="ipo-tip" data-tip={tip}><div className="ipo-fpair" aria-hidden="true">
+                <i className="ipo-rev" style={{ height: `${((r ?? 0) / max) * 100}%` }} /><i className={q != null && q < 0 ? 'ipo-loss' : 'ipo-pat'} style={{ height: `${(Math.abs(q ?? 0) / max) * 100}%` }} /></div>
+                <span role="rowheader">{p}</span><span role="cell" className="ipo-small">{r == null ? dash : r.toLocaleString('en-IN', { maximumFractionDigits: 0 })} · <b className={gainTone(q)}>{q == null ? dash : q.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</b></span></div>); })}
+          </div>
+          <p className="ipo-legend ui-muted"><span><i className="ipo-rev" />Revenue</span><span><i className="ipo-pat" />Profit</span></p>
+        </div>}
+        <div className="ipo-scroll">
+          <table className="ipo-table" aria-label="Restated results">
+            <thead><tr><th>₹ crore</th>{cols.map((c) => <th key={c}>{periodLabel(c)}</th>)}<th>Page</th></tr></thead>
+            <tbody>{shown.map(([k, label]) => <tr key={k}><td className="ipo-name">{label}</td>{cols.map((c) => <td key={c}>{cell(k, c)}</td>)}
+              <td>{fin?.[k]?.page ?? dash}</td></tr>)}</tbody>
+          </table>
+        </div>
       </div>
       {missing.length > 0 && <p className="ui-muted ipo-small">Not shown because no figure passed the checks against the page: {missing.join(', ')}.</p>}
     </>
@@ -866,59 +898,56 @@ function IpoDetail({ id, onClose }: { id: string; onClose: () => void }) {
           <div><dt>Price band</dt><dd>{band(d)}</dd></div><div><dt>Lot</dt><dd>{d.lot_size ?? dash}</dd></div><div><dt>Issue size</dt><dd>{crore(d.size_cr)}</dd></div>
           <div><dt>Anchor</dt><dd>{crore(d.anchor_cr)}</dd></div>
         </dl>
-        <div className="ipo-cols">
+        <div className="ipo-top">
           <VerdictBlock v={d.verdict} big />
           <div className="ipo-stack">
-            {d.by_day.length > 0 && <div><div className="ipo-label">Bids by day, times the shares on offer</div><ByDay rows={d.by_day} /></div>}
-            {d.timeline.length > 0 && <Timeline items={d.timeline} />}
+            <section className="ipo-sub" aria-label="Bids by day">
+              <div className="ipo-sech"><h3>Bids by day</h3><span className="ipo-cnt">times the shares on offer</span></div>
+              {d.by_day.length > 0 ? <ByDay rows={d.by_day} /> : <p className="ui-muted ipo-small">No daily bid reading stored yet.</p>}
+              {d.timeline.length > 0 && <Timeline items={d.timeline} />}
+            </section>
+            <section className="ipo-sub" aria-label="Bids by category"><div className="ipo-sech"><h3>Bids by category</h3><span className="ipo-cnt">latest reading</span></div><CategoryBars sub={d.subscription} /></section>
+            <section className="ipo-sub" aria-label="Similar past issues">
+              <div className="ipo-sech"><h3>Similar past issues</h3><span className="ipo-cnt">{d.sector ? 'by sector, bids and size' : 'by bids and size'}</span></div>
+              <Similar d={d} />
+            </section>
           </div>
         </div>
-        <div className="ipo-dgrid">
-          <div className="ipo-dcol">
-          <section className="ipo-sub" aria-label="Bids by category"><div className="ipo-sech"><h3>Bids by category</h3></div><CategoryBars sub={d.subscription} /></section>
-          <section className="ipo-sub" aria-label="Restated results">
-            <div className="ipo-sech"><h3>Restated results</h3><span className="ipo-cnt">₹ crore, as restated in the offer document</span></div>
-            {d.analysis ? <Results fin={d.analysis.facts.financials} /> : <p className="ui-muted ipo-small">Shown once the offer document is read.</p>}
-            {d.analysis && <dl className="ipo-facts">
-              <div><dt>Revenue growth a year</dt><dd>{pct(derived.revenue_cagr_pct as number | null)}</dd></div>
-              <div><dt>Profit margin (latest)</dt><dd>{pct(derived.pat_margin_pct as number | null)}</dd></div>
-              <div><dt>Return on net worth</dt><dd>{pct(derived.roe_pct as number | null)}</dd></div>
-              <div><dt>Debt to net worth</dt><dd>{derived.debt_to_net_worth == null ? dash : String(derived.debt_to_net_worth)}</dd></div>
-              <div><dt>Issue P/E</dt><dd>{derived.issue_pe == null ? dash : String(derived.issue_pe)}</dd></div>
-            </dl>}
-          </section>
-          <section className="ipo-sub" aria-label="Similar past issues">
-            <div className="ipo-sech"><h3>Similar past issues</h3><span className="ipo-cnt">{d.sector ? 'by sector, bids and size' : 'by bids and size'}</span></div>
-            <Similar d={d} />
-          </section>
-          </div>
-          <div className="ipo-dcol">
-          <section className="ipo-sub" aria-label="Offer document">
-            <div className="ipo-sech"><h3>Key points from the offer document</h3>{counts && <span className="ipo-cnt">{counts.red} red · {counts.amber} amber · {counts.good} good</span>}</div>
-            <QualityBlock q={d.quality ?? d.verdict?.quality} full />
-            <DocumentSummary s={d.doc_summary} full />
-            {d.analysis ? (
-              <>
-                <p className="ui-muted ipo-small">Read from the {d.analysis.document_kind.toUpperCase()} on {formatIST(d.analysis.built_at)}{d.analysis.ai_model ? `; answers checked against the page they quote (${d.analysis.ai_model})` : '; numbers read by code only'}.</p>
-                <ReadingLine r={d.analysis.reading} />
-                {d.analysis.flags.length > 0 ? <ul className="ipo-flags ipo-flags-boxed">{d.analysis.flags.map((f) => <FlagRow key={f.code} f={f} means />)}</ul> : <p className="ui-muted ipo-small">The document reader found no flags.</p>}
-                {d.analysis.key_points.length > 0 && (
-                  <details open><summary>Answers from the document ({d.analysis.key_points.length})</summary>
-                    <ul className="ipo-points">{d.analysis.key_points.map((k) => <li key={k.id}><strong>{k.question}</strong><span>{k.summary}</span>
-                      {k.quote && <blockquote>“{k.quote}”{k.page ? ` (page ${k.page})` : ''}</blockquote>}</li>)}</ul></details>
-                )}
-                {d.analysis.changes_from_draft && d.analysis.changes_from_draft.length > 0 && (
-                  <details><summary>What changed from the DRHP to the RHP ({d.analysis.changes_from_draft.length})</summary>
-                    <ul className="ipo-reasons">{d.analysis.changes_from_draft.map((c) => <li key={c.what}>{c.what.replace(/[._]/g, ' ')}: {String(c.draft ?? dash)} → {String(c.red_herring ?? dash)}</li>)}</ul></details>
-                )}
-              </>
-            ) : <p className="ui-muted">{d.documents.length ? 'The offer document is stored but has not been read yet.' : 'No offer document is stored for this issue yet.'}</p>}
-            <InvestorNotes n={d.doc_summary?.investor} />
-            {d.documents.length > 0 && <ul className="ipo-docs">{d.documents.map((x) => <li key={x.url}><a href={x.url} target="_blank" rel="noreferrer noopener">{x.kind.toUpperCase()}</a>
-              <span className="ui-muted"> {x.status}{x.pages ? ` · ${x.pages} pages` : ''}</span></li>)}</ul>}
-          </section>
-          </div>
-        </div>
+        <section className="ipo-sub" aria-label="Restated results">
+          <div className="ipo-sech"><h3>Restated results</h3><span className="ipo-cnt">₹ crore, as restated in the offer document</span></div>
+          {d.analysis ? <Results fin={d.analysis.facts.financials} /> : <p className="ui-muted ipo-small">Shown once the offer document is read.</p>}
+          {d.analysis && <dl className="ipo-facts">
+            <div><dt>Revenue growth a year</dt><dd>{pct(derived.revenue_cagr_pct as number | null)}</dd></div>
+            <div><dt>Profit margin (latest)</dt><dd>{pct(derived.pat_margin_pct as number | null)}</dd></div>
+            <div><dt>Return on net worth</dt><dd>{pct(derived.roe_pct as number | null)}</dd></div>
+            <div><dt>Debt to net worth</dt><dd>{derived.debt_to_net_worth == null ? dash : String(derived.debt_to_net_worth)}</dd></div>
+            <div><dt>Issue P/E</dt><dd>{derived.issue_pe == null ? dash : String(derived.issue_pe)}</dd></div>
+          </dl>}
+        </section>
+        <section className="ipo-sub" aria-label="Offer document">
+          <div className="ipo-sech"><h3>Key points from the offer document</h3>{counts && <span className="ipo-cnt">{counts.red} red · {counts.amber} amber · {counts.good} good</span>}</div>
+          <QualityBlock q={d.quality ?? d.verdict?.quality} full />
+          <DocumentSummary s={d.doc_summary} full />
+          {d.analysis ? (
+            <>
+              <p className="ui-muted ipo-small">Read from the {d.analysis.document_kind.toUpperCase()} on {formatIST(d.analysis.built_at)}{d.analysis.ai_model ? `; answers checked against the page they quote (${d.analysis.ai_model})` : '; numbers read by code only'}.</p>
+              <ReadingLine r={d.analysis.reading} />
+              {d.analysis.flags.length > 0 ? <FlagGroups flags={d.analysis.flags} /> : <p className="ui-muted ipo-small">The document reader found no flags.</p>}
+              {d.analysis.key_points.length > 0 && (
+                <details open><summary>Answers from the document ({d.analysis.key_points.length})</summary>
+                  <ul className="ipo-points ipo-flow">{d.analysis.key_points.map((k) => <li key={k.id}><strong>{k.question}</strong><span>{k.summary}</span>
+                    {k.quote && <blockquote>“{k.quote}”{k.page ? ` (page ${k.page})` : ''}</blockquote>}</li>)}</ul></details>
+              )}
+              {d.analysis.changes_from_draft && d.analysis.changes_from_draft.length > 0 && (
+                <details><summary>What changed from the DRHP to the RHP ({d.analysis.changes_from_draft.length})</summary>
+                  <ul className="ipo-reasons">{d.analysis.changes_from_draft.map((c) => <li key={c.what}>{c.what.replace(/[._]/g, ' ')}: {String(c.draft ?? dash)} → {String(c.red_herring ?? dash)}</li>)}</ul></details>
+              )}
+            </>
+          ) : <p className="ui-muted">{d.documents.length ? 'The offer document is stored but has not been read yet.' : 'No offer document is stored for this issue yet.'}</p>}
+          <InvestorNotes n={d.doc_summary?.investor} />
+          {d.documents.length > 0 && <ul className="ipo-docs">{d.documents.map((x) => <li key={x.url}><a href={x.url} target="_blank" rel="noreferrer noopener">{x.kind.toUpperCase()}</a>
+            <span className="ui-muted"> {x.status}{x.pages ? ` · ${x.pages} pages` : ''}</span></li>)}</ul>}
+        </section>
         <p className="ipo-note">Grey market premium is not used: it has no official source. Retail allotment chance assumes one lot per PAN.</p>
         <p className="ui-muted ipo-disclaimer">{d.disclaimer}</p>
       </>

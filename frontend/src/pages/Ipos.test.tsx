@@ -105,7 +105,8 @@ describe('IPOs page', () => {
 
   it('opens the full analysis with checked key points', async () => {
     mockApi.mockImplementation((path: string) => Promise.resolve(path === '/ipos' ? base : {
-      ...openIssue, by_day: [], timeline: [{ what: 'Bidding opens', date: '2026-12-10' }], documents: [{ kind: 'rhp', url: 'https://nsearchives.nseindia.com/test-fixture.pdf', status: 'read', pages: 400, error: null }],
+      ...openIssue, by_day: [{ day: '2026-12-10', categories: { qib: { times: 0.5 }, total: { times: 0.4 } } }, { day: '2026-12-11', categories: { qib: { times: 1.2 }, total: { times: 0.9 } } }],
+      timeline: [{ what: 'Bidding opens', date: '2026-12-10' }], documents: [{ kind: 'rhp', url: 'https://nsearchives.nseindia.com/test-fixture.pdf', status: 'read', pages: 400, error: null }],
       analysis: { document_kind: 'rhp', built_at: '2026-12-09T15:00:00+00:00', ai_model: 'test-model', flags: openIssue.top_flags, facts: { derived: { revenue_cagr_pct: 41.4 } },
         key_points: [{ id: 'customer_concentration', question: 'Do the top ten customers account for more than half of revenue?', answer: 'yes', summary: 'Top ten customers are most of revenue.',
           quote: 'top ten customers, who contributed 62.5% of our revenue', page: 4 }] },
@@ -121,6 +122,9 @@ describe('IPOs page', () => {
     expect(within(screen.getByRole('table', { name: 'Similar past issues' })).getByText('other sector')).toBeTruthy();
     expect(screen.getByText('41.4%')).toBeTruthy();
     expect(screen.getByText('Return on net worth').nextSibling?.textContent).toBe('—');
+    expect(screen.getByRole('heading', { name: 'Red flags (1)' })).toBeTruthy();       // points sit under a heading per level
+    const days = screen.getByRole('table', { name: 'Bids by day' });                    // hover reads the figure and the move from the day before
+    expect(within(days).getAllByRole('cell').map((c) => c.getAttribute('data-tip'))).toContain('QIB on 11 Dec: 1.20x (up 0.70x from 10 Dec)');
   });
 
   it('leaves out listing days priced after a split and says so, and warns when the IPO watch is off', async () => {
