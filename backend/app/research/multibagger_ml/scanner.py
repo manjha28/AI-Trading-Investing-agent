@@ -112,7 +112,7 @@ def summary(doc: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def today(db: Any, user_id: Any, *, limit: int = 30) -> dict[str, Any]:
-    """Status plus, when a model exists, today's top scores in the owner's research universe. Cached for 30 minutes."""
+    """Status plus, when a model exists, today's top scores across every NSE/BSE listed stock (the research universe). Cached for 30 minutes."""
     doc = load()
     out = summary(doc)
     if doc is None or "model" not in doc:
@@ -123,8 +123,8 @@ def today(db: Any, user_id: Any, *, limit: int = 30) -> dict[str, Any]:
         if hit and time.time() - hit[0] < CACHE_SECONDS:
             return {**out, **hit[1]}
     from app.research.multibagger_ml.history import load_db
-    from app.research_daily import user_universe
-    syms = [i.symbol for i in user_universe(db, user_id)]
+    from app.research_daily import research_universe
+    syms = sorted({i.symbol for i in research_universe(db, user_id)})     # every NSE/BSE listed stock
     hist = load_db(db, symbols=syms, since=date.today() - timedelta(days=420))
     as_of = hist.data_end or date.today()
     items = score_history(doc, hist, as_of)

@@ -245,6 +245,53 @@ def _engine(sections: dict[str, Any] | None, v3_for_inst: dict[str, dict[str, An
     return {"version": engine_v4.VERSION, "horizons": out, "headline": engine_v4.headline(out)}
 
 
+WIDE_SHOWN_BUCKETS = ("buy", "setup_waiting", "radar")
+_WIDE_SEEN: dict[Any, dict[Any, tuple[Any, Any, bool]]] = {}     # user -> instrument -> (latest brief's run start, finish, brief has a BUY recommendation); each brief is read once
+
+
+def listed_counts() -> dict[str, int] | None:
+    from app.services import listed_universe
+    return listed_universe.counts()
+
+
+def wide_candidates(db: Session, user_id: UUID, base_ids: set[Any], v3_buy: set[Any], cutoff: datetime) -> list[Instrument]:
+    """Stocks of the wider NSE/BSE research universe (outside the owner's own) whose current research has a buy signal, or whose stock verdict is buy.
+    Reads only briefs that are new since the last report build, so the report stays quick with thousands of stocks researched."""
+    if not settings.research_all_listed_enabled:
+        return []
+    from app.models import InstrumentResearchBrief, InstrumentResearchRun
+    from app.research_daily import research_universe
+    wide = [i for i in research_universe(db, user_id) if i.id not in base_ids]
+    seen = _WIDE_SEEN.setdefault(user_id, {})
+    latest: dict[Any, Any] = {}
+    ids = [i.id for i in wide]
+    for k in range(0, len(ids), 1000):
+        for iid, started in db.execute(select(InstrumentResearchRun.instrument_id, func.max(InstrumentResearchRun.started_at))
+                                       .join(InstrumentResearchBrief, InstrumentResearchBrief.run_id == InstrumentResearchRun.id)
+                                       .where(InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.instrument_id.in_(ids[k:k + 1000]))
+                                       .group_by(InstrumentResearchRun.instrument_id)):
+            latest[iid] = started
+    out = []
+    for inst in wide:
+        started = latest.get(inst.id)
+        if started is None:
+            continue
+        hit = seen.get(inst.id)
+        if hit is None or hit[0] != started:
+            found = research_pipeline.latest_brief(db, user_id, inst.id)
+            if found is None:
+                continue
+            run, brief = found
+            horizons = ((brief.sections or {}).get("assessment") or {}).get("horizons") or {}
+            buy = any((horizons.get(h) or {}).get("recommendation") == "BUY" for h in HORIZONS)
+            hit = (started, run.finished_at or run.started_at, buy)
+            seen[inst.id] = hit
+        finished = hit[1] if hit[1] is None or hit[1].tzinfo else hit[1].replace(tzinfo=timezone.utc)
+        if finished is not None and finished >= cutoff and (hit[2] or inst.id in v3_buy):
+            out.append(inst)
+    return out
+
+
 def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     verdict_by_instrument: dict[Any, dict[str, str]] = {}
@@ -278,14 +325,18 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     screener_pct = engine_v4.screener_percentiles((iid, m.rank) for iid, m in ml_by_instrument.items() if m.coverage is not None and float(m.coverage) >= engine_v4.MIN_SCREENER_COVERAGE)
     rows: list[dict[str, Any]] = []
     universe = user_universe(db, user_id)
+    base_ids = {i.id for i in universe}
+    current_cutoff = session_cutoff(now, STALE_GRACE)
+    v3_buy = {iid for iid, hv in eng_v3.items() if any((d or {}).get("verdict") in BUY_VERDICTS for d in hv.values())}
+    wider = wide_candidates(db, user_id, base_ids, v3_buy, current_cutoff)    # the rest of NSE/BSE: shown only when they have a buy signal (Ready, Set up waiting or On radar)
+    universe = universe + wider
     last_closes = last_close_dates(db, [i.id for i in universe])
     from app.services import engine_v4_wide
     wide_ml = engine_v4_wide.score_universe(db, [i.id for i in universe])   # {} until the wider model has been trained on the server
     completed = last_completed_session(now)
-    current_cutoff = session_cutoff(now, STALE_GRACE)
     for instrument in universe:
         latest = research_pipeline.latest_brief(db, user_id, instrument.id)
-        row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name,
+        row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name, "venue": instrument.venue, "wider_market": instrument.id not in base_ids,
                                "held": instrument.symbol.upper() in held, "quantity": str(held[instrument.symbol.upper()]) if instrument.symbol.upper() in held else None,
                                "held_text": (held_info.get(instrument.symbol.upper()) or {}).get("text"), "held_sources": (held_info.get(instrument.symbol.upper()) or {}).get("sources")}
         ml = ml_by_instrument.get(instrument.id)
@@ -359,6 +410,8 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             row["bucket"], row["action"] = "radar", "On radar: a buy signal exists, but the overall confidence is not strong enough yet."
             row["radar_reasons"] = [f"{h.replace('_', '-').title()}: confidence {row['engine']['horizons'][h]['confidence']}" for h in HORIZONS if row["engine"]["horizons"][h]["confidence"] is not None and row["engine"]["horizons"][h] is first]
         win = row.pop("_win", {})
+        if instrument.id not in base_ids and row["bucket"] not in WIDE_SHOWN_BUCKETS:
+            continue
         for h, hv in row["horizons"].items():
             if isinstance(hv.get("buy_confidence"), dict) and win.get(h):
                 hv["buy_confidence"]["win_confidence"] = win[h]
@@ -367,13 +420,18 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             if best:
                 row["confidence"]["win_confidence"] = best
         rows.append(row)
-    researched = [r["researched_at"] for r in rows if r.get("researched_at")]
-    coverage = {"universe": len(rows), "researched_current": sum(1 for r in rows if r.get("researched_at") and not r.get("stale")),
-                "stale": sum(1 for r in rows if r.get("researched_at") and r.get("stale")),
-                "not_current": sum(1 for r in rows if r.get("not_enough_kind") == "not_current"), "insufficient_evidence": sum(1 for r in rows if r.get("not_enough_kind") == "insufficient_evidence"), "never_researched": sum(1 for r in rows if not r.get("researched_at")),
+    wider_rows = sum(1 for r in rows if r.get("wider_market"))
+    rows_own = [r for r in rows if not r.get("wider_market")]
+    researched = [r["researched_at"] for r in rows_own if r.get("researched_at")]
+    listed = (listed_counts() or {}) if settings.research_all_listed_enabled else {}
+    coverage = {"universe": len(rows_own), "researched_current": sum(1 for r in rows_own if r.get("researched_at") and not r.get("stale")),
+                "stale": sum(1 for r in rows_own if r.get("researched_at") and r.get("stale")),
+                "not_current": sum(1 for r in rows_own if r.get("not_enough_kind") == "not_current"), "insufficient_evidence": sum(1 for r in rows_own if r.get("not_enough_kind") == "insufficient_evidence"), "never_researched": sum(1 for r in rows_own if not r.get("researched_at")),
                 "last_research_at": max(researched) if researched else None,
-                "universe_rule": f"Stocks only (funds and ETFs excluded): your watchlists, every stock you hold or have a recorded transaction in, and the whole Market watch master list. {len(rows)} stocks today.",
-                "schedule": "Researched automatically after 16:30 IST on trading days, at app start-up if anything is older than 20 hours, and within minutes of a stock being added."}
+                "universe_rule": f"Stocks only (funds and ETFs excluded): your watchlists, every stock you hold or have a recorded transaction in, and the whole Market watch master list. {len(rows_own)} stocks today."
+                                 + (f" Every other NSE and BSE listed company ({listed.get('listed_companies', 0)} in the Dhan list, one listing each) is researched too and shown here only with a buy signal: {wider_rows} today." if listed else ""),
+                "wider_market": {"listed_companies": listed.get("listed_companies"), "nse": listed.get("nse"), "bse_only": listed.get("bse_only"), "shown": wider_rows} if listed else None,
+                "schedule": "Researched automatically after 16:30 IST on trading days (your own stocks first, then the rest of NSE and BSE; an unfinished pass continues overnight and over weekends, never 09:00-16:30 on a trading day), at app start-up, and within minutes of a stock being added."}
     buckets_all = BUCKETS_V2 if (settings.levels_v2_active or settings.stock_verdict_enabled) else BUCKETS
     order = {b: i for i, b in enumerate(buckets_all)}
     rows.sort(key=lambda r: (order[r["bucket"]], -((r.get("confidence") or {}).get("score") or ((r.get("horizons") or {}).get("positional") or {}).get("score") or 0), r["symbol"]))

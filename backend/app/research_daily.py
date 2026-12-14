@@ -1,4 +1,4 @@
-"""Daily backend research for each user's universe: watchlists, held stocks, then the whole Market watch master list.
+"""Daily backend research for each user's universe: watchlists, held stocks, the whole Market watch master list, then every other stock listed on NSE and BSE.
 
 Runs after the NSE close on trading days (and once at startup to catch up), one instrument at a time, using the same pipeline as the Research page, so every figure still
 comes from Python over stored data. A stock already researched today (IST) is skipped. Nothing here places an order or implies one.
@@ -25,11 +25,19 @@ from app.services.trading_calendar import TRADING, classify_day
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 RUN_AFTER = dtime(16, 30)   # after the NSE close, once the day's final candle is published
+MARKET_WINDOW_START = dtime(9, 0)   # the whole-market pass pauses from here until RUN_AFTER on a trading day, so it never competes with live market data
 
 
 def due_today(now: datetime) -> bool:
     local = now.astimezone(IST)
     return local.time() >= RUN_AFTER and classify_day(local.date(), "equity_in") == TRADING
+
+
+def may_catch_up(now: datetime) -> bool:
+    """A pass that has not finished (the whole NSE + BSE list takes many hours) carries on overnight, before the next open and through weekends and holidays,
+    but not during a trading day's 09:00-16:30 IST window."""
+    local = now.astimezone(IST)
+    return classify_day(local.date(), "equity_in") != TRADING or not (MARKET_WINDOW_START <= local.time() < RUN_AFTER)
 
 
 def priority_universe(db: Session, user_id: UUID) -> list[Instrument]:
@@ -59,6 +67,27 @@ def user_universe(db: Session, user_id: UUID, *, include_master: bool = True) ->
     return out
 
 
+def research_universe(db: Session, user_id: UUID) -> list[Instrument]:
+    """The nightly research and multibagger universe: ``user_universe`` first (unchanged order), then every other company listed on NSE or BSE
+    (``listed_universe``: one listing per company, NSE preferred). Without a loaded Dhan master, or with ``research_all_listed_enabled`` off, it is ``user_universe``."""
+    out = user_universe(db, user_id)
+    if not settings.research_all_listed_enabled:
+        return out
+    try:
+        from app.services import listed_universe
+        seen = {i.id for i in out}
+        out.extend(i for i in listed_universe.listed_instruments(db) if i.id not in seen and i.country == "IN" and i.asset_class == "equity")
+    except Exception as exc:  # noqa: BLE001 - the listed-company list must never stop research of the owner's own universe
+        db.rollback()
+        logger.warning("research_listed_universe_failed error_class=%s", type(exc).__name__)
+    return out
+
+
+def researched_since(db: Session, user_id: UUID, start: datetime) -> set[UUID]:
+    """Instrument ids with a run started at or after ``start`` (one query for the whole universe instead of one per stock)."""
+    return set(db.scalars(select(InstrumentResearchRun.instrument_id).where(
+        InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.status.in_(("complete", "partial", "running")),
+        InstrumentResearchRun.started_at >= start).distinct()))
 
 
 def researched_on(db: Session, user_id: UUID, instrument_id: UUID, now: datetime, hours: float | None = None) -> bool:
@@ -141,7 +170,8 @@ def _start_nse_nightly(user_id: UUID) -> None:
 def _blue_sky_review_once_a_day(now: datetime) -> None:
     """Nexus v2: follow the shadow ladders forward and log the provisional blue-sky review (a WARNING only when the owner must be told). At most once per day; never raises."""
     global _last_blue_sky_review
-    today = now.astimezone(IST).date().isoformat()
+    from app.services.research_report import last_completed_session
+    today = last_completed_session(now).isoformat()     # once per completed session (not per calendar day): an overnight catch-up cycle after midnight must not use up the next evening's run
     if _last_blue_sky_review == today:
         return
     _last_blue_sky_review = today
@@ -169,10 +199,19 @@ def _blue_sky_review_once_a_day(now: datetime) -> None:
         logger.warning("blue_sky_review_hook_failed error_class=%s", type(exc).__name__)
 
 
+REPORT_REBUILD_EVERY_SECONDS = 1800
+_last_report_rebuild = 0.0
+
+
 def _rebuild_reports(summary: dict[str, int], key: str) -> None:
-    """After research ran, rebuild each owner's stored daily report once (in the background): the endpoint serves the stored copy, never a per-request rebuild."""
+    """After research ran, rebuild each owner's stored daily report once (in the background): the endpoint serves the stored copy, never a per-request rebuild.
+    While the whole-market pass is still running (``capped``), at most once every 30 minutes; always when a pass finishes."""
+    global _last_report_rebuild
     if not summary.get(key):
         return
+    if summary.get("capped") and time.monotonic() - _last_report_rebuild < REPORT_REBUILD_EVERY_SECONDS:
+        return
+    _last_report_rebuild = time.monotonic()
     from app.services import report_store
     with Session(engine) as db:
         for user_id in db.scalars(select(User.id).where(User.email_verified.is_(True))).all():
@@ -186,10 +225,11 @@ def run_cycle(now: datetime | None = None) -> dict[str, int]:
 
 
 def _run_cycle(now: datetime | None = None) -> dict[str, int]:
-    """Research every not-yet-done stock of every verified user, up to the per-cycle cap. Failures are counted, never hidden."""
+    """Research every not-yet-done stock of every verified user, up to the per-cycle cap. Failures are counted, never hidden. ``capped`` = stocks are still waiting."""
+    from app.services.research_report import session_cutoff
     now = now or datetime.now(timezone.utc)
     _blue_sky_review_once_a_day(now)
-    summary = {"researched": 0, "skipped": 0, "failed": 0}
+    summary = {"researched": 0, "skipped": 0, "failed": 0, "capped": 0}
     with Session(engine) as db:
         user_ids = list(db.scalars(select(User.id).where(User.email_verified.is_(True))))
     for user_id in user_ids:
@@ -203,12 +243,14 @@ def _run_cycle(now: datetime | None = None) -> dict[str, int]:
             except Exception as exc:  # noqa: BLE001
                 db.rollback()
                 logger.warning("research_benchmark_history_failed error_class=%s", type(exc).__name__)
-            for instrument in user_universe(db, user_id):
-                if summary["researched"] + summary["failed"] >= settings.research_daily_max_per_cycle:
-                    return summary
-                if researched_on(db, user_id, instrument.id, now):
+            done = researched_since(db, user_id, session_cutoff(now))
+            for instrument in research_universe(db, user_id):
+                if instrument.id in done:
                     summary["skipped"] += 1
                     continue
+                if summary["researched"] + summary["failed"] >= settings.research_daily_max_per_cycle:
+                    summary["capped"] = 1
+                    return summary
                 try:
                     research_pipeline.run_instrument_research(db, user_id, instrument)
                     summary["researched"] += 1
@@ -267,11 +309,14 @@ def _radar_pass(now: datetime | None = None) -> dict[str, int]:
 async def research_daily_loop() -> None:
     await asyncio.sleep(120)
     first = True    # on startup always catch up anything not researched since the last completed session, even outside the nightly window
+    more = False    # the last cycle stopped at its cap: stocks are still waiting
     while True:
         try:
-            if first or due_today(datetime.now(timezone.utc)):
+            now = datetime.now(timezone.utc)
+            if first or due_today(now) or (more and may_catch_up(now)):
                 first = False
                 summary = await asyncio.to_thread(run_cycle)
+                more = bool(summary.get("capped"))
                 logger.info("research_daily_cycle %s", summary)
         except Exception as exc:  # noqa: BLE001 - the loop must survive any single failure
             logger.warning("research_daily_cycle_failed error_class=%s", type(exc).__name__)
@@ -286,4 +331,4 @@ async def research_daily_loop() -> None:
             await asyncio.to_thread(run_new_stocks_all_users)    # newly added stocks are researched within minutes, not at the next nightly run
         except Exception as exc:  # noqa: BLE001
             logger.warning("research_new_stocks_failed error_class=%s", type(exc).__name__)
-        await asyncio.sleep(300)
+        await asyncio.sleep(settings.research_daily_busy_sleep_seconds if more and may_catch_up(datetime.now(timezone.utc)) else 300)   # no 5-minute gap between batches while stocks wait

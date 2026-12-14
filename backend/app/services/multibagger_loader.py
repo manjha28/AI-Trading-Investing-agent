@@ -1,4 +1,4 @@
-"""Builds the multibagger engine's inputs from stored data and runs it for the owner's research universe (Phase 6). Data source rule: Dhan first (company info, prices, holdings), Yahoo only for the
+"""Builds the multibagger engine's inputs from stored data and runs it for the owner's research universe, every NSE/BSE listed stock (Phase 6). Data source rule: Dhan first (company info, prices, holdings), Yahoo only for the
 statements Dhan does not provide; every value used is stored, nothing is fetched here. Funds are not stocks (instrument_kind) and are skipped. Results go to ``multibagger_assessments`` nightly in shadow
 mode; ``multibagger_screen_enabled`` only decides whether they are shown or used."""
 from __future__ import annotations
@@ -108,19 +108,23 @@ def weekly_frames(db: Any, daily: pd.DataFrame | None, bench: pd.Series | None) 
     return w, bw
 
 
-def run_universe(db: Any, user_id: Any, *, now: datetime | None = None, store: bool = True, limit: int | None = None) -> list[dict[str, Any]]:
-    """Assess the owner's research universe (stocks only). Two passes: gather inputs, derive each industry's median revenue CAGR (needs >= 5 peers), then assess and store."""
-    from app.research_daily import user_universe
+def run_universe(db: Any, user_id: Any, *, now: datetime | None = None, store: bool = True, limit: int | None = None, collect: bool = True) -> list[dict[str, Any]]:
+    """Assess the research universe (every NSE/BSE listed stock, ``research_daily.research_universe``; stocks only). Two passes: gather inputs, derive each industry's
+    median revenue CAGR (needs >= 5 peers), then assess and store. Price frames are read per stock in each pass and never all held at once (thousands of stocks).
+    ``collect=False`` returns only each stock's class (the nightly log), not the full result."""
+    from app.research_daily import research_universe
     from app.services import research_pipeline as rp
     from app.config import MultibaggerConfig, settings
     cfg = MultibaggerConfig(gsec_10y_pct=settings.multibagger_gsec_10y_pct)
     now = now or datetime.now(timezone.utc)
     bench = rp._benchmark_series(db)
-    inputs, frames = {}, {}
-    for inst in user_universe(db, user_id)[:limit]:
-        daily = rp._daily_frame(db, inst.id, None)
-        inputs[inst.id] = (inst, build_inputs(db, user_id, inst, now, daily))
-        frames[inst.id] = daily
+    inputs = {}
+    for inst in research_universe(db, user_id)[:limit]:
+        try:
+            inputs[inst.id] = (inst, build_inputs(db, user_id, inst, now, rp._daily_frame(db, inst.id, None)))
+        except Exception as exc:  # noqa: BLE001 - one stock's inputs must not stop the screen
+            db.rollback()
+            logger.warning("multibagger_inputs_failed symbol=%s error_class=%s", inst.symbol, type(exc).__name__)
     by_ind: dict[str, list[float]] = defaultdict(list)
     for _, x in inputs.values():
         ann = x["annual"]
@@ -134,11 +138,18 @@ def run_universe(db: Any, user_id: Any, *, now: datetime | None = None, store: b
         peers = by_ind.get(x.get("industry") or "", [])
         if len(peers) >= 5:
             x["industry_revenue_cagr_pct"], x["industry_peers"] = median(peers), len(peers)
-        w, bw = weekly_frames(db, frames[iid], bench)
-        res = mb.assess(x, cfg, w, bw, daily=frames[iid], bench_daily=bench)
-        results.append(res)
+        try:
+            daily = rp._daily_frame(db, iid, None)
+            w, bw = weekly_frames(db, daily, bench)
+            res = mb.assess(x, cfg, w, bw, daily=daily, bench_daily=bench)
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            logger.warning("multibagger_assess_failed symbol=%s error_class=%s", inst.symbol, type(exc).__name__)
+            continue
+        results.append(res if collect else {"class": res["class"]})
         if store:
             _store(db, user_id, inst, res, now)
+            db.commit()                    # per stock: a later stock's rollback must not drop what is already stored
     if store:
         db.commit()
     return results
@@ -171,7 +182,7 @@ def _jsonable(o: Any) -> Any:
 def log_nightly(db: Any, user_id: Any) -> None:
     """One log line per night; never raises. Runs in shadow mode whatever the flag says."""
     try:
-        res = run_universe(db, user_id)
+        res = run_universe(db, user_id, collect=False)
         from app.services import research_alerts
         research_alerts.notify_thesis_breaks(db, user_id)           # only with multibagger_screen_enabled
         counts: dict[str, int] = defaultdict(int)

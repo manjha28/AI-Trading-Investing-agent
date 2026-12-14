@@ -299,6 +299,12 @@ def _breadth(frames: dict[Any, Any]) -> float | None:
     return sum(above) / len(above) if len(above) >= 30 else None
 
 
+def _breadth_tail(tails: dict[Any, Any]) -> float | None:
+    """``_breadth`` from each stock's last 50 closes (frames with fewer than 60 bars are None), so the full frames need not be kept."""
+    above = [float(t["close"].iloc[-1] > t["close"].mean()) for t in tails.values() if t is not None]
+    return sum(above) / len(above) if len(above) >= 30 else None
+
+
 def run_universe(db: Any, user_id: Any, *, now: Any = None, store: bool = True, symbols: list[str] | None = None) -> list[dict[str, Any]]:
     """Nightly shadow run: a verdict for every stock of the owner's research universe from the latest stored research. Flag-independent; never raises per stock."""
     import logging
@@ -307,18 +313,24 @@ def run_universe(db: Any, user_id: Any, *, now: Any = None, store: bool = True, 
     from sqlalchemy import select
 
     from app.models.multibagger import MultibaggerAssessment
-    from app.research_daily import user_universe
+    from app.research_daily import research_universe, user_universe
     from app.services import benchmark_index, gates_v2, pipeline_v2, research_pipeline as rp, stock_lenses as sl
     log = logging.getLogger(__name__)
     now = now or datetime.now(timezone.utc)
-    universe = [i for i in user_universe(db, user_id) if not symbols or i.symbol in symbols]
-    frames = {i.id: rp._daily_frame(db, i.id, None) for i in universe}
+    base = [i for i in user_universe(db, user_id) if not symbols or i.symbol in symbols]
+    base_ids = {i.id for i in base}
+    universe = base + [i for i in research_universe(db, user_id) if i.id not in base_ids and (not symbols or i.symbol in symbols)]   # every NSE/BSE listed stock after the owner's own universe
+    breadth_frames = {}
+    for i in base:                                     # market breadth stays measured on the owner's universe (as before); frames are read one stock at a time, never all held
+        f = rp._daily_frame(db, i.id, None)
+        breadth_frames[i.id] = None if f is None or len(f) < 60 else f[["close"]].iloc[-50:]
     try:
         nifty, _ = benchmark_index.index_series(db)
     except Exception:  # noqa: BLE001
         nifty = None
     bench = rp._benchmark_series(db)
-    regime = sl.market_regime(nifty, _breadth(frames))
+    regime = sl.market_regime(nifty, _breadth_tail(breadth_frames))
+    del breadth_frames
     calibration = load_calibration()
     try:
         from app.services import forward_record, win_confidence
@@ -332,7 +344,7 @@ def run_universe(db: Any, user_id: Any, *, now: Any = None, store: bool = True, 
             if latest is None:
                 continue
             sections = latest[1].sections or {}
-            frame = frames[inst.id]
+            frame = rp._daily_frame(db, inst.id, None)
             ev = pipeline_v2.evaluate(db, user_id, inst, sections, frame, now, bench=bench)
             row = db.scalar(select(MultibaggerAssessment).where(MultibaggerAssessment.instrument_id == inst.id, MultibaggerAssessment.user_id == user_id).order_by(MultibaggerAssessment.as_of.desc()).limit(1))
             mb = None if row is None else {**(row.checks or {}), "class": row.klass, "scores": {"Q": row.q, "G": row.g, "V": row.v, "T": row.t, "X": row.x}, "rank": row.rank}
@@ -341,6 +353,7 @@ def run_universe(db: Any, user_id: Any, *, now: Any = None, store: bool = True, 
             results.append(res)
             if store:
                 _store(db, user_id, inst, res, now)
+                db.commit()                            # per stock: a later stock's rollback must not drop the verdicts already stored
         except Exception as exc:  # noqa: BLE001
             db.rollback()
             log.warning("stock_verdict_failed symbol=%s error_class=%s", inst.symbol, type(exc).__name__)

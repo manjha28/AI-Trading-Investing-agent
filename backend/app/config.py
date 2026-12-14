@@ -247,6 +247,8 @@ class Settings(BaseSettings):
     research_radar_recheck_hours: float = 3.0                     # stocks on the radar (buy signal, no entry range yet) are re-researched this often
     research_radar_max_per_pass: int = 30
     research_daily_pause_seconds: float = 2.0
+    research_all_listed_enabled: bool = True                      # nightly research + multibagger + stock verdict also cover every other NSE/BSE listed company (Dhan master, one listing per ISIN)
+    research_daily_busy_sleep_seconds: float = 10.0               # pause between batches while the whole-market pass still has stocks waiting (300 s once it is done)
     market_data_dhan_only: bool = False                           # True: price history/quotes use Dhan only, never Angel One / Yahoo fallbacks
     news_ingest_enabled: bool = True                              # scheduled news + filings ingestion (rotating per-stock coverage)
     news_ingest_interval_seconds: int = 1800
