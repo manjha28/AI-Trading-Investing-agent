@@ -383,6 +383,9 @@ class DhanLiveFeedHub:
         self._counter_task: asyncio.Task[None] | None = None
         self._owner_ids: dict[str, UUID | None] = {"ticker": None, "depth": None}
         self._gap_started: dict[str, dict[str, datetime]] = {"ticker": {}, "depth": {}}
+        # Background groups (the zone board) ask for Full mode on the shared ticker socket and give way to a browser that brings another Dhan login.
+        self._full_groups: set[str] = set()
+        self._yielding_groups: set[str] = set()
 
     def health(self, feed: str) -> dict[str, Any]:
         state = self._feed_health[feed]
@@ -508,19 +511,46 @@ class DhanLiveFeedHub:
         subscriptions: dict[str, tuple[str, str]],
         access_token: str,
         tokens: Mapping[str, str],
+        *,
+        full: bool = False,
+        yielding: bool = False,
+        queue_size: int = 128,
     ) -> asyncio.Queue[dict[str, Any]]:
+        """``full``: this group's instruments are subscribed in Full mode (quote plus five-level book, published as "depth" messages to Full groups only).
+        ``yielding``: a background group; when a client arrives with another Dhan login and only yielding groups hold the socket, they are dropped (sent an
+        error message) instead of the client being refused."""
         if feed not in self._groups:
             raise ValueError("Unsupported Dhan feed")
         credential_identity = (access_token, tokens["client_id"])
         async with self._lock:
             current_identity = self._credentials[feed]
             if current_identity is not None and current_identity != credential_identity:
-                raise BrokerAdapterError(
-                    "A different Dhan account already owns the shared upstream feed."
-                )
-            queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=128)
+                holders = set(self._groups[feed])
+                if yielding or not holders or not holders <= self._yielding_groups:
+                    raise BrokerAdapterError(
+                        "A different Dhan account already owns the shared upstream feed."
+                    )
+                for gid in holders:
+                    _subs, old_queue = self._groups[feed].pop(gid)
+                    self._full_groups.discard(gid)
+                    self._yielding_groups.discard(gid)
+                    if old_queue.full():
+                        old_queue.get_nowait()
+                    old_queue.put_nowait({"type": "error", "message": "The shared Dhan feed moved to another login.", "status_code": None})
+                task = self._tasks[feed]
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                self._tasks[feed] = None
+                self._updates[feed] = None
+                self._credentials[feed] = None
+            queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_size)
             self._credentials[feed] = credential_identity
             self._groups[feed][group_id] = (subscriptions, queue)
+            if full:
+                self._full_groups.add(group_id)
+            if yielding:
+                self._yielding_groups.add(group_id)
             if self._tasks[feed] is None:
                 update_queue: asyncio.Queue[dict[str, tuple[str, str]]] = asyncio.Queue(maxsize=1)
                 self._updates[feed] = update_queue
@@ -554,6 +584,8 @@ class DhanLiveFeedHub:
         exit_reason: str = "unspecified",
     ) -> None:
         async with self._lock:
+            if group_id not in self._groups[feed]:
+                return                      # already gone (e.g. a background group dropped for another login)
             clients_before = len(self._groups[feed])
             if clients_before == 1:
                 await asyncio.to_thread(
@@ -562,6 +594,8 @@ class DhanLiveFeedHub:
                     f"feed stopped: {exit_reason}",
                 )
             self._groups[feed].pop(group_id, None)
+            self._full_groups.discard(group_id)
+            self._yielding_groups.discard(group_id)
             clients_after = len(self._groups[feed])
             if clients_before == 1 and clients_after == 0:
                 logger.info(
@@ -588,6 +622,14 @@ class DhanLiveFeedHub:
             subscriptions.update(group_subscriptions)
         return subscriptions
 
+    def _full_ids(self, feed: str) -> set[str]:
+        """Instrument ids that a Full-mode group wants (subscribed in Full mode on the shared socket)."""
+        out: set[str] = set()
+        for group_id, (group_subscriptions, _queue) in self._groups[feed].items():
+            if group_id in self._full_groups:
+                out.update(group_subscriptions)
+        return out
+
     def _publish_updates(self, feed: str) -> None:
         updates = self._updates[feed]
         if updates is None:
@@ -601,11 +643,14 @@ class DhanLiveFeedHub:
         feed: str,
         message: dict[str, Any],
         instrument_id: str | None = None,
+        full_only: bool = False,
     ) -> int:
         delivered = 0
         message = {**message, "feed_health": self.health(feed)}
-        for subscriptions, queue in self._groups[feed].values():
+        for group_id, (subscriptions, queue) in self._groups[feed].items():
             if instrument_id is not None and instrument_id not in subscriptions:
+                continue
+            if full_only and group_id not in self._full_groups:
                 continue
             if queue.full():
                 queue.get_nowait()
@@ -707,7 +752,8 @@ class DhanLiveFeedHub:
         try:
             if feed == "ticker":
                 async for feed_event in self._adapter.stream_watchlist_market_quotes(
-                    access_token, tokens, initial, updates, status_callback
+                    access_token, tokens, initial, updates, status_callback,
+                    full_mode=lambda: self._full_ids(feed),
                 ):
                     if isinstance(feed_event[1], str):
                         instrument_id, event_type, value = feed_event
@@ -722,6 +768,8 @@ class DhanLiveFeedHub:
                                 },
                                 instrument_id,
                             )
+                        elif event_type == "depth":
+                            self._publish(feed, {"type": "depth", "instrument_id": instrument_id, "depth": value}, instrument_id, full_only=True)
                         elif event_type == "market_status":
                             if isinstance(value, bytes):
                                 self._feed_health[feed][

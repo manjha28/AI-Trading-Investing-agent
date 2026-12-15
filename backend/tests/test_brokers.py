@@ -2307,6 +2307,8 @@ def test_dhan_live_feed_health_tracks_packets_and_failures(monkeypatch) -> None:
         _initial,
         _updates,
         status_callback,
+   
+        **_kwargs,
     ):
         await status_callback("active")
         await status_callback("connection_failure")
@@ -2350,6 +2352,8 @@ def test_dhan_live_feed_hub_forwards_previous_close_and_market_status(
         _initial,
         _updates,
         _status_callback,
+   
+        **_kwargs,
     ):
         yield "instrument", "previous_close", Decimal("3890.25")
         yield "instrument", "market_status", b"\x07\x08\x00\x01\x10\x2d\x00\x00"

@@ -721,56 +721,63 @@ def _full_packet(sid: int, ltp: float, *, seg: int = 1, ltt: int = 1_797_330_605
     return bytes(pkt)
 
 
-def test_full_packet_decodes_price_volume_and_five_level_book():
-    from app import zone_feed as zf
+def test_full_packet_decodes_price_volume_and_five_level_book(monkeypatch):
+    from app.broker_adapters import BrokerAdapterError, BrokerFeedDisconnected, DhanAdapter
+    monkeypatch.setattr(DhanAdapter, "price_tick_for", staticmethod(lambda seg, sid: Decimal("0.05")))
     owners = {("NSE_EQ", "11111"): "iid-1", ("BSE_EQ", "500"): "iid-2"}
     frame = (_full_packet(11111, 102.35, levels=((101, 102.30, 102.35, 202, 7, 9), (300, 102.25, 102.40, 150, 12, 4)))
              + _full_packet(500, 0.0, seg=4)                                         # not traded yet: no quote, never a zero
-             + bytes([6, 16, 0, 1]) + (11111).to_bytes(4, "little") + bytes(8)        # previous close packet: another kind, counted and skipped
              + _full_packet(99999, 50.0))                                             # not subscribed: ignored
-    got, other = zf.decode_frame(frame, owners, {("NSE_EQ", "11111"): Decimal("0.05")})
-    assert other == 1 and [i for i, _ in got] == ["iid-1"]
-    q = got[0][1]
-    assert q.last_price == Decimal("102.35") and q.day_volume == 1234567 and q.day_open == Decimal("100.00") and q.day_high == Decimal("103.50")
-    assert q.total_buy_qty == 70000 and q.total_sell_qty == 50000
-    assert q.last_trade_at.tzinfo is not None
-    assert q.levels[0] == {"bid": "102.30", "bid_qty": 101, "bid_orders": 7, "ask": "102.35", "ask_qty": 202, "ask_orders": 9}
-    assert q.levels[1]["bid"] == "102.25" and q.levels[1]["ask_qty"] == 150
-    assert q.levels[4] == {"bid": None, "bid_qty": None, "bid_orders": None, "ask": None, "ask_qty": None, "ask_orders": None}   # empty level stays empty, not zero
-    with pytest.raises(zf.FeedReconnect, match="disconnect code 805"):
-        zf.decode_frame(bytes([50, 10, 0, 0, 0, 0, 0, 0]) + (805).to_bytes(2, "little"), owners, {})   # Dhan's reason code is kept for the log
-    with pytest.raises(ValueError):
-        zf.decode_frame(bytes([8, 200, 0, 1]), owners, {})
+    bars, kept, unknown = DhanAdapter.decode_market_feed_frame(frame, owners)
+    assert unknown == 0 and [i for i, _ in bars] == ["iid-1"]
+    q = bars[0][1]
+    assert q.close == Decimal("102.35") and q.volume == 1234567 and q.open == Decimal("100.00") and q.high == Decimal("103.50")
+    assert q.timestamp.tzinfo is not None
+    assert [(i, code) for i, code, _ in kept] == [("iid-1", 8)]
+    d = kept[0][2]
+    assert d["total_buy_qty"] == 70000 and d["total_sell_qty"] == 50000
+    assert d["levels"][0] == {"bid": "102.30", "bid_qty": 101, "bid_orders": 7, "ask": "102.35", "ask_qty": 202, "ask_orders": 9}
+    assert d["levels"][1]["bid"] == "102.25" and d["levels"][1]["ask_qty"] == 150
+    assert d["levels"][4] == {"bid": None, "bid_qty": None, "bid_orders": None, "ask": None, "ask_qty": None, "ask_orders": None}   # empty level stays empty, not zero
+    with pytest.raises(BrokerFeedDisconnected, match="805"):
+        DhanAdapter.decode_market_feed_frame(bytes([50, 10, 0, 0, 0, 0, 0, 0]) + (805).to_bytes(2, "little"), owners)   # Dhan's reason code is kept for the log
+    with pytest.raises(BrokerAdapterError):
+        DhanAdapter.decode_market_feed_frame(bytes([8, 200, 0, 1]), owners)
 
 
-def test_live_feed_stores_price_and_book_every_flush_and_shows_their_age(engine, monkeypatch):
+class _FakeHub:
+    """Stands in for DhanLiveFeedHub: records join/update/leave and hands back a queue already holding the messages the shared socket would publish."""
+
+    def __init__(self, messages):
+        self.messages, self.calls = messages, []
+
+    async def join(self, feed, group_id, subs, token, tokens, **kw):
+        import asyncio
+        self.calls.append(("join", feed, group_id, dict(subs), kw))
+        queue = asyncio.Queue()
+        for m in self.messages:
+            queue.put_nowait(m)
+        return queue
+
+    async def update(self, feed, group_id, subs):
+        self.calls.append(("update", feed, group_id, dict(subs)))
+
+    async def leave(self, feed, group_id, reason=""):
+        self.calls.append(("leave", feed, group_id))
+
+
+def test_live_feed_joins_the_shared_socket_and_stores_price_and_book_every_flush(engine, monkeypatch):
     import asyncio
-    import json
-    from contextlib import asynccontextmanager
     from app import db as app_db
     from app import zone_feed as zf
+    from app.broker_adapters import DhanAdapter
     from app.services import zone_context as zc
+    monkeypatch.setattr(DhanAdapter, "price_tick_for", staticmethod(lambda seg, sid: Decimal("0.05")))
     with Session(engine) as db:
         inst = add_instrument(db, "LIVECO")
         iid = str(inst.id)
-    sent: list[dict] = []
-
-    class FakeWS:
-        def __init__(self):
-            self.frames = [_full_packet(11111, 102.35)]
-
-        async def send(self, msg):
-            sent.append(json.loads(msg))
-
-        async def recv(self):
-            if self.frames:
-                return self.frames.pop()
-            await asyncio.sleep(10)
-
-    @asynccontextmanager
-    async def fake_connect(url):
-        yield FakeWS()
-
+    bars, kept, _ = DhanAdapter.decode_market_feed_frame(_full_packet(11111, 102.35), {("NSE_EQ", "11111"): iid})
+    hub = _FakeHub([{"type": "tick", "instrument_id": iid, "bar": bars[0][1]}, {"type": "depth", "instrument_id": iid, "depth": kept[0][2]}])
     calls = {"n": 0}
 
     def in_session(now):
@@ -778,16 +785,18 @@ def test_live_feed_stores_price_and_book_every_flush_and_shows_their_age(engine,
         return calls["n"] < 4
 
     monkeypatch.setattr(app_db, "engine", engine)
+    monkeypatch.setattr(zf, "_hub", lambda: hub)
     monkeypatch.setattr(zf, "_dhan", lambda db: (object(), "token", {"client_id": "c"}))
     monkeypatch.setattr(zf, "subscriptions", lambda db: {iid: ("NSE_EQ", "11111")})
-    monkeypatch.setattr(zf, "_ticks", lambda subs: {})
-    monkeypatch.setattr(zf, "_connect", fake_connect)
     monkeypatch.setattr(zf, "FLUSH_SECONDS", 0.01)
     monkeypatch.setattr(zf, "END_CHECK_SECONDS", 0.05)
     monkeypatch.setattr("app.zone_live_refresh.in_session", in_session)
     stats = asyncio.run(zf.run_session())
-    assert sent == [{"RequestCode": 21, "InstrumentCount": 1, "InstrumentList": [{"ExchangeSegment": "NSE_EQ", "SecurityId": "11111"}]}]
-    assert stats["packets"] == 1 and stats["stored"] == 1 and stats["crossed_books"] == 0
+    join = hub.calls[0]
+    assert join[:4] == ("join", "ticker", zf.GROUP_ID, {iid: ("NSE_EQ", "11111")})          # Market watch's socket, not a second connection
+    assert join[4]["full"] is True and join[4]["yielding"] is True
+    assert hub.calls[-1] == ("leave", "ticker", zf.GROUP_ID)
+    assert stats["ticks"] == 1 and stats["books"] == 1 and stats["stored"] == 1 and stats["crossed_books"] == 0
     now = datetime.now(timezone.utc)
     with Session(engine) as db:
         got = zc.live(db, ["liveco"], now=now)["LIVECO"]
@@ -799,9 +808,62 @@ def test_live_feed_stores_price_and_book_every_flush_and_shows_their_age(engine,
         assert zc.attach(db, ["LIVECO"], None, set())["LIVECO"]["live"]["last_price"] == "102.35"
         assert zf.feed_current(db, now) is True and zf.feed_current(db, now + timedelta(minutes=2)) is False   # the 2-minute quote request is skipped only while the feed writes
         # a second flush replaces the row in place (upsert), it never adds one
-        newer = zf.decode_frame(_full_packet(11111, 102.40), {("NSE_EQ", "11111"): iid}, {})[0]
-        zf.store(db, dict(newer), now + timedelta(seconds=1))
+        newer, _, _ = DhanAdapter.decode_market_feed_frame(_full_packet(11111, 102.40), {("NSE_EQ", "11111"): iid})
+        zf.store(db, dict(newer), {}, now + timedelta(seconds=1))
         assert zc.live(db, ["LIVECO"], now=now)["LIVECO"]["last_price"] == "102.40"
+
+
+def test_live_feed_ends_its_session_when_the_shared_socket_moves_to_another_login(engine, monkeypatch):
+    import asyncio
+    from app import db as app_db
+    from app import zone_feed as zf
+    hub = _FakeHub([{"type": "error", "message": "The shared Dhan feed moved to another login."}])
+    monkeypatch.setattr(app_db, "engine", engine)
+    monkeypatch.setattr(zf, "_hub", lambda: hub)
+    monkeypatch.setattr(zf, "_dhan", lambda db: (object(), "token", {"client_id": "c"}))
+    monkeypatch.setattr(zf, "subscriptions", lambda db: {"00000000-0000-0000-0000-000000000001": ("NSE_EQ", "1")})
+    monkeypatch.setattr("app.zone_live_refresh.in_session", lambda now: True)
+    with pytest.raises(zf.FeedStopped, match="another login"):
+        asyncio.run(zf.run_session())                       # the loop logs it and retries a minute later
+    assert hub.calls[-1] == ("leave", "ticker", zf.GROUP_ID)
+
+
+def test_shared_hub_sends_book_only_to_full_groups_and_a_background_group_gives_way(monkeypatch):
+    import asyncio
+    from app.api.market_data import DhanLiveFeedHub
+    from app.broker_adapters import BrokerAdapterError
+
+    async def run():
+        hub = DhanLiveFeedHub()
+        started = []
+
+        async def fake_run_feed(feed, token, tokens, initial, updates):
+            started.append((token, dict(initial)))
+            await asyncio.sleep(3600)
+
+        monkeypatch.setattr(hub, "_run_feed", fake_run_feed)
+        monkeypatch.setattr(hub, "_open_feed_gaps", lambda *a: None)
+        zq = await hub.join("ticker", "zone", {"a": ("NSE_EQ", "1"), "b": ("NSE_EQ", "2")}, "t1", {"client_id": "c"}, full=True, yielding=True)
+        mq = await hub.join("ticker", "browser", {"b": ("NSE_EQ", "2"), "c": ("NSE_EQ", "3")}, "t1", {"client_id": "c"})
+        await asyncio.sleep(0)
+        assert len(started) == 1                                                 # one upstream socket for both
+        assert hub._full_ids("ticker") == {"a", "b"}                             # zone stocks in Full mode, Market watch's own stay in Quote mode
+        hub._publish("ticker", {"type": "depth", "instrument_id": "b", "depth": {}}, "b", full_only=True)
+        hub._publish("ticker", {"type": "tick", "instrument_id": "b"}, "b")
+        assert [zq.get_nowait()["type"] for _ in range(zq.qsize())] == ["depth", "tick"]
+        assert [mq.get_nowait()["type"] for _ in range(mq.qsize())] == ["tick"]
+        with pytest.raises(BrokerAdapterError):                                   # a browser group with another login is still refused
+            await hub.join("ticker", "other", {"d": ("NSE_EQ", "4")}, "t2", {"client_id": "x"})
+        await hub.leave("ticker", "browser")
+        # only the background group holds the socket now: a browser with another login takes it over and the zone board is told to stop
+        nq = await hub.join("ticker", "browser2", {"d": ("NSE_EQ", "4")}, "t2", {"client_id": "x"})
+        await asyncio.sleep(0)
+        assert zq.get_nowait()["type"] == "error" and hub._full_ids("ticker") == set()
+        assert started[-1] == ("t2", {"d": ("NSE_EQ", "4")})
+        await hub.leave("ticker", "zone")                                        # already gone: no error
+        await hub.leave("ticker", "browser2")
+
+    asyncio.run(run())
 
 
 def test_live_feed_subscribes_one_mapped_row_per_board_stock(engine, monkeypatch):
@@ -818,6 +880,6 @@ def test_live_feed_subscribes_one_mapped_row_per_board_stock(engine, monkeypatch
         assert zf.subscriptions(db) == {str(a.id): ("NSE_EQ", "101")}                     # a mapping that is not "security id|segment" is skipped
 
 
-def test_zone_feed_is_off_unless_turned_on():
+def test_zone_feed_is_on_by_default_on_the_shared_socket():
     from app.config import Settings
-    assert Settings.model_fields["zone_feed_enabled"].default is False      # a second feed socket must not start by itself beside Market watch's
+    assert Settings.model_fields["zone_feed_enabled"].default is True       # safe on: it shares Market watch's socket instead of opening a second one

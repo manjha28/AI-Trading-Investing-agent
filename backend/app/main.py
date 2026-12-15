@@ -229,7 +229,7 @@ async def lifespan(_app: FastAPI):
         _leader(zone_live_refresh_loop, 'zone_live')                 # session hours: newest completed 1-minute candles for the zone board's stocks every 2 minutes (zoned stocks each pass, the rest in turn)
         if settings.zone_feed_enabled:
             from app.zone_feed import zone_feed_loop
-            _leader(zone_feed_loop, 'zone_feed')                     # session hours: live price and day volume of the board's stocks over one Dhan feed socket (no Data API requests)
+            _leader(zone_feed_loop, 'zone_feed')                     # session hours: the board's stocks in Full mode on Market watch's shared Dhan feed socket (no second connection, no Data API requests)
         import threading as _threading
         from app.services.zone_board import warm as _warm_zone_board
         _threading.Thread(target=_warm_zone_board, name="zone-board-warm", daemon=True).start()   # every worker: the stored board in memory before the first visitor

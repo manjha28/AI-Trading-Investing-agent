@@ -1915,6 +1915,42 @@ class DhanAdapter(BrokerAdapter):
             raise BrokerAdapterError("Dhan live feed quote packet contains invalid values") from error
 
     @staticmethod
+    def decode_full_packet(packet: bytes, tick: Decimal) -> tuple[HistoricalBar | None, dict[str, Any] | None]:
+        """A Dhan v2 Full packet (code 8, 162 bytes, little-endian): LTP f32@8, LTQ i16@12, LTT i32@14, ATP f32@18, volume i32@22, total sell qty i32@26,
+        total buy qty i32@30, OI i32@34..42, open f32@46, close f32@50, high f32@54, low f32@58, then five 20-byte depth levels from @62 (bid qty i32, ask qty i32,
+        bid orders i16, ask orders i16, bid price f32, ask price f32). Returns (quote bar, depth). A last price of zero is "not traded yet": (None, None).
+        An empty book side stays None, never zero."""
+        try:
+            ltp = struct.unpack_from("<f", packet, 8)[0]
+            if not ltp > 0:
+                return None, None
+            ltt = struct.unpack_from("<i", packet, 14)[0]
+            volume, sell, buy = struct.unpack_from("<iii", packet, 22)
+            opening, _close, high, low = struct.unpack_from("<ffff", packet, 46)
+            traded_at = _dhan_ist_epoch_to_utc(ltt)
+            price = _float32_wire_to_price(ltp, tick)
+
+            def px(value: float) -> str | None:
+                return str(_float32_wire_to_price(value, tick)) if value > 0 else None
+
+            levels = []
+            for index in range(5):
+                bid_qty, ask_qty, bid_orders, ask_orders, bid, ask = struct.unpack_from("<iihhff", packet, 62 + 20 * index)
+                bid_ok, ask_ok = bid > 0 and bid_qty > 0, ask > 0 and ask_qty > 0
+                levels.append({
+                    "bid": px(bid) if bid_ok else None, "bid_qty": bid_qty if bid_ok else None, "bid_orders": bid_orders if bid_ok else None,
+                    "ask": px(ask) if ask_ok else None, "ask_qty": ask_qty if ask_ok else None, "ask_orders": ask_orders if ask_ok else None,
+                })
+            depth = {"last_trade_at": traded_at, "total_buy_qty": buy if buy >= 0 else None, "total_sell_qty": sell if sell >= 0 else None, "levels": levels}
+            bar = None
+            if opening > 0 and high > 0 and low > 0:
+                bar = HistoricalBar(timestamp=traded_at, open=_float32_wire_to_price(opening, tick), high=_float32_wire_to_price(high, tick),
+                                    low=_float32_wire_to_price(low, tick), close=price, volume=Decimal(max(volume, 0)))
+            return bar, depth
+        except (OverflowError, OSError, ValueError, TypeError, InvalidOperation, struct.error) as error:
+            raise BrokerAdapterError("Dhan live feed full packet contains invalid values") from error
+
+    @staticmethod
     def decode_market_feed_frame(
         frame: bytes,
         subscriptions: Mapping[tuple[str, str], str],
@@ -1952,7 +1988,7 @@ class DhanAdapter(BrokerAdapter):
             if response_code in {1, 5}:
                 offset += packet_length
                 continue
-            if response_code not in {2, 4, 6, 7}:
+            if response_code not in {2, 4, 6, 7, 8}:
                 unknown_response_count += 1
                 offset += packet_length
                 continue
@@ -1992,6 +2028,16 @@ class DhanAdapter(BrokerAdapter):
                         retained_packets.append(
                             (instrument_id, response_code, packet)
                         )
+                    elif response_code == 8:
+                        if packet_length != 162:
+                            unknown_response_count += 1
+                        else:
+                            tick = DhanAdapter.price_tick_for(segment, security_id) or Decimal("0.01")
+                            full_quote, depth = DhanAdapter.decode_full_packet(packet, tick)
+                            if full_quote is not None:
+                                decoded.append((instrument_id, full_quote))
+                            if depth is not None:
+                                retained_packets.append((instrument_id, response_code, depth))
                     else:
                         tick = DhanAdapter.price_tick_for(segment, security_id)
                         if tick is None:
@@ -2520,10 +2566,14 @@ class DhanAdapter(BrokerAdapter):
         initial_subscriptions: Mapping[str, tuple[str, str]],
         subscription_updates: asyncio.Queue[Mapping[str, tuple[str, str]]],
         status_callback: Callable[[str, str | None, float | None, str | None], Awaitable[None]],
+        full_mode: Callable[[], set[str]] | None = None,
     ) -> AsyncIterator[
         tuple[str, HistoricalBar]
-        | tuple[str, str, Decimal | bytes]
+        | tuple[str, str, Decimal | bytes | dict[str, Any]]
     ]:
+        """Quote-mode stream (request code 17) for the watchlist. Instruments whose id is in ``full_mode()`` are subscribed in Full mode (code 21) on the same
+        socket instead: their Full packets give the same quote plus the five best bid/ask levels and total buy/sell quantity, yielded as (id, "depth", dict).
+        One socket serves both, so the zone board never opens a second connection beside Market watch's."""
         segment_codes = {
             1: "NSE_EQ",
             2: "NSE_FNO",
@@ -2584,6 +2634,22 @@ class DhanAdapter(BrokerAdapter):
                     ],
                 }
             )
+
+        def full_keys(items: Mapping[tuple[str, str], str]) -> set[tuple[str, str]]:
+            wanted = full_mode() if full_mode is not None else set()
+            return {key for key, instrument_id in items.items() if instrument_id in wanted}
+
+        async def send_requests(connection: Any, request_code: int, keys: list[tuple[str, str]], kind: str) -> None:
+            # Dhan v2 feed: 17/18 subscribe/unsubscribe Quote mode, 21/22 Full mode; at most 100 instruments a message.
+            for start in range(0, len(keys), 100):
+                batch = keys[start : start + 100]
+                await connection.send(request_message(request_code, batch))
+                logger.info(
+                    "dhan_%s_sent feed=ticker request_code=%d instruments=%d",
+                    kind,
+                    request_code,
+                    len(batch),
+                )
 
         url = _dhan_feed_url(access_token, tokens["client_id"])
         safe_url = (
@@ -2649,23 +2715,13 @@ class DhanAdapter(BrokerAdapter):
                         response.status_code,
                         response.reason_phrase,
                     )
-                    for start in range(0, len(current), 100):
-                        batch = list(current)[start : start + 100]
-                        payload = request_message(17, batch)
-                        logger.info(
-                            "Dhan live feed subscription payload_json=%s payload_utf8_hex=%s",
-                            payload,
-                            payload.encode("utf-8").hex(),
-                        )
-                        await connection.send(payload)
-                        logger.info(
-                            "dhan_subscribe_sent feed=ticker request_code=17 instruments=%d",
-                            len(batch),
-                        )
+                    subscribed_full = full_keys(current)
+                    await send_requests(connection, 17, [k for k in current if k not in subscribed_full], "subscribe")
+                    await send_requests(connection, 21, [k for k in current if k in subscribed_full], "subscribe")
                     logger.info(
-                        "Dhan live feed upstream subscription sent subscriptions=%d "
-                        "request_code=17",
+                        "Dhan live feed upstream subscription sent subscriptions=%d full_mode=%d",
                         len(current),
+                        len(subscribed_full),
                     )
                     await status_callback("connecting")
                     receive_task = asyncio.create_task(connection.recv())
@@ -2688,32 +2744,15 @@ class DhanAdapter(BrokerAdapter):
                                 if added:
                                     acknowledgement_complete = False
                                     await status_callback("connecting")
-                                for start in range(0, len(removed), 100):
-                                    payload = request_message(
-                                        18, removed[start : start + 100]
-                                    )
-                                    logger.info(
-                                        "Dhan live feed unsubscription payload_json=%s "
-                                        "payload_utf8_hex=%s",
-                                        payload,
-                                        payload.encode("utf-8").hex(),
-                                    )
-                                    await connection.send(payload)
-                                    logger.info(
-                                        "dhan_unsubscribe_sent feed=ticker request_code=18 instruments=%d",
-                                        len(removed[start : start + 100]),
-                                    )
-                                for start in range(0, len(added), 100):
-                                    payload = request_message(
-                                        17, added[start : start + 100]
-                                    )
-                                    logger.info(
-                                        "Dhan live feed subscription payload_json=%s "
-                                        "payload_utf8_hex=%s",
-                                        payload,
-                                        payload.encode("utf-8").hex(),
-                                    )
-                                    await connection.send(payload)
+                                desired_full = full_keys(current)
+                                common = [k for k in current if k not in added]
+                                to_full = [k for k in common if k in desired_full and k not in subscribed_full]
+                                to_quote = [k for k in common if k not in desired_full and k in subscribed_full]
+                                await send_requests(connection, 18, [k for k in removed if k not in subscribed_full] + to_full, "unsubscribe")
+                                await send_requests(connection, 22, [k for k in removed if k in subscribed_full] + to_quote, "unsubscribe")
+                                await send_requests(connection, 17, [k for k in added if k not in desired_full] + to_quote, "subscribe")
+                                await send_requests(connection, 21, [k for k in added if k in desired_full] + to_full, "subscribe")
+                                subscribed_full = desired_full
                                 logger.info(
                                     "Dhan live feed subscriptions updated subscribed=%d unsubscribed=%d total=%d",
                                     len(added),
@@ -2771,6 +2810,8 @@ class DhanAdapter(BrokerAdapter):
                                         yield instrument_id, "previous_close", value
                                     elif response_code == 7 and acknowledgement_complete:
                                         yield instrument_id, "market_status", value
+                                    elif response_code == 8:
+                                        yield instrument_id, "depth", value
                                 for instrument_id, quote in quotes:
                                     logger.info(
                                         "dhan_tick_received feed=ticker instrument_id=%s",
