@@ -95,7 +95,8 @@ def depth(db: Session, symbols: list[str], now: datetime | None = None) -> dict[
         tb, ts = q.total_buy_qty, q.total_sell_qty
         out[sym.upper()] = {"bid": _px(q.bid), "bid_qty": q.bid_qty, "ask": _px(q.ask), "ask_qty": q.ask_qty,
                             "total_buy_qty": tb, "total_sell_qty": ts, "buy_share": round(tb / (tb + ts), 3) if tb is not None and ts is not None and tb + ts > 0 else None,
-                            "spread_pct": spread, "captured_at": at.isoformat(), "current": now - at <= timedelta(minutes=DEPTH_FRESH_MINUTES)}
+                            "spread_pct": spread, "captured_at": at.isoformat(), "current": now - at <= timedelta(minutes=DEPTH_FRESH_MINUTES),
+                            "levels": q.levels or None, "source": "live feed" if q.levels else "quote request"}
     return out
 
 

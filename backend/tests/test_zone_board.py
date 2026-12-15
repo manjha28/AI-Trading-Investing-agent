@@ -479,6 +479,7 @@ def login(client, engine, email="zone-owner@example.com"):
 def test_the_routes_need_a_verified_session_and_only_read(client, engine):
     assert client.get("/api/v1/zone-board").status_code in (401, 403)
     assert client.get("/api/v1/zone-board/stocks/GOODCO").status_code in (401, 403)
+    assert client.get("/api/v1/zone-board/stocks/GOODCO/book").status_code in (401, 403)
     login(client, engine)
     assert client.post("/api/v1/zone-board").status_code == 405                       # no mutation on this resource
     r = client.get("/api/v1/zone-board")
@@ -490,6 +491,7 @@ def test_the_routes_need_a_verified_session_and_only_read(client, engine):
     assert client.get("/api/v1/zone-board?universe=nope").status_code == 422
     missing = client.get("/api/v1/zone-board/stocks/NOPE")
     assert missing.status_code == 404 and "not on the zone board" in missing.json()["detail"]
+    assert client.get("/api/v1/zone-board/stocks/NOPE/book").json() == {"label": zb.DISCLAIMER, "symbol": "NOPE", "depth": None, "live": None}   # nothing received: empty, never zero
 
 
 def _full_stock(sym, passed, dist_atr=1.0):
@@ -706,37 +708,100 @@ def test_dhan_ticker_wins_over_another_security_whose_name_reads_the_same(monkey
     assert DhanAdapter().find_verified_equity_mapping("RELIANCE INDUSTRIES", "NSE") == ("2885", "NSE_EQ")   # a name nobody else uses still resolves
 
 
-def test_live_feed_quotes_are_stored_and_shown_with_their_age(engine, monkeypatch):
+def _full_packet(sid: int, ltp: float, *, seg: int = 1, ltt: int = 1_797_330_605, vol: int = 1_234_567, sell: int = 50_000, buy: int = 70_000,
+                 ohlc=(100.0, 99.5, 103.5, 99.0), levels=((101, 102.30, 102.35, 202, 7, 9),)) -> bytes:
+    """A Dhan v2 Full packet (code 8, 162 bytes). levels: (bid qty, bid, ask, ask qty, bid orders, ask orders), best first; missing levels are empty."""
+    import struct
+    pkt = bytearray(162)
+    struct.pack_into("<BHBi", pkt, 0, 8, 162, seg, sid)
+    struct.pack_into("<fhifiii", pkt, 8, ltp, 25, ltt, 101.2, vol, sell, buy)
+    struct.pack_into("<ffff", pkt, 46, *ohlc)
+    for i, (bq, bp, ap, aq, bo, ao) in enumerate(levels):
+        struct.pack_into("<iihhff", pkt, 62 + 20 * i, bq, aq, bo, ao, bp, ap)
+    return bytes(pkt)
+
+
+def test_full_packet_decodes_price_volume_and_five_level_book():
+    from app import zone_feed as zf
+    owners = {("NSE_EQ", "11111"): "iid-1", ("BSE_EQ", "500"): "iid-2"}
+    frame = (_full_packet(11111, 102.35, levels=((101, 102.30, 102.35, 202, 7, 9), (300, 102.25, 102.40, 150, 12, 4)))
+             + _full_packet(500, 0.0, seg=4)                                         # not traded yet: no quote, never a zero
+             + bytes([6, 16, 0, 1]) + (11111).to_bytes(4, "little") + bytes(8)        # previous close packet: another kind, counted and skipped
+             + _full_packet(99999, 50.0))                                             # not subscribed: ignored
+    got, other = zf.decode_frame(frame, owners, {("NSE_EQ", "11111"): Decimal("0.05")})
+    assert other == 1 and [i for i, _ in got] == ["iid-1"]
+    q = got[0][1]
+    assert q.last_price == Decimal("102.35") and q.day_volume == 1234567 and q.day_open == Decimal("100.00") and q.day_high == Decimal("103.50")
+    assert q.total_buy_qty == 70000 and q.total_sell_qty == 50000
+    assert q.last_trade_at.tzinfo is not None
+    assert q.levels[0] == {"bid": "102.30", "bid_qty": 101, "bid_orders": 7, "ask": "102.35", "ask_qty": 202, "ask_orders": 9}
+    assert q.levels[1]["bid"] == "102.25" and q.levels[1]["ask_qty"] == 150
+    assert q.levels[4] == {"bid": None, "bid_qty": None, "bid_orders": None, "ask": None, "ask_qty": None, "ask_orders": None}   # empty level stays empty, not zero
+    with pytest.raises(zf.FeedReconnect):
+        zf.decode_frame(bytes([50, 10, 0, 0, 0, 0, 0, 0, 0, 0]), owners, {})
+    with pytest.raises(ValueError):
+        zf.decode_frame(bytes([8, 200, 0, 1]), owners, {})
+
+
+def test_live_feed_stores_price_and_book_every_flush_and_shows_their_age(engine, monkeypatch):
     import asyncio
+    import json
+    from contextlib import asynccontextmanager
     from app import db as app_db
     from app import zone_feed as zf
-    from app.market_data import HistoricalBar
     from app.services import zone_context as zc
     with Session(engine) as db:
         inst = add_instrument(db, "LIVECO")
         iid = str(inst.id)
-    traded = datetime(2026, 12, 15, 8, 20, 5, tzinfo=timezone.utc)
-    bar = HistoricalBar(timestamp=traded, open=Decimal("100"), high=Decimal("103.5"), low=Decimal("99"), close=Decimal("102.35"), volume=Decimal("1234567"))
+    sent: list[dict] = []
 
-    class FakeAdapter:
-        async def stream_watchlist_market_quotes(self, token, tokens, subs, updates, status):
-            assert subs == {iid: ("NSE_EQ", "11111")}
-            await status("connecting")
-            yield iid, "previous_close", Decimal("99.5")          # a three-part item is not a quote
-            yield iid, bar
+    class FakeWS:
+        def __init__(self):
+            self.frames = [_full_packet(11111, 102.35)]
+
+        async def send(self, msg):
+            sent.append(json.loads(msg))
+
+        async def recv(self):
+            if self.frames:
+                return self.frames.pop()
+            await asyncio.sleep(10)
+
+    @asynccontextmanager
+    async def fake_connect(url):
+        yield FakeWS()
+
+    calls = {"n": 0}
+
+    def in_session(now):
+        calls["n"] += 1
+        return calls["n"] < 4
 
     monkeypatch.setattr(app_db, "engine", engine)
-    monkeypatch.setattr(zf, "_dhan", lambda db: (FakeAdapter(), "token", {"client_id": "c"}))
+    monkeypatch.setattr(zf, "_dhan", lambda db: (object(), "token", {"client_id": "c"}))
     monkeypatch.setattr(zf, "subscriptions", lambda db: {iid: ("NSE_EQ", "11111")})
-    monkeypatch.setattr("app.zone_live_refresh.in_session", lambda now: True)
+    monkeypatch.setattr(zf, "_ticks", lambda subs: {})
+    monkeypatch.setattr(zf, "_connect", fake_connect)
+    monkeypatch.setattr(zf, "FLUSH_SECONDS", 0.01)
+    monkeypatch.setattr(zf, "END_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr("app.zone_live_refresh.in_session", in_session)
     stats = asyncio.run(zf.run_session())
-    assert stats["quotes"] == 1 and stats["stored"] == 1
+    assert sent == [{"RequestCode": 21, "InstrumentCount": 1, "InstrumentList": [{"ExchangeSegment": "NSE_EQ", "SecurityId": "11111"}]}]
+    assert stats["packets"] == 1 and stats["stored"] == 1 and stats["crossed_books"] == 0
+    now = datetime.now(timezone.utc)
     with Session(engine) as db:
-        got = zc.live(db, ["liveco"], now=datetime.now(timezone.utc))["LIVECO"]
+        got = zc.live(db, ["liveco"], now=now)["LIVECO"]
         assert got["last_price"] == "102.35" and got["day_volume"] == 1234567 and got["day_high"] == "103.50" and got["current"] is True
-        old = zc.live(db, ["LIVECO"], now=datetime.now(timezone.utc) + timedelta(minutes=5))["LIVECO"]
-        assert old["current"] is False                                                       # an old packet is shown dated, never as live
+        assert zc.live(db, ["LIVECO"], now=now + timedelta(minutes=5))["LIVECO"]["current"] is False      # an old packet is shown dated, never as live
+        d = zc.depth(db, ["LIVECO"], now=now)["LIVECO"]
+        assert d["bid"] == "102.30" and d["ask"] == "102.35" and d["bid_qty"] == 101 and d["total_buy_qty"] == 70000 and d["source"] == "live feed"
+        assert len(d["levels"]) == 5 and d["levels"][0]["ask_orders"] == 9
         assert zc.attach(db, ["LIVECO"], None, set())["LIVECO"]["live"]["last_price"] == "102.35"
+        assert zf.feed_current(db, now) is True and zf.feed_current(db, now + timedelta(minutes=2)) is False   # the 2-minute quote request is skipped only while the feed writes
+        # a second flush replaces the row in place (upsert), it never adds one
+        newer = zf.decode_frame(_full_packet(11111, 102.40), {("NSE_EQ", "11111"): iid}, {})[0]
+        zf.store(db, dict(newer), now + timedelta(seconds=1))
+        assert zc.live(db, ["LIVECO"], now=now)["LIVECO"]["last_price"] == "102.40"
 
 
 def test_live_feed_subscribes_one_mapped_row_per_board_stock(engine, monkeypatch):

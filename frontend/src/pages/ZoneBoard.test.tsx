@@ -60,7 +60,9 @@ const signalsOf = (symbol: string, o: Partial<Signals> = {}): Signals => ({
   spokes: spokes.map((key, i) => ({ key, label: `Signal ${key}`, value: key === 'options' ? null : 60 + i, component: key === 'options' ? null : 1, reason: key === 'options' ? 'No option chain' : `reason ${key}` })),
   score: 4.2, score_known: 5, conviction: 71, range: { lo: '98.10', hi: '104.90', sessions: 3, daily_atr: '1.96', to: null }, method: 'Score: sum of the parts.', ...o,
 } as unknown as Signals);
-const route = (b: Board) => (path: string) => {
+const route = (b: Board, book?: (sym: string) => unknown) => (path: string) => {
+  const bk = /^\/zone-board\/stocks\/([^/?]+)\/book/.exec(path);
+  if (bk) return Promise.resolve(book ? book(decodeURIComponent(bk[1])) : { symbol: decodeURIComponent(bk[1]), depth: null, live: null });
   const m = /^\/zone-board\/stocks\/([^/?]+)\/(chart|signals)/.exec(path);
   if (m) return Promise.resolve(m[2] === 'chart' ? chartData(decodeURIComponent(m[1]), /tf=(\w+)/.exec(path)?.[1] ?? '5m') : signalsOf(decodeURIComponent(m[1])));
   if (path.startsWith('/zone-board/stocks/')) {
@@ -123,6 +125,28 @@ describe('ZoneBoardPage', () => {
     expect(screen.getAllByText(/Delivery 72.3%/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/^OI /)).toBeNull();                                                 // a card's OI chip is hidden when the figure is older than 3 days
     expect(screen.getByText(/Latest stored day: 04 Nov 2026/)).toBeTruthy();
+  });
+
+  it('while the market is live, the open stock\'s bid/ask, five-level book and price are read every second', async () => {
+    const at = new Date().toISOString();
+    let n = 0;
+    const book = (symbol: string) => {
+      n += 1;
+      const bid = (101.45 + n * 0.05).toFixed(2);
+      return { symbol, live: { last_price: bid, last_trade_at: '2026-12-15T09:55:00Z', day_open: '100.00', day_high: '102.00', day_low: '99.00', day_volume: 2400000 + n, received_at: at, current: true },
+        depth: { bid, bid_qty: 1200, ask: '102.00', ask_qty: 800, total_buy_qty: 30000, total_sell_qty: 10000, buy_share: 0.75, spread_pct: 0.1, captured_at: at, current: true, source: 'live feed',
+          levels: [{ bid, bid_qty: 1200, bid_orders: 14, ask: '102.00', ask_qty: 800, ask_orders: 6 }, ...Array(4).fill({ bid: null, bid_qty: null, bid_orders: null, ask: null, ask_qty: null, ask_orders: null })] } };
+    };
+    mockApi.mockImplementation(route(board({ state: { feed: 'live', session_date: '2026-12-15', market_open: true, note: 'Live.' } }), book));
+    render(<ZoneBoardPage />);
+    const d = await screen.findByRole('region', { name: 'AAA zone chart' });
+    const dd = (label: string) => within(d).getByText(label, { selector: 'dt' }).nextElementSibling?.textContent;
+    await waitFor(() => expect(dd('Bid / ask')).toMatch(/^101\.50 × 1,200 \/ 102\.00 × 800/));
+    const ladder = await within(d).findByRole('table', { name: 'Five best bid and ask levels' });
+    expect(within(ladder).getAllByRole('row')).toHaveLength(6);                                   // header and five levels
+    expect(within(ladder).getAllByText('—').length).toBeGreaterThan(0);                            // an empty level is a dash, never zero
+    await waitFor(() => expect(dd('Bid / ask')).toMatch(/^101\.55 /), { timeout: 2500 });       // the next second's read replaces it
+    expect(mockApi.mock.calls.filter(([p]) => String(p).endsWith('/AAA/book')).length).toBeGreaterThanOrEqual(2);
   });
 
   it('the zone chart loads 5-minute candles, switches candle size, and its layers can be turned off', async () => {

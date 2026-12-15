@@ -14,7 +14,11 @@ export type Profile = { low: string; high: string; step: string; up: number[]; d
 export type Delivery = { pct: string; day: string; current: boolean; prior_avg: string | null; prior_n: number };
 export type OpenInterest = { oi: number; day: string; current: boolean; change_pct: number | null; note: string | null };
 export type Depth = { bid: string | null; bid_qty: number | null; ask: string | null; ask_qty: number | null; total_buy_qty: number | null; total_sell_qty: number | null;
-  buy_share: number | null; spread_pct: number | null; captured_at: string; current: boolean };
+  buy_share: number | null; spread_pct: number | null; captured_at: string; current: boolean; levels?: BookLevel[] | null; source?: string };
+/** One of the five best book levels from the live feed, best first. A side with no order is null. */
+export type BookLevel = { bid: string | null; bid_qty: number | null; bid_orders: number | null; ask: string | null; ask_qty: number | null; ask_orders: number | null };
+/** The once-a-second refresh of one stock's book and last price. */
+export type Book = { symbol: string; depth: Depth | null; live: Live | null };
 export type Live = { last_price: string | null; last_trade_at: string; day_open: string | null; day_high: string | null; day_low: string | null; day_volume: number | null; received_at: string; current: boolean };
 export type Context = { delivery: Delivery | null; oi: OpenInterest | null; depth?: Depth | null; live?: Live | null };
 /** The price to show: the live feed's last traded price while it is current, otherwise the last completed 1-minute candle's close. */

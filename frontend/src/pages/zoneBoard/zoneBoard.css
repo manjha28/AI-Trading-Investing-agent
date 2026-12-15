@@ -107,6 +107,12 @@
 .zb-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--space-5); margin: 0; padding: var(--space-2) var(--space-4); font-size: var(--zb-text); }
 @media (max-width: 560px) { .zb-stats { grid-template-columns: 1fr; } }
 .zb-stats div { display: flex; justify-content: space-between; gap: var(--space-3); padding: 3px 0; border-bottom: 1px solid var(--border); }
+.zb-ladder { width: calc(100% - 2 * var(--space-4)); margin: var(--space-2) var(--space-4); border-collapse: collapse; font-size: var(--zb-text); font-variant-numeric: tabular-nums; }
+.zb-ladder th { font-weight: 500; color: var(--text-muted); text-align: right; padding: 2px 6px; border-bottom: 1px solid var(--border); }
+.zb-ladder td { text-align: right; padding: 2px 6px; }
+.zb-ladder td.bid { color: var(--positive); } .zb-ladder td.ask { color: var(--negative); text-align: left; }
+.zb-ladder td.zb-lq.bid { background: linear-gradient(270deg, var(--positive-soft) var(--w), transparent var(--w)); color: inherit; }
+.zb-ladder td.zb-lq.ask { background: linear-gradient(90deg, var(--negative-soft) var(--w), transparent var(--w)); color: inherit; text-align: left; }
 .zb-stats dt { color: var(--text-muted); font: 500 var(--zb-text) var(--font-ui); white-space: nowrap; }
 .zb-stats dd { margin: 0; font-family: var(--font-mono); text-align: right; white-space: nowrap; }
 .zb-status { padding: 1px 8px; font: 600 var(--zb-label) var(--font-mono); letter-spacing: .04em; text-transform: uppercase; border: 1px solid; border-radius: var(--radius-pill); }

@@ -4,7 +4,7 @@ import { ZoneLiveChart } from './zoneBoard/ZoneLiveChart';
 import { SignalPanel } from './zoneBoard/SignalRadarChart';
 import { Leaders, OrderFlow } from './zoneBoard/OrderFlowChart';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
-import type { Board, Card, Depth, Detail, Signals, Universe, Zone } from './zoneBoard/types';
+import type { Board, Book, BookLevel, Card, Depth, Detail, Signals, Universe, Zone } from './zoneBoard/types';
 import { deliveryText, deliveryVsAvg, groupIN, num, oiText, oiUsable, reducedMotion, signed } from './zoneBoard/types';
 import type { Live } from './zoneBoard/types';
 import './zoneBoard/zoneBoard.css';
@@ -149,7 +149,25 @@ function bookText(d: Depth | null | undefined): string {
   return `${qtyIN(d.total_buy_qty)} buy vs ${qtyIN(d.total_sell_qty)} sell${share}${d.current ? '' : ` (as of ${clock(d.captured_at)})`}`;
 }
 
-function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, builtAt }: { detail: Detail; dir: Dir; rank: number | null; total: number; onOpen?: (instrumentId: string) => void; signals: Signals | null; signalsError: string | null; builtAt?: string }) {
+function BookLadder({ levels }: { levels: BookLevel[] }) {
+  const max = Math.max(1, ...levels.flatMap((l) => [l.bid_qty ?? 0, l.ask_qty ?? 0]));
+  return (
+    <table className="zb-ladder" aria-label="Five best bid and ask levels">
+      <thead><tr><th>Orders</th><th>Bid qty</th><th>Bid</th><th>Ask</th><th>Ask qty</th><th>Orders</th></tr></thead>
+      <tbody>{levels.map((l, i) => (
+        <tr key={i}>
+          <td>{qtyIN(l.bid_orders)}</td>
+          <td className="zb-lq bid" style={{ '--w': `${Math.round(((l.bid_qty ?? 0) / max) * 100)}%` } as React.CSSProperties}>{qtyIN(l.bid_qty)}</td>
+          <td className="bid">{l.bid === null ? '—' : groupIN(l.bid)}</td>
+          <td className="ask">{l.ask === null ? '—' : groupIN(l.ask)}</td>
+          <td className="zb-lq ask" style={{ '--w': `${Math.round(((l.ask_qty ?? 0) / max) * 100)}%` } as React.CSSProperties}>{qtyIN(l.ask_qty)}</td>
+          <td>{qtyIN(l.ask_orders)}</td>
+        </tr>))}</tbody>
+    </table>
+  );
+}
+
+function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, builtAt, book }: { detail: Detail; dir: Dir; rank: number | null; total: number; onOpen?: (instrumentId: string) => void; signals: Signals | null; signalsError: string | null; builtAt?: string; book?: Book | null }) {
   const z = detail.live_zones[dir];
   const bull = dir === 'bullish';
   if (!z) return <section className="zb-detail"><p className="zb-empty">{detail.symbol} no longer has a live {dir} zone in the latest build.</p></section>;
@@ -158,9 +176,11 @@ function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, 
   const session = detail.state.session_date;
   const oi = detail.context?.oi;
   const oiShown = !detail.fno ? 'Not an F&O stock' : oiUsable(oi, session) ? oiText(oi) : oi ? `— (last stored ${oiText(oi).split(' · ').pop()})` : '—';
+  const depth = book?.symbol === detail.symbol && book.depth ? book.depth : detail.context?.depth;      // the once-a-second read wins over the panel's first load
+  const liveQ = book?.symbol === detail.symbol && book.live ? book.live : detail.context?.live;
   const where = z.inside || z.distance_pct === 0 ? 'inside zone' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`;
   const stats: [string, React.ReactNode][] = [
-    ['Price', priceText(detail.last, detail.context?.live)], ['Day volume', dayVolumeText(detail.context?.live)],
+    ['Price', priceText(detail.last, liveQ)], ['Day volume', dayVolumeText(liveQ)],
     ['Day', detail.day_change_pct != null ? `${signed(detail.day_change_pct)} (vs prev close ${groupIN(detail.prev_close)})` : 'Previous close unknown'],
     ['From open', signed(detail.change_pct)],
     ['Zone', `${groupIN(z.lo)} – ${groupIN(z.hi)}`], ['Distance', where],
@@ -168,7 +188,7 @@ function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, 
     ['VWAP', groupIN(detail.vwap_last)], ['Rank', rank ? `#${rank} of ${total}` : '—'],
     [bull ? 'Support' : 'Resistance', bull ? sup : res], [bull ? 'Resistance' : 'Support', bull ? res : sup],
     ['Delivery', deliveryVsAvg(detail.context?.delivery) ?? deliveryText(detail.context?.delivery)], ['Futures OI', oiShown],
-    ['Bid / ask', bidAskText(detail.context?.depth)], ['Order book', bookText(detail.context?.depth)],
+    ['Bid / ask', bidAskText(depth)], ['Order book', bookText(depth)],
     ['R:R to next level', z.reward_risk ? `1:${z.reward_risk}` : '—'], ['Rule', `Watch · ${bull ? 'bullish' : 'bearish'}`],
   ];
   return (
@@ -180,6 +200,7 @@ function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, 
       </div>
       <ZoneLiveChart detail={detail} direction={dir} signals={signals} builtAt={builtAt} />
       <dl className="zb-stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      {depth?.levels && depth.current && <BookLadder levels={depth.levels} />}
       {signalsError ? <p className="zb-empty">The signal radar could not be loaded: {signalsError}</p> : signals ? <SignalPanel signals={signals} symbol={detail.symbol} last={detail.last} /> : <p className="zb-empty">Loading the signal radar…</p>}
       <TradePlan z={z} detail={detail} bull={bull} />
       {detail.held && <p className="zb-hold"><strong>You hold this stock.</strong> It sits {z.inside || z.distance_pct === 0 ? 'inside' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`} a {dir} zone. This is context, not an order.</p>}
@@ -221,6 +242,7 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
   const detailRef = useRef<HTMLDivElement | null>(null);
   const [signals, setSignals] = useState<Signals | null>(null);
   const [signalsError, setSignalsError] = useState<string | null>(null);
+  const [book, setBook] = useState<Book | null>(null);
 
   /** A leader or an order flow tile opens that stock and brings its chart into view, since the chart sits further down the page. */
   const pickAndShow = useCallback((c: Card, direction: Dir) => {
@@ -288,6 +310,23 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
   }, [sel?.symbol, board?.built_at]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setSignals(null); }, [sel?.symbol]);
 
+  /** While the market is live, the open stock's bid/ask, book and last price are read every second (the feed socket writes them every second; this read
+   * touches only two stored rows and spends no Dhan request). */
+  useEffect(() => {
+    setBook(null);
+    if (!sel || !live) return undefined;
+    let active = true;
+    let busy = false;
+    const read = () => {
+      if (busy) return;
+      busy = true;
+      apiRequest<Book>(`/zone-board/stocks/${encodeURIComponent(sel.symbol)}/book`).then((b) => { if (active) setBook(b); }).catch(() => { /* a missed read keeps the last one; the next second tries again */ }).finally(() => { busy = false; });
+    };
+    read();
+    const id = window.setInterval(read, 1_000);
+    return () => { active = false; window.clearInterval(id); };
+  }, [sel?.symbol, live]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const rank = useMemo(() => {
     if (!board || !sel) return null;
     const list = sel.direction === 'bullish' ? board.bullish : board.bearish;
@@ -339,7 +378,7 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
                   <Column dir="bearish" cards={[...board.bearish, ...bearMore]} total={board.bearish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} onShowNext={() => void showNext('bearish')} />
                 </div>
                 <div className="zb-detail-wrap" ref={detailRef}>
-                  {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument && ((id) => onOpenInstrument(id, { universe, showUntradeable, sel }))} detail={detail} dir={sel.direction} rank={rank} signals={signals && signals.symbol === detail.symbol ? signals : null} signalsError={signalsError} builtAt={board.built_at} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
+                  {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument && ((id) => onOpenInstrument(id, { universe, showUntradeable, sel }))} detail={detail} dir={sel.direction} rank={rank} signals={signals && signals.symbol === detail.symbol ? signals : null} signalsError={signalsError} builtAt={board.built_at} book={book} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
                 </div>
               </div>
               <section className="zb-panel" aria-label="Hidden by data checks">
@@ -363,8 +402,8 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
                     <tr><td>Futures open interest</td><td>Dhan daily futures candles (near-month series), topped up nightly. Latest stored day: {board.coverage.oi_latest ? sessionLabel(board.coverage.oi_latest) : '—'}. The one-day change is hidden when it is large enough to be a contract roll, and OI older than 3 days is hidden, because an old figure would read as current positioning.</td></tr>
                     <tr><td>Option chain</td><td>Dhan option chain snapshots for the stocks on the board, read every few minutes in the session. Walls, max pain and the options signal say when the chain they use was read, and grey out when it is older than 15 minutes.</td></tr>
                     <tr><td>Intraday futures OI</td><td>Dhan 1-minute futures candles (near-month), read during the session, give the futures build-up on 5-minute, 15-minute and 1-hour candles. Where none is stored the build-up is left blank.</td></tr>
-                    <tr><td>Live price and volume</td><td>Last traded price and the day's volume from Dhan's live market feed socket, updated every few seconds without using the data request limits. Latest packet: {board.coverage.live_latest ? new Date(board.coverage.live_latest).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'}. When the feed is more than 2 minutes old, the price is the last 1-minute candle's close and says so. Zones are still built from Dhan's own 1-minute candles.</td></tr>
-                    <tr><td>Bid and ask</td><td>Best bid and ask with their quantities, and the total buy and sell quantity waiting in the order book, from the Dhan quote, read with each live refresh. Latest read: {board.coverage.depth_latest ? new Date(board.coverage.depth_latest).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}. A read older than 10 minutes shows its time. Where no read is stored, the leaders' buy share is an estimate from candles and says so.</td></tr>
+                    <tr><td>Live price and volume</td><td>Last traded price and the day's volume from Dhan's live market feed socket, saved every second without using any of Dhan's data request limits. Latest packet: {board.coverage.live_latest ? new Date(board.coverage.live_latest).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'}. The open stock's panel reads it every second. When the feed is more than 2 minutes old, the price is the last 1-minute candle's close and says so. Zones are still built from Dhan's own 1-minute candles.</td></tr>
+                    <tr><td>Bid and ask</td><td>Best bid and ask with their quantities, the five best levels with their order counts, and the total buy and sell quantity waiting in the order book, from the same live feed socket in Full mode, saved every second. The open stock's panel reads it every second. If the feed is down, a Dhan quote request every 2 minutes fills in (best level only). Latest read: {board.coverage.depth_latest ? new Date(board.coverage.depth_latest).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'}. A read older than 10 minutes shows its time. Where no read is stored, the leaders' buy share is an estimate from candles and says so.</td></tr>
                   </tbody>
                 </table></div>
               </section>

@@ -136,6 +136,14 @@ def stock_chart(symbol: str, tf: Literal["5m", "15m", "1h", "1d"] = Query(defaul
     return {"label": zb.DISCLAIMER, **zch.chart(db, sym, tf, direction, z["zone_time"] if z else None)}
 
 
+@router.get("/stocks/{symbol}/book")
+def stock_book(symbol: str, active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """The newest bid/ask (five levels when the live feed is up) and last price for one stock, for the stock panel's once-a-second refresh. Two primary-key reads;
+    no provider call. Absent fields mean nothing was received (never zero)."""
+    sym = symbol.upper()
+    return {"label": zb.DISCLAIMER, "symbol": sym, "depth": zc.depth(db, [sym]).get(sym), "live": zc.live(db, [sym]).get(sym)}
+
+
 @router.get("/stocks/{symbol}/signals")
 def stock_signals(symbol: str, active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     """Option walls (nearest expiry), the eight-signal radar, the six-signal score, conviction and the expected range for one stock."""

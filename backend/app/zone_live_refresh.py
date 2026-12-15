@@ -210,10 +210,16 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
         shown_ids = _ids(db, sorted(board["stocks"]), board)
     _tail_offset = next_offset
     depth: int | str
-    try:
-        depth = capture_depth(user_id, shown_ids)          # one request for every shown stock, before the candles, so it is never held back by a slow pass
-    except Exception as error:  # noqa: BLE001 - bid/ask is extra; the candles and the board rebuild still go ahead
-        depth = f"failed: {type(error).__name__}"
+    from app.zone_feed import feed_current
+    with Session(engine) as db:
+        streamed = feed_current(db, now)
+    if streamed:
+        depth = "live feed"                                 # the feed socket already writes bid/ask every second: no quote request is spent
+    else:
+        try:
+            depth = capture_depth(user_id, shown_ids)      # fallback while the feed is down: one request for every shown stock, before the candles
+        except Exception as error:  # noqa: BLE001 - bid/ask is extra; the candles and the board rebuild still go ahead
+            depth = f"failed: {type(error).__name__}"
     start, end = window(now, first_of_day)
     day_start, _ = window(now, True)
     starts = {iid: day_start for iid in tail}               # a tail stock is visited every few passes: ask from the open so nothing is missed (one request either way)
