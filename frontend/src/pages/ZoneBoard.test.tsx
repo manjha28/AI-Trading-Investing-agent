@@ -45,7 +45,8 @@ const board = (o: Partial<Board> = {}): Board => ({
 const detail = (symbol: string, direction: 'bullish' | 'bearish'): Detail => ({
   label: 'x', state: board().state, params: board().params, symbol, instrument_id: `id-${symbol}`, name: `${symbol} Ltd`, sector: 'Industrials', fno: true, held: symbol === 'AAA', last: '101.50', day_open: '99.50', change_pct: 1.25, vwap_last: '100.80',
   live_zones: { [direction]: zone(direction) }, context: { delivery: { pct: '72.3', day: '2026-12-02', current: true, prior_avg: '50.0', prior_n: 8 }, oi: null,
-    depth: symbol === 'AAA' ? { bid: '101.45', bid_qty: 1200, ask: '101.55', ask_qty: 800, total_buy_qty: 30000, total_sell_qty: 10000, buy_share: 0.75, spread_pct: 0.099, captured_at: '2026-12-02T09:50:00+00:00', current: false } : null }, session_date: '2026-12-02',
+    depth: symbol === 'AAA' ? { bid: '101.45', bid_qty: 1200, ask: '101.55', ask_qty: 800, total_buy_qty: 30000, total_sell_qty: 10000, buy_share: 0.75, spread_pct: 0.099, captured_at: '2026-12-02T09:50:00+00:00', current: false } : null,
+    live: symbol === 'AAA' ? { last_price: '101.60', last_trade_at: '2026-12-02T09:54:30+00:00', day_open: '100.00', day_high: '102.00', day_low: '99.50', day_volume: 2345678, received_at: '2026-12-02T09:54:31+00:00', current: true } : null }, session_date: '2026-12-02',
   candles: Array.from({ length: 30 }, (_, i) => ({ t: `2026-12-02T0${3 + Math.floor((45 + 5 * i) / 60)}:${String((45 + 5 * i) % 60).padStart(2, '0')}:00+00:00`, o: '100.00', h: '101.00', l: '99.50', c: i % 2 ? '100.40' : '100.10', v: 1000 })),
   vwap: Array(30).fill('100.20'), zones: [zone(direction)], levels: { resistance: [{ price: '104.00', kind: 'swing high' }], support: [{ price: '98.50', kind: 'swing low' }] }, profile, zero_volume_share: 0,
 });
@@ -117,6 +118,8 @@ describe('ZoneBoardPage', () => {
     expect(dd('Futures OI')).toBe('—');                                                              // OI unknown for the selected stock: a dash, never zero
     expect(dd('Bid / ask')).toBe('101.45 × 1,200 / 101.55 × 800 · spread 0.10% (as of 03:20 pm)');  // an old read is dated, never passed off as current
     expect(dd('Order book')).toBe('30,000 buy vs 10,000 sell · 75% buy (as of 03:20 pm)');
+    expect(dd('Price')).toBe('101.60 INR · live, last trade 03:24 pm');                     // the live feed's price while it is current
+    expect(dd('Day volume')).toBe('23,45,678 shares');
     expect(screen.getAllByText(/Delivery 72.3%/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/^OI /)).toBeNull();                                                 // a card's OI chip is hidden when the figure is older than 3 days
     expect(screen.getByText(/Latest stored day: 04 Nov 2026/)).toBeTruthy();

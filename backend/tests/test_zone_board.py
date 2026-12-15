@@ -704,3 +704,50 @@ def test_dhan_ticker_wins_over_another_security_whose_name_reads_the_same(monkey
     monkeypatch.setattr(DhanAdapter, "_scrip_master", classmethod(lambda _cls: rows))
     assert DhanAdapter().find_verified_equity_mapping("RELIANCE", "NSE") == ("2885", "NSE_EQ")
     assert DhanAdapter().find_verified_equity_mapping("RELIANCE INDUSTRIES", "NSE") == ("2885", "NSE_EQ")   # a name nobody else uses still resolves
+
+
+def test_live_feed_quotes_are_stored_and_shown_with_their_age(engine, monkeypatch):
+    import asyncio
+    from app import db as app_db
+    from app import zone_feed as zf
+    from app.market_data import HistoricalBar
+    from app.services import zone_context as zc
+    with Session(engine) as db:
+        inst = add_instrument(db, "LIVECO")
+        iid = str(inst.id)
+    traded = datetime(2026, 12, 15, 8, 20, 5, tzinfo=timezone.utc)
+    bar = HistoricalBar(timestamp=traded, open=Decimal("100"), high=Decimal("103.5"), low=Decimal("99"), close=Decimal("102.35"), volume=Decimal("1234567"))
+
+    class FakeAdapter:
+        async def stream_watchlist_market_quotes(self, token, tokens, subs, updates, status):
+            assert subs == {iid: ("NSE_EQ", "11111")}
+            await status("connecting")
+            yield iid, "previous_close", Decimal("99.5")          # a three-part item is not a quote
+            yield iid, bar
+
+    monkeypatch.setattr(app_db, "engine", engine)
+    monkeypatch.setattr(zf, "_dhan", lambda db: (FakeAdapter(), "token", {"client_id": "c"}))
+    monkeypatch.setattr(zf, "subscriptions", lambda db: {iid: ("NSE_EQ", "11111")})
+    monkeypatch.setattr("app.zone_live_refresh.in_session", lambda now: True)
+    stats = asyncio.run(zf.run_session())
+    assert stats["quotes"] == 1 and stats["stored"] == 1
+    with Session(engine) as db:
+        got = zc.live(db, ["liveco"], now=datetime.now(timezone.utc))["LIVECO"]
+        assert got["last_price"] == "102.35" and got["day_volume"] == 1234567 and got["day_high"] == "103.50" and got["current"] is True
+        old = zc.live(db, ["LIVECO"], now=datetime.now(timezone.utc) + timedelta(minutes=5))["LIVECO"]
+        assert old["current"] is False                                                       # an old packet is shown dated, never as live
+        assert zc.attach(db, ["LIVECO"], None, set())["LIVECO"]["live"]["last_price"] == "102.35"
+
+
+def test_live_feed_subscribes_one_mapped_row_per_board_stock(engine, monkeypatch):
+    from app.models import InstrumentProviderIdentifier
+    from app import zone_feed as zf
+    with Session(engine) as db:
+        a, b = add_instrument(db, "AAA"), add_instrument(db, "BBB")
+        db.add(InstrumentProviderIdentifier(instrument_id=a.id, provider="dhan", provider_instrument_id="101|NSE_EQ", provider_symbol="AAA", is_verified=True,
+                                            last_seen_at=datetime(2026, 12, 15, tzinfo=timezone.utc)))
+        db.add(InstrumentProviderIdentifier(instrument_id=b.id, provider="dhan", provider_instrument_id="bad", provider_symbol="BBB", is_verified=True,
+                                            last_seen_at=datetime(2026, 12, 15, tzinfo=timezone.utc)))
+        db.commit()
+        monkeypatch.setattr(zb, "get_board", lambda db: {"stocks": {"AAA": {"instrument_id": str(a.id)}}, "hidden": [{"symbol": "BBB"}]})
+        assert zf.subscriptions(db) == {str(a.id): ("NSE_EQ", "101")}                     # a mapping that is not "security id|segment" is skipped

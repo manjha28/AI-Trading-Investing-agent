@@ -97,7 +97,8 @@ def board(universe: Universe = Query(default="all"), show_untradeable: bool = Qu
         "coverage": {"stocks_shown": len(stocks), "stocks_hidden": len(b["hidden"]), "sector_known_share": round(known / len(stocks), 3) if stocks else None,
                      "volume_note": "Volume at price is built from 1-minute bars (an approximation).",
                      "delivery_latest": (lambda r: r.isoformat() if r else None)(db.scalar(select(func.max(zc.DeliveryPercentage.session_date)))), "oi_latest": (lambda r: r.isoformat() if r else None)(zc.newest_oi_day(db)),
-                     "depth_latest": (lambda r: r.isoformat() if r else None)(db.scalar(select(func.max(zc.QuoteDepth.captured_at))))},
+                     "depth_latest": (lambda r: r.isoformat() if r else None)(db.scalar(select(func.max(zc.QuoteDepth.captured_at)))),
+                     "live_latest": (lambda r: r.isoformat() if r else None)(db.scalar(select(func.max(zc.LiveQuote.received_at))))},
     }
 
 

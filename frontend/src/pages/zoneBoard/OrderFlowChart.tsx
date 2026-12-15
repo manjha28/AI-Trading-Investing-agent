@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Board, Card } from './types';
-import { BUILD_UP_LABEL, buildUpOf, cssVar, groupIN, oiUsable, reducedMotion, signed } from './types';
+import { BUILD_UP_LABEL, buildUpOf, cssVar, groupIN, oiUsable, reducedMotion, shownPrice, signed } from './types';
 import { useFrameLoop, useThemeTick } from './motion';
 
 /* Order flow, as on Tredye: every stock's move through the day as one thin line, with dots moving along it, into the ranked
@@ -48,12 +48,12 @@ function TileBody({ t, session }: { t: Tile; session: string | null }) {
       return { u, d };
     }).reverse();
     const mx = Math.max(1, ...rows.map((r) => r.u + r.d));
-    extra = <><span className="zb-vap" aria-hidden="true">{rows.map((r, i) => <i key={i} style={{ width: `${((r.u + r.d) / mx) * 78}%` }}><b className="up" style={{ width: `${(r.u / Math.max(1, r.u + r.d)) * 100}%` }} /><b className="dn" style={{ width: `${(r.d / Math.max(1, r.u + r.d)) * 100}%` }} /></i>)}</span><span className="zb-px">₹{groupIN(c.last)}</span></>;
+    extra = <><span className="zb-vap" aria-hidden="true">{rows.map((r, i) => <i key={i} style={{ width: `${((r.u + r.d) / mx) * 78}%` }}><b className="up" style={{ width: `${(r.u / Math.max(1, r.u + r.d)) * 100}%` }} /><b className="dn" style={{ width: `${(r.d / Math.max(1, r.u + r.d)) * 100}%` }} /></i>)}</span><span className="zb-px">₹{groupIN(shownPrice(c))}</span></>;
   } else if (t.col === 2) {
     extra = <span className={`zb-oi ${bu ?? 'NA'}`}>{!c.fno ? 'Not in F&O' : bu ? `${BUILD_UP_LABEL[bu]} ${signed(oi?.change_pct, 1)}` : 'OI —'}</span>;
   } else if (t.col === 3) {
     const ck = c.zone.checks ?? [];
-    extra = <><span className="zb-mini">₹{groupIN(c.last)}</span><span className="zb-tdots">{ck.map((k) => <i key={k.key} className={k.pass === true ? 'y' : k.pass === null ? 'u' : ''} title={`${k.label}: ${k.pass === true ? 'passed' : k.pass === null ? 'unknown' : 'not passed'}`} />)}<span>{c.zone.passed ?? 0} of 5</span></span></>;
+    extra = <><span className="zb-mini">₹{groupIN(shownPrice(c))}</span><span className="zb-tdots">{ck.map((k) => <i key={k.key} className={k.pass === true ? 'y' : k.pass === null ? 'u' : ''} title={`${k.label}: ${k.pass === true ? 'passed' : k.pass === null ? 'unknown' : 'not passed'}`} />)}<span>{c.zone.passed ?? 0} of 5</span></span></>;
   }
   return (
     <>
@@ -325,7 +325,7 @@ export function Leaders({ board, bull, bear, session, selected, onPick }: { boar
           const up = dir === 'bullish', mv = moveOf(c), oi = c.context?.oi, oiOk = c.fno && oiUsable(oi, session), bu = oiOk ? buildUpOf(mv, oi?.change_pct) : null;
           return (
             <button key={`${dir}:${c.symbol}`} type="button" className={`zb-hero ${up ? 'bull' : 'bear'}${selected === c.symbol ? ' sel' : ''}`} style={{ animationDelay: `${i * 0.07}s` }} onClick={() => onPick(c, dir)}>
-              <span className="zb-hh"><span className="zb-av" aria-hidden="true">{c.symbol.slice(0, 2)}</span><span className="zb-hnm"><b>{c.symbol}</b><span>{c.sector ?? 'Unclassified'} · ₹{groupIN(c.last)}</span></span><span className={`zb-pill ${up ? 'bullish' : 'bearish'}`}>{up ? 'BULLISH' : 'BEARISH'}</span></span>
+              <span className="zb-hh"><span className="zb-av" aria-hidden="true">{c.symbol.slice(0, 2)}</span><span className="zb-hnm"><b>{c.symbol}</b><span>{c.sector ?? 'Unclassified'} · ₹{groupIN(shownPrice(c))}</span></span><span className={`zb-pill ${up ? 'bullish' : 'bearish'}`}>{up ? 'BULLISH' : 'BEARISH'}</span></span>
               <span className="zb-hrow"><Ring v={c.flow_strength ?? null} up={up} /><span className="zb-hinfo"><span className={`zb-hbig ${(mv ?? 0) >= 0 ? 'pos' : 'neg'}`}>{signed(mv)}</span>
                 <span className="zb-mini">Rank {rank} · {c.zone.passed ?? 0} of 5 zone checks · {c.context?.depth?.current && c.context.depth.buy_share !== null ? `order book ${Math.round(c.context.depth.buy_share * 100)}% buy` : `buy share about ${c.buy_share === null || c.buy_share === undefined ? '—' : `${Math.round(c.buy_share)}%`} (estimate)`}</span>
                 <span className={`zb-oi ${bu ?? 'NA'}`}>{!c.fno ? 'Not in F&O' : bu ? `${BUILD_UP_LABEL[bu]} · OI ${signed(oi?.change_pct, 1)}` : 'OI —'}</span></span></span>

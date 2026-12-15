@@ -15,7 +15,10 @@ export type Delivery = { pct: string; day: string; current: boolean; prior_avg: 
 export type OpenInterest = { oi: number; day: string; current: boolean; change_pct: number | null; note: string | null };
 export type Depth = { bid: string | null; bid_qty: number | null; ask: string | null; ask_qty: number | null; total_buy_qty: number | null; total_sell_qty: number | null;
   buy_share: number | null; spread_pct: number | null; captured_at: string; current: boolean };
-export type Context = { delivery: Delivery | null; oi: OpenInterest | null; depth?: Depth | null };
+export type Live = { last_price: string | null; last_trade_at: string; day_open: string | null; day_high: string | null; day_low: string | null; day_volume: number | null; received_at: string; current: boolean };
+export type Context = { delivery: Delivery | null; oi: OpenInterest | null; depth?: Depth | null; live?: Live | null };
+/** The price to show: the live feed's last traded price while it is current, otherwise the last completed 1-minute candle's close. */
+export const shownPrice = (c: { last: string; context?: Context | null }): string => (c.context?.live?.current && c.context.live.last_price ? c.context.live.last_price : c.last);
 export type Card = { symbol: string; instrument_id: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; day_change_pct?: number | null; prev_close?: string | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null;
   buy_share?: number | null; vwap_gap_pct?: number | null; flow_strength?: number | null };
 export type Feed = 'live' | 'behind' | 'closed' | 'none';
@@ -41,7 +44,7 @@ export type Board = {
   bearish: Card[]; bearish_total: number; bearish_untradeable_hidden: number; bearish_offset: number; show_untradeable: boolean;
   grid: string[]; paths: { symbol: string; p: (number | null)[] }[];
   hidden: { total: number; by_reason: Record<string, number>; examples: Hidden[] };
-  coverage: { stocks_shown: number; stocks_hidden: number; sector_known_share: number | null; volume_note: string; delivery_latest: string | null; oi_latest: string | null; depth_latest?: string | null };
+  coverage: { stocks_shown: number; stocks_hidden: number; sector_known_share: number | null; volume_note: string; delivery_latest: string | null; oi_latest: string | null; depth_latest?: string | null; live_latest?: string | null };
 };
 export type Tf = '5m' | '15m' | '1h' | '1d';
 export type BuildUp = 'LB' | 'SC' | 'SB' | 'LU';

@@ -6,6 +6,7 @@ import { Leaders, OrderFlow } from './zoneBoard/OrderFlowChart';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
 import type { Board, Card, Depth, Detail, Signals, Universe, Zone } from './zoneBoard/types';
 import { deliveryText, deliveryVsAvg, groupIN, num, oiText, oiUsable, reducedMotion, signed } from './zoneBoard/types';
+import type { Live } from './zoneBoard/types';
 import './zoneBoard/zoneBoard.css';
 
 type Dir = 'bullish' | 'bearish';
@@ -134,6 +135,14 @@ function bidAskText(d: Depth | null | undefined): string {
   const spread = d.spread_pct === null ? '' : ` · spread ${d.spread_pct.toFixed(2)}%`;
   return `${side(d.bid, d.bid_qty)} / ${side(d.ask, d.ask_qty)}${spread}${d.current ? '' : ` (as of ${clock(d.captured_at)})`}`;
 }
+function priceText(last: string, lv: Live | null | undefined): string {
+  if (lv?.current && lv.last_price) return `${groupIN(lv.last_price)} INR · live, last trade ${clock(lv.last_trade_at)}`;
+  return `${groupIN(last)} INR · last 1-minute candle`;
+}
+function dayVolumeText(lv: Live | null | undefined): string {
+  if (!lv || lv.day_volume === null) return '—';
+  return `${qtyIN(lv.day_volume)} shares${lv.current ? '' : ` (as of ${clock(lv.received_at)})`}`;
+}
 function bookText(d: Depth | null | undefined): string {
   if (!d || d.total_buy_qty === null || d.total_sell_qty === null) return '—';
   const share = d.buy_share === null ? '' : ` · ${Math.round(d.buy_share * 100)}% buy`;
@@ -151,7 +160,7 @@ function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, 
   const oiShown = !detail.fno ? 'Not an F&O stock' : oiUsable(oi, session) ? oiText(oi) : oi ? `— (last stored ${oiText(oi).split(' · ').pop()})` : '—';
   const where = z.inside || z.distance_pct === 0 ? 'inside zone' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`;
   const stats: [string, React.ReactNode][] = [
-    ['Price', `${groupIN(detail.last)} INR`],
+    ['Price', priceText(detail.last, detail.context?.live)], ['Day volume', dayVolumeText(detail.context?.live)],
     ['Day', detail.day_change_pct != null ? `${signed(detail.day_change_pct)} (vs prev close ${groupIN(detail.prev_close)})` : 'Previous close unknown'],
     ['From open', signed(detail.change_pct)],
     ['Zone', `${groupIN(z.lo)} – ${groupIN(z.hi)}`], ['Distance', where],
@@ -250,7 +259,7 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
   const live = board?.state.feed === 'live';
   useEffect(() => {
     if (!live) return undefined;
-    const id = window.setInterval(() => { void load(true); }, 60_000);
+    const id = window.setInterval(() => { void load(true); }, 15_000);      // prices come from the live feed socket, so a short poll shows them within seconds
     return () => window.clearInterval(id);
   }, [live, load]);
 
@@ -354,6 +363,7 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
                     <tr><td>Futures open interest</td><td>Dhan daily futures candles (near-month series), topped up nightly. Latest stored day: {board.coverage.oi_latest ? sessionLabel(board.coverage.oi_latest) : '—'}. The one-day change is hidden when it is large enough to be a contract roll, and OI older than 3 days is hidden, because an old figure would read as current positioning.</td></tr>
                     <tr><td>Option chain</td><td>Dhan option chain snapshots for the stocks on the board, read every few minutes in the session. Walls, max pain and the options signal say when the chain they use was read, and grey out when it is older than 15 minutes.</td></tr>
                     <tr><td>Intraday futures OI</td><td>Dhan 1-minute futures candles (near-month), read during the session, give the futures build-up on 5-minute, 15-minute and 1-hour candles. Where none is stored the build-up is left blank.</td></tr>
+                    <tr><td>Live price and volume</td><td>Last traded price and the day's volume from Dhan's live market feed socket, updated every few seconds without using the data request limits. Latest packet: {board.coverage.live_latest ? new Date(board.coverage.live_latest).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'}. When the feed is more than 2 minutes old, the price is the last 1-minute candle's close and says so. Zones are still built from Dhan's own 1-minute candles.</td></tr>
                     <tr><td>Bid and ask</td><td>Best bid and ask with their quantities, and the total buy and sell quantity waiting in the order book, from the Dhan quote, read with each live refresh. Latest read: {board.coverage.depth_latest ? new Date(board.coverage.depth_latest).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}. A read older than 10 minutes shows its time. Where no read is stored, the leaders' buy share is an estimate from candles and says so.</td></tr>
                   </tbody>
                 </table></div>

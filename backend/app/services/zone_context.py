@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Instrument
 from app.models.delivery import DeliveryPercentage
+from app.models.live_quote import LiveQuote
 from app.models.quote_depth import QuoteDepth
 from app.models.derivatives import DerivativeContract, FuturesCandle1d
 
@@ -98,12 +99,36 @@ def depth(db: Session, symbols: list[str], now: datetime | None = None) -> dict[
     return out
 
 
+LIVE_FRESH_SECONDS = 120
+
+
+def live(db: Session, symbols: list[str], now: datetime | None = None) -> dict[str, dict[str, Any]]:
+    """{SYMBOL: last price, last trade time, the day's open/high/low and volume, received_at, current} from Dhan's live feed socket (live_quote_latest).
+    ``current`` is false when the newest packet is older than LIVE_FRESH_SECONDS (feed down, or after the close). Absent when nothing was received."""
+    if not symbols:
+        return {}
+    now = now or datetime.now(timezone.utc)
+    out: dict[str, dict[str, Any]] = {}
+    for sym, q in db.execute(select(Instrument.symbol, LiveQuote).join(LiveQuote, LiveQuote.instrument_id == Instrument.id)
+                             .where(Instrument.symbol.in_([s.upper() for s in symbols]), Instrument.instrument_kind == "stock")).all():
+        at = q.received_at if q.received_at.tzinfo else q.received_at.replace(tzinfo=timezone.utc)
+        traded = q.last_trade_at if q.last_trade_at.tzinfo else q.last_trade_at.replace(tzinfo=timezone.utc)
+        prev = out.get(sym.upper())
+        if prev is not None and prev["received_at"] >= at.isoformat():
+            continue
+        out[sym.upper()] = {"last_price": _px(q.last_price), "last_trade_at": traded.isoformat(), "day_open": _px(q.day_open), "day_high": _px(q.day_high),
+                            "day_low": _px(q.day_low), "day_volume": q.day_volume, "received_at": at.isoformat(),
+                            "current": now - at <= timedelta(seconds=LIVE_FRESH_SECONDS)}
+    return out
+
+
 def attach(db: Session, symbols: list[str], session: date | None, fno: set[str]) -> dict[str, dict[str, Any]]:
-    """{symbol: {"delivery": ..|None, "oi": ..|None, "depth": ..|None}} for the given symbols; OI only for F&O stocks."""
+    """{symbol: {"delivery": ..|None, "oi": ..|None, "depth": ..|None, "live": ..|None}} for the given symbols; OI only for F&O stocks."""
     d = delivery(db, symbols, session)
     o = open_interest(db, [s for s in symbols if s.upper() in fno], session)
     q = depth(db, symbols)
-    return {s: {"delivery": d.get(s.upper()), "oi": o.get(s.upper()), "depth": q.get(s.upper())} for s in symbols}
+    lv = live(db, symbols)
+    return {s: {"delivery": d.get(s.upper()), "oi": o.get(s.upper()), "depth": q.get(s.upper()), "live": lv.get(s.upper())} for s in symbols}
 
 
 def newest_oi_day(db: Session) -> date | None:
