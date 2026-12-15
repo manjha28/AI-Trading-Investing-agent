@@ -19,7 +19,7 @@ from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session, defer
 
 from app.config import settings
-from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
+from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot, IpoVerdictRecord
 from app.research.ipo import DISCLAIMER, ai as AI, allotment, bidphase as BP, documents as D, extract as EX, quality as QL, model as M, notes as N, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
 from app.research.ipo.config import DEFAULT, IpoConfig
 from app.services.nse_data import NseBlocked, NseDocumentUnavailable, PoliteNse
@@ -887,6 +887,7 @@ def dataset(db: Session) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     pairs = list(db.execute(select(IpoIssue, IpoOutcome).join(IpoOutcome, IpoOutcome.issue_id == IpoIssue.id).where(IpoIssue.board == "mainboard")))
     finals = latest_snapshots(db, [i.id for i, _ in pairs], final_only=True)
+    records = {r.issue_id: r for r in db.scalars(select(IpoVerdictRecord))}
     nifty: dict[Any, float | None] = {}
     for issue, out in pairs:
         if not outcome_ok(out, issue):
@@ -901,6 +902,9 @@ def dataset(db: Session) -> pd.DataFrame:
         if snap is None:
             continue
         feats = issue_features(db, issue, snap, nifty=nifty)
+        rec = records.get(issue.id)
+        if rec is not None and rec.layer_points is not None:
+            feats["layer_points"] = float(rec.layer_points)          # what our other layers said before listing (track.py)
         listed_on = out.listing_date or issue.listing_date or issue.close_date
         if listed_on is None:
             continue
@@ -1015,6 +1019,8 @@ def verdict_for(db: Session, issue: IpoIssue, doc: dict[str, Any] | None, *, now
     sc = None
     if snap is not None:
         feats = issue_features(db, issue, snap, analysis=analysis, nifty=nifty)
+        pts = V.other_points(layers)
+        feats["layer_points"] = pts if pts is not None else float("nan")
         rule = M.rule_score(pd.DataFrame([feats]), cfg)[0]
         out["rule"] = {"passes": bool(rule), "text": f"Simple rule (QIB at least {cfg.rule.min_qib_times:g}x and total at least {cfg.rule.min_total_times:g}x): "
                        + ("passes" if rule else "does not pass")}
@@ -1043,9 +1049,12 @@ def _outcome_view(out_row: IpoOutcome | None, issue: IpoIssue) -> dict[str, Any]
         return None
     if not outcome_ok(out_row, issue):
         return {"gain_open_pct": None, "gain_close_pct": None, "withdrawn": False, "day30_close": None, "listing_close": None, "listing_open": None,
-                "checked": False, "note": "Not yet checked against NSE's prices for the listing day (the stored daily prices are adjusted for later splits and bonuses)."}
+                "checked": False, "note": "Not yet checked against NSE's prices for the listing day (the stored daily prices are adjusted for later splits and bonuses).",
+                "last_close": None, "last_close_date": None, "gain_last_pct": None}
     return {"gain_open_pct": out_row.gain_open_pct, "gain_close_pct": out_row.gain_close_pct, "withdrawn": out_row.withdrawn,
-            "day30_close": _f(out_row.day30_close), "listing_close": _f(out_row.listing_close), "listing_open": _f(out_row.listing_open), "checked": True, "note": None}
+            "day30_close": _f(out_row.day30_close), "listing_close": _f(out_row.listing_close), "listing_open": _f(out_row.listing_open), "checked": True, "note": None,
+            "last_close": _f(out_row.last_close), "last_close_date": out_row.last_close_date.isoformat() if out_row.last_close_date else None,
+            "gain_last_pct": out_row.gain_last_pct}
 
 
 def _card(issue: IpoIssue, *, snap: IpoSubscriptionSnapshot | None, flags: list[dict[str, Any]] | None, outcome: IpoOutcome | None,
@@ -1113,9 +1122,13 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
         groups[g] = [_card(i, snap=snaps.get(i.id), flags=flags.get(i.id), outcome=outs.get(i.id),
                            verdict=verdict_for(db, i, doc, now=now, snap=snaps.get(i.id), nifty=nifty, mood=mood, pool=pool) if g in {"open", "upcoming", "sme"} else None)
                      for i in issues]
+    from app.research.ipo import track as TRK
+    every_record = list(db.scalars(select(IpoVerdictRecord)))              # a few hundred rows: one read for the cards and the track record
+    recs = {r.issue_id: r for r in every_record}
     for card, i in zip(groups["listed"], lists["listed"], strict=True):
         snap = snaps.get(i.id)
         card["bid_source"] = snap.source if snap else None
+        card["verdict_record"] = TRK.view(recs.get(i.id))
     states = document_states(db, [i.id for g in ("open", "upcoming", "sme") for i in lists[g] if i.id not in flags], now=now)
     for g in ("open", "upcoming", "sme"):
         for card, i in zip(groups[g], lists[g], strict=True):
@@ -1131,7 +1144,7 @@ def page(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
     drafts_total = db.scalar(select(func.count()).select_from(drafts.subquery())) or 0
     unread = db.scalar(select(func.count()).select_from(_pending_drafts().subquery())) or 0
     from app.research.ipo import forward as FWD
-    return {"groups": groups, "model": {**model_card(doc), "forward_test": FWD.summary(db)},
+    return {"groups": groups, "model": {**model_card(doc), "forward_test": FWD.summary(db), "verdict_track": TRK.summary(db, every_record)},
             "totals": {"drhp_filed": drafts_total, "listed": counts.get("listed", 0) + counts.get("withdrawn", 0), "upcoming_later": later, "drafts_unread": unread,
                        "upcoming_days": UPCOMING_DAYS, "sme": len(lists["sme"])},
             "market": mood,

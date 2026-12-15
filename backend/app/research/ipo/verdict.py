@@ -145,6 +145,15 @@ def model_layer(state: str, p_higher: float | None, cfg: IpoConfig = DEFAULT) ->
     return _layer("model", pts, f"Chance of listing higher {pct}% (counts +1 at {round(cfg.decision.apply_p * 100)}% or more, -1 below {round(cfg.layers.ml_skip_p * 100)}%).")
 
 
+def other_points(layers: list[dict[str, Any]]) -> float | None:
+    """The points of the counted layers other than the model, which the model takes as one input (it learns from the verdict record how far these points held
+    up). None while demand is unknown, as no verdict is given then."""
+    by = {x["key"]: x for x in layers}
+    if not by.get("demand") or by["demand"]["points"] is None:
+        return None
+    return float(sum(x["points"] for x in layers if x["counted"] and x["key"] != "model"))
+
+
 def combine(layers: list[dict[str, Any]], *, hard_skip: bool, red_flags: int, cfg: IpoConfig = DEFAULT) -> dict[str, Any]:
     """The verdict from the layers. No verdict while demand is unknown: bids are what a verdict needs first."""
     by = {x["key"]: x for x in layers}

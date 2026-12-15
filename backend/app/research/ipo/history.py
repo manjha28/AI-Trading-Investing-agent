@@ -3,7 +3,7 @@ Basis of Allotment notice), their offer document read by code, and the listing o
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 from uuid import UUID
 
@@ -149,6 +149,41 @@ def build(db: Session, c: PoliteNse, user_id: UUID | None, *, start_year: int, e
         stats["stopped"] = str(exc)
         log(f"stopped: {exc}. Run again later; everything fetched so far is kept.")
     return stats
+
+
+RECENT_LISTING_DAYS = 60          # NSE's past-issues list read each evening over this many days back
+
+
+def refresh_recent_listings(db: Session, c: PoliteNse, *, now: datetime | None = None, days: int = RECENT_LISTING_DAYS) -> dict[str, int]:
+    """Issues that listed lately, from NSE's past-issues list: their listing date and final issue price, so the evening pass marks them listed and stores their
+    listing prices. Without this an issue that listed after the history build never got a listing date and was shown nowhere once its bidding week had passed.
+    Every board is read (SME listings leave the SME tab once listed); a mainboard issue with no closing bids stored gets them from its issue page."""
+    now = now or datetime.now(timezone.utc)
+    today = SV.now_ist(now).date()
+    out = {"rows": 0, "listed": 0, "bids_added": 0}
+    for row in equity_rows(S.past(c, today - timedelta(days=days), today)):
+        try:
+            fields = P.issue_fields(row, "listed")
+        except P.FormatUnrecognised:
+            continue
+        fields["status"] = store.status_for(fields, "past", today)
+        issue = store.upsert_issue(db, fields, source="nse_past", raw=row, now=now)
+        db.commit()
+        out["rows"] += 1
+        if issue.status == "listed":
+            out["listed"] += 1
+        if issue.board == "mainboard" and store.latest_snapshot(db, issue.id, final_only=True) is None:
+            stats = {"documents_read": 0, "bids_found": 0, "bids_missing": 0}
+            try:
+                _one(db, c, issue, stats, read_documents=False, log=lambda _m: None, now=now)
+            except NseBlocked:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one issue's page never stops the others
+                db.rollback()
+                logger.info("ipo_recent_listing_bids_failed symbol=%s error_class=%s", issue.symbol, type(exc).__name__)
+                continue
+            out["bids_added"] += stats["bids_found"]
+    return out
 
 
 def _one(db: Session, c: PoliteNse, issue: IpoIssue, stats: dict[str, Any], *, read_documents: bool, log: Callable[[str], None], now: datetime) -> None:

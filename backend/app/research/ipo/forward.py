@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
-from app.models.ipo import IpoIssue, IpoMlForecast, IpoOutcome
+from app.models.ipo import IpoIssue, IpoMlForecast, IpoOutcome, IpoVerdictRecord
 from app.research.ipo import model as M
 
 MIN_SCORED_TO_TRUST = 30      # listings scored before the ML GMP is worth showing beside an issue; until then only the record is shown
@@ -45,7 +45,11 @@ def record(db: Session, *, now: datetime | None = None, doc: dict[str, Any] | No
         price = issue.issue_price or issue.price_high
         if snap is None or price is None:
             continue
-        sc = M.score(doc, SV.issue_features(db, issue, snap, nifty=nifty))
+        feats = SV.issue_features(db, issue, snap, nifty=nifty)
+        pts = db.scalar(select(IpoVerdictRecord.layer_points).where(IpoVerdictRecord.issue_id == issue.id))
+        if pts is not None:
+            feats["layer_points"] = float(pts)            # our other layers' points, as the model is trained on them
+        sc = M.score(doc, feats)
         if sc is None or sc.get("expected_gain_pct") is None:
             continue
         db.add(IpoMlForecast(issue_id=issue.id, made_at=now, bids_taken_at=snap.taken_at, model_version=doc.get("version"), model_state=doc.get("state") or "learning",

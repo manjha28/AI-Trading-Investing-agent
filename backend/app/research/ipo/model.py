@@ -24,10 +24,13 @@ SERVER_MODEL_PATH = Path(__file__).parents[2] / "services" / "var" / "ipo_model.
 
 SUBS = ("qib", "nii", "retail", "total")
 BASE_FEATURES = ("log_qib", "log_nii", "log_retail", "log_total", "log_size_cr", "nifty_30d_pct", "nii_split", "t3_listing", "anchor_40",
-                 "doc_red", "doc_amber", "doc_good", "rev_cagr_pct", "loss_latest", "issue_pe")
+                 "doc_red", "doc_amber", "doc_good", "rev_cagr_pct", "loss_latest", "issue_pe", "layer_points")
 MISSING_GROUPS = {"size_missing": ("log_size_cr",), "market_missing": ("nifty_30d_pct",), "doc_missing": ("doc_red", "doc_amber", "doc_good"),
-                  "fin_missing": ("rev_cagr_pct", "loss_latest", "issue_pe")}
+                  "fin_missing": ("rev_cagr_pct", "loss_latest", "issue_pe"), "verdict_missing": ("layer_points",)}
 FEATURES = BASE_FEATURES + tuple(MISSING_GROUPS)
+# The inputs of a model file saved before it listed its own features (model 0.1): such a file is read with exactly these.
+LEGACY_FEATURES = ("log_qib", "log_nii", "log_retail", "log_total", "log_size_cr", "nifty_30d_pct", "nii_split", "t3_listing", "anchor_40",
+                   "doc_red", "doc_amber", "doc_good", "rev_cagr_pct", "loss_latest", "issue_pe", "size_missing", "market_missing", "doc_missing", "fin_missing")
 
 
 def _log1p(v: Any) -> float:
@@ -54,6 +57,7 @@ def feature_row(*, categories: dict[str, Any], open_date: date | None, size_cr: 
     else:
         for k in ("doc_red", "doc_amber", "doc_good", "rev_cagr_pct", "loss_latest", "issue_pe"):
             row[k] = float("nan")
+    row["layer_points"] = float("nan")       # set by the caller from our verdict's other layers (service.verdict_for, track records)
     return row
 
 
@@ -86,7 +90,7 @@ def active_features(df: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> list[str]
     """The features known for enough training issues to learn from (config.ModelSettings.min_known_rows), with the missing flag of each group
     that keeps at least one of them. A feature almost never known in training (say, offer-document counts while past documents were not read)
     would otherwise get a weight from a handful of issues and swing every new issue that has it."""
-    base = [c for c in BASE_FEATURES if int(df[c].astype(float).notna().sum()) >= cfg.model.min_known_rows]
+    base = [c for c in BASE_FEATURES if c in df.columns and int(df[c].astype(float).notna().sum()) >= cfg.model.min_known_rows]
     groups = [g for g, cols in MISSING_GROUPS.items() if any(c in base for c in cols)]
     return base + groups
 
@@ -94,7 +98,7 @@ def active_features(df: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> list[str]
 def _medians(df: pd.DataFrame) -> dict[str, float]:
     out = {}
     for c in BASE_FEATURES:
-        m = df[c].astype(float).median()
+        m = df[c].astype(float).median() if c in df.columns else float("nan")
         out[c] = 0.0 if pd.isna(m) else float(m)
     return out
 
@@ -129,7 +133,7 @@ def fit(train: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> dict[str, Any]:
 def predict(params: dict[str, Any], df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     """Chance of listing higher and expected gain. Each input is held within max_z training standard deviations of its training mean, so an issue
     far outside what the model was trained on gets the edge of what it learned, not an extrapolated 0% or 100%."""
-    X = _prepared(df, params["medians"], params.get("features") or FEATURES)
+    X = _prepared(df, params["medians"], params.get("features") or LEGACY_FEATURES)
     mean, std = np.array(params["mean"]), np.array(params["std"])
     z = float(params.get("max_z") or C.DEFAULT.model.max_z)
     X = np.clip(X, mean - z * std, mean + z * std)
@@ -175,6 +179,9 @@ def walk_forward(df: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> dict[str, An
 def train(df: pd.DataFrame, cfg: C.IpoConfig = C.DEFAULT) -> dict[str, Any]:
     """The model document. ``df`` has the raw feature columns, 'y', 'gain_pct' and 'listed_on' (Timestamp); rows without bids are dropped here."""
     df = df[df.apply(has_bids, axis=1)].copy() if len(df) else df
+    for c in BASE_FEATURES:                   # a frame built before a feature existed has it as unknown
+        if c not in df.columns:
+            df[c] = float("nan")
     doc: dict[str, Any] = {"version": C.VERSION, "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "config": cfg.as_dict(), "features": list(FEATURES),
                            "rows": int(len(df)), "listed_higher": int(df["y"].sum()) if len(df) else 0}
     if len(df):
@@ -211,7 +218,7 @@ def score(doc: dict[str, Any] | None, row: dict[str, float]) -> dict[str, Any] |
     """{'p_higher', 'expected_gain_pct'} for one issue; None when there is no trained model or the issue has no bids yet."""
     if not doc or doc.get("state") not in {"learning", "passed"} or "model" not in doc or not has_bids(row):
         return None
-    p, g = predict(doc["model"], pd.DataFrame([row]))
+    p, g = predict(doc["model"], pd.DataFrame([{"layer_points": float("nan"), **row}]))
     lo, hi = C.DEFAULT.model.gain_clip
     return {"p_higher": round(float(p[0]), 3), "expected_gain_pct": round(float(np.clip(g[0], lo, hi)), 1)}
 

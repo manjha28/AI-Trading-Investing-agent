@@ -1,5 +1,5 @@
 """The IPO watch loop (IPO_WATCH_ENABLED and IPO_NSE_ENABLED): a reading of the category bids every 30 minutes from 9:30 to 17:45 IST on bidding days, and once each
-evening (after 20:00 IST) the calendar, new drafts, documents, closing bids, listing outcomes and the ML GMP forward test. Every 3 hours on any day (and soon after a restart) the issue pages of
+evening (after 20:00 IST) the calendar, recent listings, new drafts, documents, closing bids, listing outcomes, our verdict record, the gain to the last close and the ML GMP forward test. Every 3 hours on any day (and soon after a restart) the issue pages of
 open and upcoming issues: bid lot, issue size, offer documents and NSE's latest category bids, so a weekend or a restart never leaves the open issues empty; then
 their offer documents in order (open issues, just-closed, upcoming; a failed read is tried again after 12 hours), and only then a few unread drafts (DRHPs). Leader-only (one replica), polite to NSE, and it never stops the app."""
 from __future__ import annotations
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import engine
 from app.models import User
-from app.research.ipo import forward as FWD, history, service as SV, sources as S
+from app.research.ipo import forward as FWD, history, service as SV, sources as S, track as TRK
 from app.services.nse_data import NseBlocked
 
 logger = logging.getLogger(__name__)
@@ -25,6 +25,7 @@ DETAILS_EVERY = 3 * 3600          # the issue pages of open and upcoming issues 
 LIVE_DOCS_EACH_CHECK = 6          # offer documents of open, then just-closed, then upcoming issues, read at each check before any draft
 DRAFTS_EACH_CHECK = 2             # unread drafts (DRHPs) read at each 3-hourly check, newest filing first, after the open issues' documents
 DRAFTS_EACH_EVENING = 4
+REBUILD_EACH_EVENING = 150        # past listings given a rebuilt verdict record each evening, newest first, until all have one
 
 
 def _owner_id(db: Any) -> Any:
@@ -67,6 +68,13 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
                 if _state.get("drafts_day") != local.date():
                     out["drafts"] = history.refresh_drafts(db, c, now=now)
                     _state["drafts_day"] = local.date()
+                try:                                                  # recent listings first, so they are marked listed and their listing prices stored
+                    out["recent_listings"] = history.refresh_recent_listings(db, c, now=now)
+                except NseBlocked:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    db.rollback()
+                    out["recent_listings_failed"] = type(exc).__name__
                 out["listed"] = SV.mark_listed(db, now=now)
                 out["closing_bids"] = SV.snapshot_open(db, c, now=now)
                 out["details"] = SV.refresh_open_details(db, c, now=now)
@@ -75,6 +83,15 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
                 owner = _owner_id(db)
                 if owner is not None:
                     out["outcomes"] = SV.record_outcomes(db, owner, now=now, nse=c)
+                try:                                                  # our verdicts kept before listing and scored after, then the gain to the last close
+                    out["verdicts"] = {"kept": TRK.record(db, now=now), "rebuilt": TRK.rebuild(db, now=now, limit=REBUILD_EACH_EVENING),
+                                       "scored": TRK.score(db, now=now)}
+                    out["last_close"] = TRK.refresh_last_close(db, c, now=now)
+                except NseBlocked:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    db.rollback()
+                    out["verdicts_failed"] = type(exc).__name__
                 try:                                                  # the ML GMP forward test, after the outcomes; a failure here never repeats the evening
                     out["ml_gmp"] = {"scored": FWD.score(db, now=now), "made": FWD.record(db, now=now)}
                 except Exception as exc:  # noqa: BLE001

@@ -22,12 +22,16 @@ type Verdict = {
   layers?: Layer[]; score?: number | null; score_range?: [number, number]; thresholds?: { apply_small: number; apply: number }; bid_phase?: BidPhase; projection?: Projection; quality?: Quality;
 };
 type Outcome = { gain_open_pct: number | null; gain_close_pct: number | null; withdrawn: boolean; day30_close: string | null; listing_close: string | null;
-  listing_open?: string | null; checked?: boolean; note?: string | null } | null;
+  listing_open?: string | null; checked?: boolean; note?: string | null; last_close?: string | null; last_close_date?: string | null; gain_last_pct?: number | null } | null;
+export type VerdictRecord = { verdict: 'apply' | 'apply_small' | 'skip'; source: 'live' | 'rebuilt'; score: number | null; right: boolean | null; made_at: string;
+  actual_gain_close_pct: number | null } | null;
+type TrackBlock = { scored: number; right_pct: number | null; by_verdict: Record<'apply' | 'apply_small' | 'skip', { n: number; right: number; avg_gain_pct: number | null }> };
+export type VerdictTrack = { all: TrackBlock; live: TrackBlock; rebuilt: TrackBlock; waiting: number };
 export type IpoCard = {
   id: string; symbol: string | null; company_name: string; status: string; board: string; exchange?: string; open_date: string | null; close_date: string | null; listing_date: string | null;
   price_low: string | null; price_high: string | null; issue_price: string | null; lot_size: number | null; size_cr: string | null; anchor_cr: string | null;
   subscription: Subscription; flag_counts: Record<'red' | 'amber' | 'good', number> | null; top_flags: Flag[]; verdict: Verdict | null; outcome: Outcome;
-  bid_source?: string | null; document?: DocState | null; doc_summary?: DocSummary | null; sector?: { sector: string; industry?: string | null } | null;
+  bid_source?: string | null; verdict_record?: VerdictRecord; document?: DocState | null; doc_summary?: DocSummary | null; sector?: { sector: string; industry?: string | null } | null;
 };
 type Said = { text: string; page: number | null } | null;
 type Figure = { value: string; page: number | null; unit?: string | null; by: 'gemini' | 'code' | 'both'; disagreement?: string | null };
@@ -49,7 +53,7 @@ type DocState = { state: 'none' | 'queued' | 'reading' | 'failed' | 'unavailable
 type YearTest = { year: number; status: string; train_rows: number; test_rows: number; auc?: number; rule_auc?: number; base_rate?: number; apply_picks?: number;
   apply_hit_rate?: number | null; apply_mean_gain_pct?: number | null; all_mean_gain_pct?: number; passed?: boolean };
 type ModelCard = { state: string; reason?: string | null; version?: string; built_at?: string; rows?: number; listed_higher?: number; data_range?: { from: string; to: string } | null;
-  validation: { years: YearTest[]; passed: boolean; reason: string | null } | null; weights?: { feature: string; weight: number }[] | null; forward_test?: ForwardTest | null };
+  validation: { years: YearTest[]; passed: boolean; reason: string | null } | null; weights?: { feature: string; weight: number }[] | null; forward_test?: ForwardTest | null; verdict_track?: VerdictTrack | null };
 export type ForwardTest = { made: number; scored: number; min_to_trust: number; direction_right_pct: number | null; avg_miss_pct: number | null; avg_miss_rs: number | null;
   recent: { symbol: string | null; company_name: string; made_at: string; model_state: string; issue_price: number; gmp_rs: number; expected_gain_pct: number; p_higher: number;
     actual_gain_close_pct: number | null; actual_gain_open_pct: number | null; actual_rs: number | null }[] };
@@ -239,6 +243,36 @@ export function ForwardPanel({ f }: { f: ForwardTest }) {
                 <td className={gainTone(r.actual_gain_close_pct)}>{pct(r.actual_gain_close_pct, true)}</td></tr>))}</tbody></table>
         </div>
       ) : <p className="ui-muted">No call yet. The first is written on the evening an issue closes with its final bids.</p>}
+    </Panel>
+  );
+}
+
+const VERDICT_WORD = { apply: 'Apply', apply_small: 'Apply small', skip: 'Skip' } as const;
+
+export function VerdictCell({ r }: { r: VerdictRecord | undefined }) {
+  if (!r) return <span className="ui-muted">{dash}</span>;
+  const how = r.source === 'rebuilt' ? 'Worked out afterwards from the closing bids, the document and the market of its dates, without the model' : 'Kept the evening bidding closed, before listing';
+  return (<span title={how}>{VERDICT_WORD[r.verdict]}{r.source === 'rebuilt' ? '*' : ''}{' '}
+    {r.right == null ? <span className="ui-muted">(not scored yet)</span> : r.right ? <b className="ipo-up">right</b> : <b className="ipo-down">wrong</b>}</span>);
+}
+
+export function VerdictTrackPanel({ t }: { t: VerdictTrack }) {
+  const rows: [string, TrackBlock][] = [['Kept before listing', t.live], ['Worked out afterwards', t.rebuilt]];
+  return (
+    <Panel title="Our verdict's track record" note={`${t.all.scored} listings scored${t.waiting ? ` · ${t.waiting} waiting for their listing` : ''}`}>
+      <div className="ipo-tiles">
+        <Tile value={t.all.right_pct == null ? dash : `${Math.round(t.all.right_pct)}%`} label="Verdict right" sub="Apply when it closed above the issue price, Skip when it did not" />
+        <Tile value={t.live.right_pct == null ? dash : `${Math.round(t.live.right_pct)}%`} label="Kept before listing" sub={`${t.live.scored} scored`} />
+      </div>
+      <div className="ipo-scroll">
+        <table className="ipo-table" aria-label="Verdict track record"><thead><tr><th>Records</th><th>Verdict</th><th>Issues</th><th>Right</th><th>Average listing-day close</th></tr></thead>
+          <tbody>{rows.flatMap(([label, b]) => (['apply', 'apply_small', 'skip'] as const).map((v) => {
+            const x = b.by_verdict[v];
+            return (<tr key={`${label}-${v}`}><td>{label}</td><td>{VERDICT_WORD[v]}</td><td>{x.n}</td><td>{x.n ? `${x.right} of ${x.n}` : dash}</td>
+              <td className={gainTone(x.avg_gain_pct)}>{pct(x.avg_gain_pct, true)}</td></tr>);
+          }))}</tbody></table>
+      </div>
+      <p className="ui-muted ipo-small">Each verdict is kept the evening bidding closes and scored once the listing day is checked on NSE. Listings from before records were kept get one worked out afterwards, without the model. The points of the other layers are one input of the model, so each retraining learns how far they held up.</p>
     </Panel>
   );
 }
@@ -703,6 +737,8 @@ function LastListings({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) 
   const since = yearAgoIST();
   const old = last.filter((r) => r.listing_date! < since);
   const fresh = last.length - old.length;
+  const judged = last.filter((r) => r.verdict_record?.right != null);
+  const lastDay = last.map((r) => r.outcome?.last_close_date).filter((d): d is string => !!d).sort().pop() ?? null;
   return (
     <Panel title={`Last ${last.length} listings`} note="newest first · prices as traded on NSE">
       {old.length > 0 && <p className="ipo-note" role="status">
@@ -711,12 +747,14 @@ function LastListings({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) 
       <div className="ipo-tiles">
         <Tile value={checked.length ? `${up} of ${checked.length}` : dash} label="Closed above issue price" sub="on listing day" tone="ipo-up" />
         <Tile value={pct(avg, true)} label="Average listing-day close" tone={gainTone(avg)} />
+        <Tile value={judged.length ? `${judged.filter((r) => r.verdict_record!.right).length} of ${judged.length}` : dash} label="Our verdict right" sub="against the listing-day close" />
         <Tile value={String(waiting)} label="Not yet checked" sub="against NSE's prices for the day" />
       </div>
       <div className="ipo-scroll">
         <table className="ipo-table ipo-table-wide" aria-label="Last listings">
           <thead><tr><th>Company</th><th>Listed</th><th>Issue ₹</th><th>Issue size</th><th>Anchor</th><th>QIB</th><th>NII</th><th>bNII</th><th>sNII</th><th>Retail</th><th>Employee</th><th>Total</th>
-            <th>Bids from</th><th>Listing open</th><th>Gain at open</th><th>Listing close</th><th>Gain at close</th><th>30 days</th><th aria-label="Open" /></tr></thead>
+            <th>Bids from</th><th>Listing open</th><th>Gain at open</th><th>Listing close</th><th>Gain at close</th><th>30 days</th>
+            <th title={lastDay ? `Close on ${day(lastDay)}` : undefined}>Last close</th><th>Gain to last close</th><th>Our verdict</th><th aria-label="Open" /></tr></thead>
           <tbody>{last.map((i) => {
             const s = i.subscription?.categories ?? {};
             const o = i.outcome;
@@ -730,9 +768,13 @@ function LastListings({ rows, onOpen }: { rows: IpoCard[]; onOpen: (i: IpoCard) 
               <td title={o?.note ?? undefined}>{rupees(o?.listing_open)}</td><td className={gainTone(o?.gain_open_pct)}>{pct(o?.gain_open_pct, true)}</td>
               <td title={o?.note ?? undefined}>{rupees(o?.listing_close)}</td><td className={gainTone(o?.gain_close_pct)}>{pct(o?.gain_close_pct, true)}</td>
               <td className={gainTone(g30)}>{pct(g30, true)}</td>
+              <td title={o?.last_close_date ? `Close on ${day(o.last_close_date)}` : undefined}>{rupees(o?.last_close)}</td>
+              <td className={gainTone(o?.gain_last_pct)}>{pct(o?.gain_last_pct, true)}</td>
+              <td><VerdictCell r={i.verdict_record} /></td>
               <td><Button variant="ghost" size="sm" onClick={() => onOpen(i)}>Details</Button></td></tr>);
           })}</tbody></table>
       </div>
+      {last.some((r) => r.verdict_record?.source === 'rebuilt') && <p className="ui-muted ipo-small">* Worked out afterwards for an issue that listed before verdicts were kept: from its closing bids, its document and the market of its own dates, without the model.</p>}
       {waiting > 0 && <p className="ui-muted ipo-small">A listing not yet checked against NSE's prices for its listing day shows {dash}: the stored daily prices are adjusted for later splits and bonuses, so they are not used on their own.</p>}
     </Panel>
   );
@@ -814,6 +856,7 @@ export function ModelPanel({ model }: { model: ModelCard }) {
           </Panel>
         )}
       </div>
+      {model.verdict_track && <VerdictTrackPanel t={model.verdict_track} />}
       {model.forward_test && <ForwardPanel f={model.forward_test} />}
     </section>
   );

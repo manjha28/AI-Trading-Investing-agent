@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock, WeightChart, allotmentText, Results, ReadingLine, periodLabel, ForwardPanel } from './Ipos';
+import { clearIposCache, IposPage, times, rupees, ProjectionLine, QualityBlock, VerdictBlock, WeightChart, allotmentText, Results, ReadingLine, periodLabel, ForwardPanel, VerdictTrackPanel } from './Ipos';
 
 const mockApi = vi.hoisted(() => vi.fn());
 vi.mock('../api', () => ({ apiRequest: mockApi }));
@@ -144,9 +144,12 @@ describe('IPOs page', () => {
 
   it('opens the last 10 listings from the tile and shows each one with its bids and listing-day prices', async () => {
     const listed = { ...base.groups.listed[0], listing_date: '2026-12-05', issue_price: '100', bid_source: 'nse',
-      outcome: { gain_open_pct: 20, gain_close_pct: 25, withdrawn: false, day30_close: '130', listing_open: '120', listing_close: '125', checked: true } };
+      outcome: { gain_open_pct: 20, gain_close_pct: 25, withdrawn: false, day30_close: '130', listing_open: '120', listing_close: '125', checked: true,
+        last_close: '142.5', last_close_date: '2026-12-11', gain_last_pct: 42.5 },
+      verdict_record: { verdict: 'apply', source: 'live', score: 3, right: true, made_at: '2026-12-02T15:00', actual_gain_close_pct: 25 } };
     const unchecked = { ...listed, id: 'b1d8a6f0-0000-4000-8000-000000000004', symbol: 'ADJFIX', listing_date: '2026-11-20',
-      outcome: { gain_open_pct: null, gain_close_pct: null, withdrawn: false, day30_close: null, listing_open: null, listing_close: null, checked: false } };
+      outcome: { gain_open_pct: null, gain_close_pct: null, withdrawn: false, day30_close: null, listing_open: null, listing_close: null, checked: false },
+      verdict_record: { verdict: 'skip', source: 'rebuilt', score: -1, right: null, made_at: '2026-12-15T15:00', actual_gain_close_pct: null } };
     mockApi.mockResolvedValue({ ...base, groups: { ...base.groups, listed: [listed, unchecked] } });
     render(<IposPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Last 10 listings: see each one' }));
@@ -155,7 +158,13 @@ describe('IPOs page', () => {
     expect(row.textContent).toContain('45.00x');
     expect(row.textContent).toContain('+25.0%');
     expect(row.textContent).toContain('+30.0%');
-    expect(within(table).getByText('ADJFIX').closest('tr')!.textContent).toContain('—');
+    expect(row.textContent).toContain('+42.5%');                      // gain to the last close
+    expect(row.textContent).toContain('Apply right');
+    const adj = within(table).getByText('ADJFIX').closest('tr')!.textContent!;
+    expect(adj).toContain('—');
+    expect(adj).toContain('Skip* (not scored yet)');
+    expect(screen.getByText('Our verdict right').closest('.ipo-tile')!.textContent).toContain('1 of 1');   // among those scored
+    expect(screen.getByText(/Worked out afterwards for an issue that listed before verdicts were kept/)).toBeTruthy();
     expect(screen.getByText(/not yet checked against NSE's prices for its listing day/)).toBeTruthy();
   });
 
@@ -366,6 +375,16 @@ describe('InvestorNotes', () => {
     const { InvestorNotes } = await import('./Ipos');
     const { container } = render(<InvestorNotes n={null} />);
     expect(container.textContent).toBe('');
+  });
+
+  it('shows how often each verdict was right, kept before listing apart from worked out afterwards', () => {
+    const block = (a: number, ar: number, s: number, sr: number) => ({ scored: a + s, right_pct: a + s ? ((ar + sr) / (a + s)) * 100 : null,
+      by_verdict: { apply: { n: a, right: ar, avg_gain_pct: a ? 18.2 : null }, apply_small: { n: 0, right: 0, avg_gain_pct: null }, skip: { n: s, right: sr, avg_gain_pct: s ? -6 : null } } });
+    render(<VerdictTrackPanel t={{ all: block(5, 4, 3, 2), live: block(1, 1, 1, 1), rebuilt: block(4, 3, 2, 1), waiting: 2 }} />);
+    expect(screen.getByText('8 listings scored · 2 waiting for their listing')).toBeTruthy();
+    expect(screen.getByText('75%')).toBeTruthy();
+    expect(screen.getByText('100%')).toBeTruthy();
+    expect(screen.getByText('3 of 4')).toBeTruthy();
   });
 
   it('shows the ML GMP forward test as a record: calls before listing and how each listed', () => {

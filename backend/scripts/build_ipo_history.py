@@ -139,6 +139,9 @@ with Session(engine) as db:
             c.close()
         if owner is None:
             log("No verified user, so no listing prices were fetched from Dhan.")
+    from app.research.ipo import track as TRK
+    rebuilt = TRK.rebuild(db, log=log)
+    log(f"== verdict record: {rebuilt} rebuilt for past listings, {TRK.score(db)} scored against the listing")
     df = SV.dataset(db)
     log(f"== training on {len(df)} listed issues with closing bids and a listing price")
     doc = M.train(df)

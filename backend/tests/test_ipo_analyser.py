@@ -236,12 +236,12 @@ def test_a_feature_known_for_only_a_few_past_issues_is_left_out_and_inputs_are_h
     # an older model that still weighs every feature: the far-out document counts are held within 3 standard deviations, so they cannot force 100%
     params = M.fit(df)
     params.pop("features")
-    full = M._prepared(df, params["medians"])
+    full = M._prepared(df, params["medians"], M.LEGACY_FEATURES)
     from app.research.ml_scanner.logistic import fit_logistic
     m = fit_logistic(full, df["y"].to_numpy(dtype=float), l2=3.0)
     params.update(coef=m.coef.tolist(), mean=m.feature_mean.tolist(), std=m.feature_std.tolist(), gain=M._fit_gain(full, df["gain_pct"].to_numpy(dtype=float), 10.0))
     p, _g = M.predict(params, pd.DataFrame([with_doc]))
-    unheld = m.predict_proba(M._prepared(pd.DataFrame([with_doc]), params["medians"]))
+    unheld = m.predict_proba(M._prepared(pd.DataFrame([with_doc]), params["medians"], M.LEGACY_FEATURES))
     assert p[0] < unheld[0] - 0.1
 
 

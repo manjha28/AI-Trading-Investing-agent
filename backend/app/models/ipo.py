@@ -104,6 +104,9 @@ class IpoOutcome(Base):
     withdrawn: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False)               # dhan (daily candles); never estimated
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_close: Mapped[Decimal | None] = mapped_column(Numeric(24, 4))            # migration 0098: the latest close as traded (NSE's daily file), for recent listings
+    last_close_date: Mapped[date | None] = mapped_column(Date)
+    gain_last_pct: Mapped[float | None] = mapped_column(Float)                    # last_close against the issue price
 
 
 class IpoMlForecast(Base):
@@ -122,4 +125,26 @@ class IpoMlForecast(Base):
     gmp_rs: Mapped[Decimal] = mapped_column(Numeric(24, 4), nullable=False)          # expected_gain_pct / 100 x issue_price
     actual_gain_open_pct: Mapped[float | None] = mapped_column(Float)
     actual_gain_close_pct: Mapped[float | None] = mapped_column(Float)
+    scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class IpoVerdictRecord(Base):
+    """Our verdict on one mainboard issue as it stood before listing (migration 0098), then scored against the listing: Apply and Apply small are right when the
+    issue closed its listing day above the issue price, Skip is right when it did not. ``source``: 'live' (written the evening bidding closed) or 'rebuilt'
+    (worked out afterwards for an issue that listed before the record existed, from its closing bids and the market of its own dates, without the model layer).
+    ``layer_points``: the points of the layers other than the model; the model learns from it which verdicts held up."""
+    __tablename__ = "ipo_verdict_records"
+
+    issue_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("ipo_issues.id", ondelete="CASCADE"), primary_key=True)
+    made_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    verdict: Mapped[str] = mapped_column(String(16), nullable=False)               # apply | apply_small | skip
+    score: Mapped[int | None] = mapped_column(Integer)
+    layer_points: Mapped[float | None] = mapped_column(Float)
+    p_higher: Mapped[float | None] = mapped_column(Float)
+    model_state: Mapped[str | None] = mapped_column(String(16))
+    layers: Mapped[list] = mapped_column(JSON_DOCUMENT, nullable=False, default=list)   # [{key, points, counted}] as they stood
+    actual_gain_open_pct: Mapped[float | None] = mapped_column(Float)
+    actual_gain_close_pct: Mapped[float | None] = mapped_column(Float)
+    right: Mapped[bool | None] = mapped_column(Boolean)
     scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
