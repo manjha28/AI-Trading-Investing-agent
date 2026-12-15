@@ -40,7 +40,7 @@ from app.broker_adapters import (
     BrokerReconnectRequired,
     DhanAdapter,
     get_broker_adapter,
-    _wait_for_dhan_market_data,
+    _wait_for_dhan_history,
 )
 from app.api.auth import get_active_session, get_current_user, require_csrf
 from app.config import NSE_CALENDAR_YEARS, NSE_NON_TRADING_DATES, is_allowed_origin, settings
@@ -1193,7 +1193,7 @@ class DhanMarketDataProvider:
                 break
             chunk_start = max(start, chunk_end - timedelta(days=chunk_days))
             if interval != "1d":
-                _wait_for_dhan_market_data()
+                _wait_for_dhan_history()
             try:
                 returned = self.market_data_adapter.get_historical_bars(
                     segment,
@@ -2041,7 +2041,19 @@ def _resolve_provider_candidate(
         return _validated_candidate(provider, candidate), mapping
 
     candidate: InstrumentCandidate | None = None
-    if provider.name in {"twelve_data", "angel_one", "dhan"}:
+    if provider.name == "dhan" and isinstance(provider, DhanMarketDataProvider):
+        # Exact ticker lookup first: the substring search below returns at most 50 rows, and a common ticker (RELIANCE: every Reliance group and
+        # Nippon "Reliance" fund name) can sit past that cut, which failed the stock as provider_symbol_unavailable.
+        exact = provider.adapter.find_verified_equity_mapping(instrument.symbol, instrument.venue)
+        if exact is not None:
+            try:
+                found = provider.get_instrument(f"{exact[0]}|{exact[1]}")
+            except MarketDataProviderError:
+                found = None
+            if (found is not None and found.symbol.casefold() == instrument.symbol.casefold() and found.currency == instrument.currency
+                    and _venue_matches(instrument, found)):
+                candidate = found
+    if candidate is None and provider.name in {"twelve_data", "angel_one", "dhan"}:
         matches = (
             provider.search_instruments_for_exchange(
                 instrument.symbol, instrument.venue, 50

@@ -1239,3 +1239,4 @@ from app.models.computed_board import ComputedBoard  # noqa: F401,E402
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoMlForecast, IpoOutcome, IpoSubscriptionSnapshot  # noqa: F401,E402
 from app.models.buy_band_alert import BuyBandAlert  # noqa: F401,E402
 from app.models.ml_screener import MlScreenerRank  # noqa: F401,E402
+from app.models.quote_depth import QuoteDepth  # noqa: F401,E402

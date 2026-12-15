@@ -616,3 +616,67 @@ def test_strength_board_splits_bullish_bearish_flags_live_zones_and_leaves_thin_
     assert [r["symbol"] for r in out["bearish"]] == ["DOWNCO"]
     assert out["bearish"][0]["has_live_zone"] is False
     assert "not a return forecast" in out["methodology"]
+
+
+def test_live_refresh_pass_takes_zoned_stocks_every_time_and_the_rest_in_turn(monkeypatch):
+    from app import zone_live_refresh as zl
+    monkeypatch.setattr(zl, "TOP_N", 2)
+    monkeypatch.setattr(zl, "TAIL_PER_PASS", 2)
+    z = {"distance_pct": 0.5, "tradeable": True, "passed": 4, "distance_atr": 0.2, "adtv_crore": 10.0}
+    stocks = {s: {"symbol": s, "fno": False, "change_pct": 0.0, "zones": {"bullish": z} if s in ("A", "B", "C") else {}} for s in ("A", "B", "C", "D", "E")}
+    board = {"stocks": stocks, "hidden": [{"symbol": "H", "reason": "stale", "detail": ""}]}
+    top, tail, nxt = zl.plan_pass(board, False, 0)
+    assert top == ["A", "B"] and tail == ["C", "D"] and nxt == 2                                # C has a zone but is past TOP_N: it waits its turn with the rest
+    _, tail2, nxt2 = zl.plan_pass(board, False, nxt)
+    _, tail3, _ = zl.plan_pass(board, False, nxt2)
+    assert tail2 == ["E", "H"] and tail3 == ["C", "D"]                                          # hidden stocks are visited too; the turn wraps round
+    top, tail, nxt = zl.plan_pass(board, True, 3)
+    assert top == ["A", "B"] and sorted(tail) == ["C", "D", "E", "H"] and nxt == 0             # the first pass of the day takes everything
+
+
+def test_bid_ask_context_reads_the_latest_quote_and_dates_an_old_one(engine):
+    from app.models.quote_depth import QuoteDepth
+    from app.services import zone_context as zc
+    at = datetime(2026, 11, 18, 6, 0, tzinfo=timezone.utc)
+    with Session(engine) as db:
+        a, b = add_instrument(db, "BOOKCO"), add_instrument(db, "ONESIDE")
+        db.add(QuoteDepth(instrument_id=a.id, captured_at=at, bid=Decimal("100.10"), bid_qty=50, ask=Decimal("100.30"), ask_qty=20, total_buy_qty=3000, total_sell_qty=1000))
+        db.add(QuoteDepth(instrument_id=b.id, captured_at=at - timedelta(minutes=30), bid=None, bid_qty=None, ask=Decimal("50"), ask_qty=5, total_buy_qty=None, total_sell_qty=700))
+        db.commit()
+        d = zc.depth(db, ["BOOKCO", "ONESIDE", "NONE"], now=at + timedelta(minutes=2))
+    assert d["BOOKCO"]["bid"] == "100.10" and d["BOOKCO"]["ask_qty"] == 20 and d["BOOKCO"]["buy_share"] == 0.75 and d["BOOKCO"]["current"] is True
+    assert d["BOOKCO"]["spread_pct"] == pytest.approx(0.2, abs=0.001)
+    assert d["ONESIDE"]["bid"] is None and d["ONESIDE"]["spread_pct"] is None and d["ONESIDE"]["buy_share"] is None and d["ONESIDE"]["current"] is False
+    assert "NONE" not in d                                                                       # nothing captured: absent, never zero
+
+
+def test_dhan_depth_batch_keeps_the_best_live_side_and_leaves_an_empty_side_unknown(monkeypatch):
+    from app import broker_adapters as ba
+    sent = {}
+
+    def fake_request(method, url, **kw):
+        sent.update(kw["json"])
+        return {"status": "success", "data": {"NSE_EQ": {"11": {"buy_quantity": 900, "sell_quantity": 300, "last_trade_time": "18/11/2026 11:30:00",
+                                                                "depth": {"buy": [{"price": 0, "quantity": 0}, {"price": 99.5, "quantity": 40}], "sell": [{"price": 99.7, "quantity": 15}]}},
+                                                         "12": {"buy_quantity": 0, "sell_quantity": 0, "depth": {"buy": [], "sell": []}}}}}
+    monkeypatch.setattr(ba, "_request", fake_request)
+    monkeypatch.setattr(ba, "_wait_for_dhan_market_data", lambda: None)
+    monkeypatch.setattr(ba.DhanAdapter, "_check_market_data_payload", lambda self, payload: None)
+    got = ba.DhanAdapter().get_market_depth_batch("tok", {"client_id": "c"}, {"NSE_EQ": ["11", "12", "x"], "MCX_COMM": ["5"]})
+    assert sent == {"NSE_EQ": [11, 12]}                                                          # equities only, digits only
+    one = got[("NSE_EQ", "11")]
+    assert (one["bid"], one["bid_qty"], one["ask"], one["ask_qty"]) == (Decimal("99.5"), 40, Decimal("99.7"), 15)   # a zero-price level is skipped, not read as a bid
+    assert one["total_buy_qty"] == 900 and one["last_trade_at"] == datetime(2026, 11, 18, 6, 0, tzinfo=timezone.utc)
+    two = got[("NSE_EQ", "12")]
+    assert two["bid"] is None and two["ask"] is None and two["last_trade_at"] is None
+
+
+def test_dhan_ticker_wins_over_another_security_whose_name_reads_the_same(monkeypatch):
+    from app.broker_adapters import DhanAdapter
+    monkeypatch.setattr(DhanAdapter, "_equity_index_cache", None)
+    eq = {"EXCH_ID": "NSE", "SEGMENT": "E", "INSTRUMENT": "EQUITY", "SERIES": "EQ"}
+    rows = [{**eq, "SECURITY_ID": "2885", "UNDERLYING_SYMBOL": "RELIANCE", "SYMBOL_NAME": "RELIANCE INDUSTRIES"},
+            {**eq, "SECURITY_ID": "7777", "UNDERLYING_SYMBOL": "RELIANCEX", "SYMBOL_NAME": "RELIANCE"}]
+    monkeypatch.setattr(DhanAdapter, "_scrip_master", classmethod(lambda _cls: rows))
+    assert DhanAdapter().find_verified_equity_mapping("RELIANCE", "NSE") == ("2885", "NSE_EQ")
+    assert DhanAdapter().find_verified_equity_mapping("RELIANCE INDUSTRIES", "NSE") == ("2885", "NSE_EQ")   # a name nobody else uses still resolves

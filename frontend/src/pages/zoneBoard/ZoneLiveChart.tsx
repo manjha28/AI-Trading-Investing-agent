@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart,
-  type IChartApi, type IPriceLine, type ISeriesApi, type Time, type UTCTimestamp,
+  type IChartApi, type IPrimitivePaneRenderer, type IPrimitivePaneView, type IPriceLine, type ISeriesApi, type ISeriesPrimitive,
+  type ISeriesPrimitiveAxisView, type Time, type UTCTimestamp,
 } from 'lightweight-charts';
 import { apiRequest } from '../../api';
 import type { BuildUp, ChartData, Detail, OptionWalls, Signals, Strike, Tf, Zone } from './types';
 import { BUILD_UP_LABEL, cssVar, groupIN, istTime, num, reducedMotion } from './types';
+import { useFrameLoop, useThemeTick } from './motion';
 
-/* The zone chart, rebuilt on TradingView Lightweight Charts so it pans and zooms natively. Candles, VWAP and volume are chart series;
- * the markings (zone band, order block box, option walls, volume at price, max pain, writers' range, the dotted trail and the labels)
- * are drawn on two canvases, one under and one over the chart, positioned from the chart's own price and time coordinates.
- * Every figure comes from the backend; nothing here is estimated, and a missing input is simply not drawn. */
+/* The zone chart, on TradingView Lightweight Charts so it pans and zooms natively. Candles, VWAP and volume are chart series;
+ * the markings (zone band, order block box and lines, option walls, volume at price, max pain, writers' range, the dotted trail
+ * and the labels) are a series primitive, so the chart paints them in its own pass, in the same frame as the candles, and they
+ * cannot lag or drift while you drag, zoom, rescale or resize. Every figure comes from the backend; nothing here is estimated,
+ * and a missing input is simply not drawn. */
 
 type Dir = 'bullish' | 'bearish';
 type Layer = 'ob' | 'walls' | 'pain' | 'prof' | 'vwap' | 'fut';
@@ -46,13 +49,37 @@ function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number,
 const kfmt = (v: number) => { const a = Math.abs(v); return a >= 1e7 ? `${(a / 1e7).toFixed(2)}Cr` : a >= 1e5 ? `${(a / 1e5).toFixed(1)}L` : a >= 1000 ? `${(a / 1000).toFixed(1)}K` : String(Math.round(a)); };
 const signedK = (v: number | null) => (v === null ? '—' : `${v >= 0 ? '+' : '−'}${kfmt(v)}`);
 
-/** Which candle of this candle size holds an IST timestamp (the zone's own candle, the impulse candle). -1 when it is not on this chart. */
+/** Which candle of this candle size holds an IST timestamp (the zone's own candle, the impulse candle); mins 0 means daily
+ * candles. -1 when it is not on this chart. */
 function candleAt(times: number[], iso: string | null | undefined, mins: number): number {
-  if (!iso || !mins || !times.length) return -1;
-  const t = Date.parse(iso) / 1000;
-  for (let i = times.length - 1; i >= 0; i -= 1) if (times[i] <= t) return t < times[i] + mins * 60 ? i : -1;
+  if (!iso || !times.length) return -1;
+  const t = Date.parse(iso) / 1000, span = mins ? mins * 60 : 86400;
+  for (let i = times.length - 1; i >= 0; i -= 1) if (times[i] <= t) return t < times[i] + span ? i : -1;
   return -1;
 }
+
+type Layer2 = 'under' | 'over';
+type Paint = (c: CanvasRenderingContext2D, W: number, Hp: number, layer: Layer2) => void;
+type Target = Parameters<IPrimitivePaneRenderer['draw']>[0];
+/** The markings as one series primitive: an 'under' view painted below the candles and an 'over' view above them, plus the
+ * price-axis tags of the order block lines. The chart calls these in its own paint, so they always match the candles. */
+function makeOverlay(paint: { current: Paint }, axis: { current: ISeriesPrimitiveAxisView[] }) {
+  let req: (() => void) | null = null;
+  const view = (layer: Layer2): IPrimitivePaneView => ({
+    zOrder: () => (layer === 'under' ? 'bottom' : 'top'),
+    renderer: () => ({
+      draw: (target: Target) => target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+        context.save();
+        try { paint.current(context, mediaSize.width, mediaSize.height, layer); } catch { /* a drawing fault must never stop the candles */ }
+        context.restore();
+      }),
+    }),
+  });
+  const views = [view('under'), view('over')];
+  const prim: ISeriesPrimitive<Time> = { attached: (p) => { req = p.requestUpdate; }, detached: () => { req = null; }, paneViews: () => views, priceAxisViews: () => axis.current };
+  return { prim, update: () => { req?.(); } };
+}
+type Seg = { price: number; title: string; color: string; dash: number[]; width: number };
 
 type Palette = Record<'ink' | 'mute' | 'faint' | 'line' | 'up' | 'dn' | 'card' | 'warn' | 'beam' | 'vwap', string>;
 function palette(el: Element | null): Palette {
@@ -80,13 +107,16 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
   const [failed, setFailed] = useState(false);
   const boxRef = useRef<HTMLDivElement | null>(null);
   const lwRef = useRef<HTMLDivElement | null>(null);
-  const underRef = useRef<HTMLCanvasElement | null>(null);
-  const overRef = useRef<HTMLCanvasElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const paintRef = useRef<Paint>(() => undefined);
+  const axisRef = useRef<ISeriesPrimitiveAxisView[]>([]);
+  const segsRef = useRef<Seg[]>([]);
+  const overlay = useRef<ReturnType<typeof makeOverlay> | null>(null);
+  const theme = useThemeTick();
+  const palRef = useRef<Palette | null>(null);
   const ser = useRef<{ c?: ISeriesApi<'Candlestick'>; v?: ISeriesApi<'Line'>; a?: ISeriesApi<'Line'>; vol?: ISeriesApi<'Histogram'> }>({});
   const lines = useRef<IPriceLine[]>([]);
   const st = useRef({ t0: 0, fresh: true, shown: 0, intro: null as null | { t0: number; from: number }, hx: null as number | null, hy: null as number | null, li: null as number | null, built: null as Built | null });
-  const drawRef = useRef<(t: number) => void>(() => undefined);
   const zone: Zone | undefined = detail.live_zones[direction];
   const fno = detail.fno;
   const chain: OptionWalls | null = signals ? signals.options : null;
@@ -130,14 +160,28 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     ser.current.a = chart.addSeries(LineSeries, { color: p.beam, lineWidth: 2, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
     ser.current.vol = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
+    const ov = makeOverlay(paintRef, axisRef);
+    ser.current.c.attachPrimitive(ov.prim);
+    overlay.current = ov;
+    // the hover card and the OHLC line follow the crosshair; the chart repaints the markings itself for every pan, zoom and resize
     chart.subscribeCrosshairMove((q) => {
       const s = st.current;
       if (q.point && q.logical !== undefined && q.logical !== null) { s.hx = q.point.x; s.hy = q.point.y; s.li = Math.round(q.logical); } else { s.hx = s.hy = s.li = null; }
-      if (reducedMotion()) drawRef.current(performance.now());
+      ov.update();
     });
-    chart.timeScale().subscribeVisibleLogicalRangeChange(() => { if (reducedMotion()) drawRef.current(performance.now()); });
-    return () => { chart.remove(); chartRef.current = null; ser.current = {}; lines.current = []; };
+    return () => { chart.remove(); chartRef.current = null; ser.current = {}; lines.current = []; overlay.current = null; };
   }, []);
+
+  // colours are read from the theme once, and again only when the theme changes
+  useEffect(() => {
+    const p = palette(boxRef.current);
+    palRef.current = p;
+    const chart = chartRef.current, S = ser.current;
+    chart?.applyOptions({ layout: { textColor: p.mute }, grid: { vertLines: { color: alpha(p.line, 0.6) }, horzLines: { color: alpha(p.line, 0.6) } }, rightPriceScale: { borderColor: p.line }, timeScale: { borderColor: p.line } });
+    S.c?.applyOptions({ upColor: p.up, downColor: p.dn, wickUpColor: p.up, wickDownColor: p.dn });
+    S.v?.applyOptions({ color: p.vwap }); S.a?.applyOptions({ color: p.beam });
+    overlay.current?.update();
+  }, [theme]);
 
   const built: Built | null = useMemo(() => {
     if (!data || !data.candles.length) return null;
@@ -168,19 +212,28 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     s.built = built;
     const n = built.n, w = boxRef.current?.clientWidth ?? 800, from = Math.max(0, n - Math.min(n, w < 640 ? 45 : 90));
     while (lines.current.length) S.c.removePriceLine(lines.current.pop() as IPriceLine);
-    const p = palette(boxRef.current);
-    const pl = (price: string | null | undefined, title: string, color: string, style: LineStyle, width: 1 | 2 = 1, label = true) => {
-      if (price === null || price === undefined) return;
-      lines.current.push((S.c as ISeriesApi<'Candlestick'>).createPriceLine({ price: num(price), title, color, lineStyle: style, lineWidth: width, axisLabelVisible: label }));
-    };
+    const p = palRef.current ?? palette(boxRef.current);
+    // OB, Inv, R and S start at the order block candle and run right, as on Tredye; the primitive draws them and tags the axis
+    const segs: Seg[] = [];
+    const seg = (price: string | null | undefined, title: string, color: string, dash: number[], width = 1) => { if (price !== null && price !== undefined) segs.push({ price: num(price), title, color, dash, width }); };
     if (layers.ob && zone) {
-      pl(bull ? zone.hi : zone.lo, 'OB', p.ink, LineStyle.Solid);
-      pl(zone.invalidation, 'Inv', p.mute, LineStyle.Dashed);
+      seg(bull ? zone.hi : zone.lo, 'OB', p.ink, [], 1.4);
+      seg(zone.invalidation, 'Inv', p.mute, [6, 4]);
       const [r1, r2] = detail.levels.resistance, [s1, s2] = detail.levels.support;
-      pl(r1?.price, 'R1', p.warn, LineStyle.SparseDotted, 2); pl(r2?.price, 'R2', p.warn, LineStyle.SparseDotted, 2);
-      pl(s1?.price, 'S1', p.warn, LineStyle.SparseDotted, 2); pl(s2?.price, 'S2', p.warn, LineStyle.SparseDotted, 2);
+      seg(r1?.price, 'R1', p.warn, [1, 5], 2); seg(r2?.price, 'R2', p.warn, [1, 5], 2);
+      seg(s1?.price, 'S1', p.warn, [1, 5], 2); seg(s2?.price, 'S2', p.warn, [1, 5], 2);
     }
-    if (layers.pain && chain && chain.available) pl(chain.max_pain, '', p.beam, LineStyle.Dashed, 1, false);
+    segsRef.current = segs;
+    axisRef.current = segs.map((q): ISeriesPrimitiveAxisView => ({
+      coordinate: () => S.c?.priceToCoordinate(q.price) ?? -1000,
+      text: () => q.price.toFixed(2),
+      textColor: () => (palRef.current ?? p).card,
+      backColor: () => q.color,
+      visible: () => (S.c?.priceToCoordinate(q.price) ?? null) !== null,
+    }));
+    if (layers.pain && chain && chain.available && chain.max_pain !== null && chain.max_pain !== undefined) {
+      lines.current.push(S.c.createPriceLine({ price: num(chain.max_pain), title: '', color: p.beam, lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: false }));
+    }
     const intro = !same && !reducedMotion();
     if (intro) {
       const seed = Math.min(n, from + 4);
@@ -193,7 +246,7 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     }
     if (keep) chart.timeScale().setVisibleLogicalRange(keep); else chart.timeScale().setVisibleLogicalRange({ from, to: n + 12 });
     if (!same) { s.fresh = true; s.t0 = performance.now(); }
-    if (reducedMotion()) drawRef.current(performance.now());
+    overlay.current?.update();
   }, [built, layers.ob, layers.pain, zone, bull, chain, detail.levels]);
 
   const tickFmt = useCallback((t: Time) => {
@@ -207,44 +260,43 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     });
   }, [tickFmt, tf]);
 
-  // the drawing pass: under and over canvases, every frame while motion is allowed
-  drawRef.current = (t: number) => {
-    const chart = chartRef.current, S = ser.current, s = st.current, box = boxRef.current, cu = underRef.current, co = overRef.current;
-    if (!chart || !S.c || !box || !cu || !co) return;
-    const b = s.built;
-    // stream the candles in first, so the chart always ends up complete even where the drawing layers cannot draw
-    if (b && s.intro) {
+  // each frame while the chart is on screen: stream the intro candles in, then ask the chart to repaint the moving markings
+  const tick = (t: number) => {
+    const S = ser.current, s = st.current, b = s.built;
+    if (b && s.intro && S.c) {
       if (s.fresh) { s.fresh = false; s.t0 = t; s.intro.t0 = t; }
       const n0 = b.n, q = clamp((t - s.intro.t0) / INTRO_MS, 0, 1), want = s.intro.from + Math.floor(ease(q) * (n0 - s.intro.from));
       while (s.shown < want) { const i = s.shown; S.c.update(b.c[i]); const vv = b.v.find((z) => z.time === b.c[i].time); if (vv && S.v) S.v.update(vv); if (S.a) S.a.update(b.a[i]); if (S.vol) S.vol.update(b.vol[i]); s.shown += 1; }
       if (q >= 1) s.intro = null;
     }
-    const W0 = box.clientWidth, H0 = box.clientHeight;
-    if (!W0 || !H0) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    for (const c of [cu, co]) if (c.width !== Math.round(W0 * dpr) || c.height !== Math.round(H0 * dpr)) { c.width = Math.round(W0 * dpr); c.height = Math.round(H0 * dpr); }
-    const u = cu.getContext('2d'), x = co.getContext('2d');
-    if (!u || !x) return;
-    for (const c of [u, x]) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W0, H0); }
-    if (!b) return;
+    overlay.current?.update();
+  };
+  useFrameLoop(boxRef, tick, !failed);
+
+  // the markings, painted by the chart inside its own pass: 'under' below the candles, 'over' above them, in pane coordinates
+  paintRef.current = (ctx, W, Hp, layer) => {
+    const chart = chartRef.current, S = ser.current, s = st.current, box = boxRef.current, b = s.built;
+    if (!chart || !S.c || !box || !b || !W || !Hp) return;
+    const t = performance.now();
     if (s.fresh) { s.fresh = false; s.t0 = t; if (s.intro) s.intro.t0 = t; }
+    const under = layer === 'under', u = ctx, x = ctx;
+    const W0 = box.clientWidth;
     const n = b.n;
     const rm = reducedMotion();
     const el = rm ? 9 : (t - s.t0) / 1000, tt = rm ? 0 : t;
     const fadeIn = (a: number, d: number) => ease((el - a) / d);
     const fo = fadeIn(0.7, 0.6);
     const ts = chart.timeScale();
-    const W = W0 - chart.priceScale('right').width(), Hp = H0 - ts.height(), mainB = Hp * 0.8;
+    const mainB = Hp * 0.8;
     const Y = (v: number): number | null => S.c?.priceToCoordinate(v) ?? null;
     const YV = (y: number) => S.c?.coordinateToPrice(y) ?? null;
     const X = (i: number): number | null => ts.logicalToCoordinate(i as never);
     const bw = Math.max(1, ts.options().barSpacing);
-    const p = palette(box);
+    const p = palRef.current ?? palette(box);
     const narrow = W0 < 640;
     const lo = YV(mainB), hi = YV(0);
     if (lo === null || hi === null) return;
     const inR = (v: number | null | undefined) => v !== null && v !== undefined && !Number.isNaN(v) && v >= lo && v <= hi;
-    for (const c of [u, x]) { c.save(); c.beginPath(); c.rect(0, 0, W, Hp); c.clip(); }
     const shown = s.shown, last = b.c[Math.max(0, shown - 1)], lastX = X(shown - 1), lastY = Y(last.close);
     const ch = chain && chain.available && fno ? chain : null;
     const strikes = ch ? ch.strikes.map((q) => ({ ...q, K: num(q.strike) })) : [];
@@ -265,24 +317,30 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     const big = ch ? [ch.put_wall, ch.call_wall, ch.put_wall_2, ch.call_wall_2].filter((z): z is string => !!z).map(num) : [];
     const wallLen = (K: number) => { const q = strikes.find((z) => z.K === K); return q ? (Math.max(q.call_oi ?? 0, q.put_oi ?? 0) / mx) * maxL : 0; };
 
+    // the zone's own candle anchors the band, the box and the order block lines on every candle size; when that candle is older
+    // than the loaded history they start at the first candle, so they still move with the chart and never sit on the screen edge
+    const obIdx = zone ? candleAt(b.times, zone.zone_time, tfMins) : -1;
+    const obX = obIdx >= 0 ? X(obIdx) : null;
+    const anchorX = zone ? X(obIdx >= 0 ? obIdx : 0) : null;
+    const segX = anchorX === null ? 0 : anchorX - bw * 0.6;
+    const prof = detail.profile;
+    const pocY = layers.prof && prof ? Y(num(prof.poc_price)) : null;
+
     /* ---- under the candles ---- */
+    if (under) {
     if (ch && layers.pain && ch.call_wall && ch.put_wall) {
       const a = Y(num(ch.call_wall)), z = Y(num(ch.put_wall));
       if (a !== null && z !== null) { u.globalAlpha = 0.07 * fo; u.fillStyle = p.beam; u.fillRect(0, a, W, z - a); u.globalAlpha = 1; }
     }
-    const obIdx = zone && tf !== '1d' ? candleAt(b.times, zone.zone_time, tfMins) : -1;
-    const obX = obIdx >= 0 ? X(obIdx) : null;
     if (zone) {
       const zt = Y(num(zone.hi)), zb = Y(num(zone.lo));
-      if (zt !== null && zb !== null) {
-        const zx = layers.ob && obX !== null ? obX - bw * 0.6 : 0;
+      if (zt !== null && zb !== null && anchorX !== null) {
+        const zx = segX;
         u.fillStyle = bull ? p.up : p.dn; u.globalAlpha = (layers.ob ? 0.14 : 0.08) * Math.max(fo, 0.3);
         u.fillRect(zx, zt, (W - zx) * (layers.ob ? fo : 1), zb - zt); u.globalAlpha = 1;
       }
     }
     // the session's volume at price, from the backend profile (1-minute bars)
-    let pocY: number | null = null;
-    const prof = detail.profile;
     if (layers.prof && prof) {
       const plo = num(prof.low), pst = num(prof.step), tot = prof.up.map((v, i) => v + prof.down[i]), pm = Math.max(1, ...tot), pw = narrow ? 56 : Math.min(130, W * 0.13), g = fadeIn(0.4, 0.8);
       tot.forEach((v, i) => {
@@ -292,7 +350,6 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
         u.globalAlpha = i === prof.poc ? 0.75 : 0.3;
         u.fillStyle = p.up; u.fillRect(0, y1, wUp, hgt); u.fillStyle = p.dn; u.fillRect(wUp, y1, wDn, hgt);
       });
-      pocY = Y(num(prof.poc_price));
       if (pocY !== null) { u.globalAlpha = 0.8 * fo; u.strokeStyle = p.mute; u.setLineDash([2, 3]); u.lineWidth = 1; u.beginPath(); u.moveTo(0, pocY); u.lineTo(W, pocY); u.stroke(); u.setLineDash([]); }
       if (!narrow) {
         u.font = '10px IBM Plex Mono, monospace'; u.textAlign = 'left'; u.textBaseline = 'middle'; u.globalAlpha = fo;
@@ -324,12 +381,28 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
       });
       if (hov) { const y = Y(hov.K); if (y !== null) { u.fillStyle = p.ink; u.globalAlpha = 0.06; u.fillRect(0, y - hh - 3, W, hh * 2 + 6); u.globalAlpha = 1; } }
     }
+    return;
+    }
 
     /* ---- above the candles ---- */
-    if (layers.ob && obIdx >= 0 && shown > obIdx && obX !== null) {
-      const ob = b.c[obIdx], top = Y(ob.high), bot = Y(ob.low), q = fadeIn(0.9, 0.5);
+    // OB, Inv, R1/R2, S1/S2: from the order block candle to the price axis, with their names at the axis end
+    if (segsRef.current.length) {
+      x.font = '600 10.5px IBM Plex Mono, monospace'; x.textAlign = 'right'; x.textBaseline = 'bottom';
+      for (const q of segsRef.current) {
+        const y = Y(q.price);
+        if (y === null || y < -2 || y > Hp + 2) continue;
+        const x0 = clamp(segX, 0, W), g = fadeIn(0.8, 0.5);
+        x.globalAlpha = g; x.strokeStyle = q.color; x.lineWidth = q.width; x.lineCap = q.dash.length && q.dash[0] <= 1 ? 'round' : 'butt'; x.setLineDash(q.dash);
+        x.beginPath(); x.moveTo(x0, y); x.lineTo(x0 + (W - x0) * g, y); x.stroke(); x.setLineDash([]); x.lineCap = 'butt';
+        x.fillStyle = q.color; x.fillText(q.title, W - 6, y - 2);
+      }
+      x.globalAlpha = 1;
+    }
+    // the order block box: the zone's own price range, on the candle that holds it, so it lines up with the band on every candle size
+    if (layers.ob && zone && obIdx >= 0 && shown > obIdx && obX !== null) {
+      const top = Y(num(zone.hi)), bot = Y(num(zone.lo)), q = fadeIn(0.9, 0.5);
       if (top !== null && bot !== null && q > 0) {
-        const bx = obX - Math.max(bw * 0.7, 5), bxw = Math.max(bw * 1.4, 10), by = top - 4, bh = bot - top + 8, per = 2 * (bxw + bh);
+        const bx = obX - Math.max(bw * 0.7, 5), bxw = Math.max(bw * 1.4, 10), by = top - 3, bh = Math.max(6, bot - top + 6), per = 2 * (bxw + bh);
         x.setLineDash([per * q, per]); x.strokeStyle = p.ink; x.lineWidth = 1.6; x.strokeRect(bx, by, bxw, bh); x.setLineDash([]);
       }
     }
@@ -402,7 +475,7 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     }
     if (layers.prof && prof && pocY !== null) P.push([`POC (volume at price) ${groupIN(prof.poc_price)}`, p.mute, W * 0.28, pocY, 'left']);
     if (layers.ob && zone) {
-      const impIdx = tf !== '1d' ? candleAt(b.times, zone.impulse_time, tfMins) : -1;
+      const impIdx = candleAt(b.times, zone.impulse_time, tfMins);
       if (impIdx >= 0 && impIdx < shown && zone.range_x_atr !== null) { const hy = Y(b.c[impIdx].high); P.push([`Impulse ${zone.range_x_atr}× ATR`, p.warn, X(impIdx), hy === null ? null : hy - 22, 'center']); }
       if (obX !== null) P.push([`Order block ${groupIN(zone.lo)} to ${groupIN(zone.hi)}`, p.ink, obX - 6, (Y(num(bull ? zone.lo : zone.hi)) ?? 0) + (bull ? 16 : -16), 'right']);
     }
@@ -428,7 +501,6 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
         x.fillStyle = d === null ? p.mute : d >= 0 ? p.up : p.dn; x.fillText(signedK(d), cx + cw - 10, yy);
       });
     }
-    for (const c of [u, x]) c.restore();
     // the candle under the cursor, or the last one
     const li = s.li !== null ? clamp(s.li, 0, shown - 1) : shown - 1, cb = b.c[li], raw = data?.candles[li];
     if (cb && raw) {
@@ -447,21 +519,24 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     }
   };
 
-  useEffect(() => {
-    if (failed) return undefined;
-    let raf = 0, prev = 0;
-    const loop = (t: number) => { if (t - prev > 15) { prev = t; drawRef.current(t); } raf = window.requestAnimationFrame(loop); };
-    if (reducedMotion()) { drawRef.current(performance.now()); return undefined; }
-    raf = window.requestAnimationFrame(loop);
-    return () => window.cancelAnimationFrame(raf);
-  }, [failed]);
-  useEffect(() => { if (reducedMotion()) drawRef.current(performance.now()); }, [layers, built, signals]);
+  useEffect(() => { overlay.current?.update(); }, [layers, built, signals]);
 
   const zoom = (f: number) => {
     const ts = chartRef.current?.timeScale(), r = ts?.getVisibleLogicalRange();
     if (!ts || !r) return;
     const w = (r.to - r.from) * f;
     ts.setVisibleLogicalRange({ from: r.to - w, to: r.to });
+  };
+  const pan = (f: number) => {
+    const ts = chartRef.current?.timeScale(), r = ts?.getVisibleLogicalRange();
+    if (!ts || !r) return;
+    const d = (r.to - r.from) * f;
+    ts.setVisibleLogicalRange({ from: r.from + d, to: r.to + d });
+  };
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const act: Record<string, () => void> = { ArrowLeft: () => pan(-0.2), ArrowRight: () => pan(0.2), '+': () => zoom(1 / 1.35), '=': () => zoom(1 / 1.35), '-': () => zoom(1.35), '0': fit, Home: fit };
+    const f = act[e.key];
+    if (f) { e.preventDefault(); f(); }
   };
   const fit = () => {
     const b = st.current.built, ts = chartRef.current?.timeScale();
@@ -476,7 +551,7 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     : !chain.available ? `Option walls: ${chain.note}`
     : `Option walls from the ${new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(`${chain.expiry}T00:00:00Z`))} expiry chain read at ${istTime(chain.captured_at)} IST${chain.stale ? ', older than 15 minutes, so they are greyed out' : ''}. Big put sellers ${groupIN(chain.put_wall)}, big call sellers ${groupIN(chain.call_wall)}, max pain ${groupIN(chain.max_pain)}, put/call OI ${chain.pcr ?? '—'}. Hover a strike for its call and put OI and today's change.`;
   const summary = data && data.candles.length
-    ? `${detail.symbol} ${tfLabel} candles, ${data.candles.length} completed, last close ${groupIN(data.candles[data.candles.length - 1].c)}${zone ? `, ${direction} zone ${groupIN(zone.lo)} to ${groupIN(zone.hi)}` : ''}. Drag to pan, scroll or pinch to zoom.`
+    ? `${detail.symbol} ${tfLabel} candles, ${data.candles.length} completed, last close ${groupIN(data.candles[data.candles.length - 1].c)}${zone ? `, ${direction} zone ${groupIN(zone.lo)} to ${groupIN(zone.hi)}` : ''}. Drag to pan, scroll or pinch to zoom; with the keyboard, the arrow keys pan, plus and minus zoom and 0 fits.`
     : `${detail.symbol} ${tfLabel} chart`;
   return (
     <div className="zb-lc">
@@ -485,6 +560,8 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
           {TFS.map((z) => <button key={z.tf} type="button" aria-pressed={tf === z.tf} onClick={() => setTf(z.tf)}>{z.label}</button>)}
         </div>
         <div className="zb-lc-zoom" role="group" aria-label="Zoom">
+          <button type="button" onClick={() => pan(-0.2)} aria-label="Pan left">‹</button>
+          <button type="button" onClick={() => pan(0.2)} aria-label="Pan right">›</button>
           <button type="button" onClick={() => zoom(1 / 1.35)} aria-label="Zoom in">+</button>
           <button type="button" onClick={() => zoom(1.35)} aria-label="Zoom out">−</button>
           <button type="button" onClick={fit}>Fit</button>
@@ -496,10 +573,8 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
           return <button key={l.key} type="button" className={`zb-ly ${l.cls}`} disabled={off} aria-pressed={layers[l.key] && !off} onClick={() => setLayers((v) => ({ ...v, [l.key]: !v[l.key] }))}><i aria-hidden="true" />{l.label}</button>;
         })}
       </div>
-      <div className="zb-lc-box" ref={boxRef} onDoubleClick={fit} role="img" aria-label={summary}>
-        <canvas ref={underRef} className="zb-lc-under" aria-hidden="true" />
+      <div className="zb-lc-box" ref={boxRef} onDoubleClick={fit} onKeyDown={onKey} tabIndex={0} role="group" aria-roledescription="chart" aria-label={summary}>
         <div ref={lwRef} className="zb-lc-lw" />
-        <canvas ref={overRef} className="zb-lc-over" aria-hidden="true" />
         {failed && <p className="zb-empty zb-lc-msg">The chart could not be drawn in this browser.</p>}
         {!failed && error && <p className="error-message zb-lc-msg" role="alert">{error}</p>}
         {!failed && !error && data && !data.candles.length && <p className="zb-empty zb-lc-msg">{data.note ?? 'No completed candles are stored for this candle size.'}</p>}

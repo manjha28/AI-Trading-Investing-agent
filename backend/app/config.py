@@ -260,11 +260,15 @@ class Settings(BaseSettings):
     corporate_action_sync_interval_seconds: int = 86400  # daily, held and watched names only; other stocks are fetched when opened
     universe_close_refresh_enabled: bool = True                    # keep Market watch daily closes current (Dhan history, bounded batches)
     universe_close_refresh_interval_seconds: int = Field(default=1200, ge=60, le=86400)
-    derivatives_scheduler_enabled: bool = False                    # daily instrument-master refresh
+    derivatives_scheduler_enabled: bool = True                     # daily instrument-master refresh (on since 15 Dec: without it the option contracts and expiries go stale)
     derivatives_master_refresh_hour_ist: int = Field(default=8, ge=0, le=23)
-    derivatives_chain_poll_enabled: bool = False                   # live option-chain snapshot polling (rate-limited)
+    derivatives_chain_poll_enabled: bool = True                    # live option-chain snapshots in market hours, zone board F&O stocks first (rate-limited, 1 chain per 3 s)
     derivatives_chain_poll_interval_seconds: int = Field(default=300, ge=60)
-    derivatives_chain_poll_max_underlyings: int = Field(default=10, ge=1, le=100)
+    derivatives_chain_poll_max_underlyings: int = Field(default=40, ge=1, le=100)  # 40 chains x 3 s = 2 minutes of each 5-minute cycle
+    derivatives_futures_oi_poll_enabled: bool = True               # today's 1-minute near-month stock-future candles with OI, for the zone board's F&O stocks
+    derivatives_futures_oi_poll_interval_seconds: int = Field(default=300, ge=60)
+    derivatives_futures_oi_poll_max_underlyings: int = Field(default=40, ge=1, le=200)
+    dhan_history_min_gap_seconds: float = Field(default=0.3, ge=0.2, le=5.0)  # spacing of Dhan candle requests (Data API limit is 5 a second; quotes keep their own 1 a second)
     market_stream_enabled: bool = False
     kafka_bootstrap_servers: str = "localhost:9092"
     valkey_url: str = "redis://localhost:6379/0"

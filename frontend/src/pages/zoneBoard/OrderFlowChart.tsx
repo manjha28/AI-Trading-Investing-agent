@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Board, Card } from './types';
 import { BUILD_UP_LABEL, buildUpOf, cssVar, groupIN, oiUsable, reducedMotion, signed } from './types';
+import { useFrameLoop, useThemeTick } from './motion';
 
 /* Order flow, as on Tredye: every stock's move through the day as one thin line, with dots moving along it, into the ranked
  * bullish and bearish tiles on the right. Lines are the stored 1-minute paths (move from the previous close); the moving dots are
@@ -11,17 +12,29 @@ type Path = Board['paths'][number];
 const GROUPS: [number, number][] = [[13, 20], [8, 12], [4, 7], [1, 3]];
 const COLS = [124, 150, 156, 184];
 const H = 860;
+const BASE_W = 1180;     // the layout's own width; a narrower panel shows it scaled down (to 72% at most) instead of scrolling
+const MIN_K = 0.72;
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 const lastOf = (p: (number | null)[]) => { for (let i = p.length - 1; i >= 0; i -= 1) if (p[i] !== null) return p[i] as number; return null; };
 const moveOf = (c: Card) => c.day_change_pct ?? c.change_pct ?? null;
 
 type Tile = { card: Card; dir: Dir; rank: number; col: number; x: number; y: number; w: number; h: number; was: number | null };
 type Line = { sym: string; up: boolean; pts: [number, number][]; conn: [number, number][] | null; full: [number, number][]; cum: number[]; len: number; tile: boolean };
+type Dot = { L: Line; d: number; v: number };
+type Cols = { up: string; dn: string; ink: string; mute: string; line: string };
 
 function bez(p0: [number, number], p1: [number, number], p2: [number, number], p3: [number, number], n: number): [number, number][] {
   const o: [number, number][] = [];
   for (let i = 0; i <= n; i += 1) { const t = i / n, u = 1 - t; o.push([u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0], u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]]); }
   return o;
+}
+
+/** The point a distance d along a line, by binary search over its cumulative lengths. */
+function pointAt(L: Line, d: number): [number, number] {
+  const c = L.cum; let lo = 0, hi = c.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (c[m] < d) lo = m; else hi = m; }
+  const a = L.full[lo], b = L.full[hi], t = (d - c[lo]) / ((c[hi] - c[lo]) || 1);
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 }
 
 function TileBody({ t, session }: { t: Tile; session: string | null }) {
@@ -55,7 +68,7 @@ export function OrderFlow({ board, bull, bear, session, selected, onPick }: {
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const cvRef = useRef<HTMLCanvasElement | null>(null);
-  const [W, setW] = useState(1180);
+  const [{ W, k }, setSize] = useState({ W: BASE_W, k: 1 });
   const [sector, setSector] = useState<string | null>(null);
   const [side, setSide] = useState<'all' | Dir>('all');
   const [hl, setHl] = useState<string | null>(null);
@@ -64,7 +77,12 @@ export function OrderFlow({ board, bull, bear, session, selected, onPick }: {
   useEffect(() => {
     const el = wrapRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(() => setW(Math.max(1180, el.clientWidth)));
+    const ro = new ResizeObserver(() => {
+      const avail = el.clientWidth;
+      if (!avail) return;
+      const next = avail >= BASE_W ? { W: avail, k: 1 } : { W: BASE_W, k: Math.max(MIN_K, avail / BASE_W) };
+      setSize((cur) => (cur.W === next.W && Math.abs(cur.k - next.k) < 0.002 ? cur : next));
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -127,72 +145,98 @@ export function OrderFlow({ board, bull, bear, session, selected, onPick }: {
   const hlRef = useRef<string | null>(null);
   hlRef.current = hl ?? selected;
 
+  // colours come from the theme once, and again only when the theme changes
+  const theme = useThemeTick();
+  const colRef = useRef<Cols | null>(null);
   useEffect(() => {
-    const cv = cvRef.current;
-    if (!cv) return undefined;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    cv.width = W * dpr; cv.height = H * dpr; cv.style.width = `${W}px`; cv.style.height = `${H}px`;
+    const v = (n: string, f: string) => cssVar(n, cvRef.current) || f;
+    colRef.current = { up: v('--positive', 'rgb(25,211,138)'), dn: v('--negative', 'rgb(255,81,96)'), ink: v('--text', 'rgb(230,234,238)'), mute: v('--text-muted', 'rgb(160,173,186)'), line: v('--border', 'rgb(35,42,50)') };
+  }, [theme]);
+
+  // the moving dots keep their place along a stock's line when the board reloads, so a reload or a hover never restarts them
+  const dotsRef = useRef<Dot[]>([]);
+  useEffect(() => {
+    const was = new Map<string, number[]>();
+    for (const q of dotsRef.current) was.set(q.L.sym, [...(was.get(q.L.sym) ?? []), q.d]);
+    dotsRef.current = lines.flatMap((L) => Array.from({ length: L.conn ? 3 : 1 }, (_, i) => {
+      const old = was.get(L.sym)?.[i];
+      return { L, d: old !== undefined ? Math.min(old, L.len) : Math.random() * L.len, v: (L.conn ? 95 : 70) + Math.random() * 70 };
+    }));
+  }, [lines]);
+
+  // everything that does not move (histogram, scale, every line and connector) is drawn once per change into a cached layer
+  const staticRef = useRef<HTMLCanvasElement | null>(null);
+  const dprOf = () => Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+  const t0 = useRef(0);
+  const prevT = useRef(0);
+  const frame = (t: number) => {
+    const cv = cvRef.current, sc = staticRef.current;
+    if (!cv) return;
     const x = cv.getContext('2d');
-    if (!x) return undefined;
-    const v = (n: string, f: string) => cssVar(n, cv) || f;
-    const up = v('--positive', 'rgb(25,211,138)'), dn = v('--negative', 'rgb(255,81,96)'), ink = v('--text', 'rgb(230,234,238)'), mute = v('--text-muted', 'rgb(160,173,186)'), line = v('--border', 'rgb(35,42,50)');
-    const parts = lines.flatMap((L) => Array.from({ length: L.conn ? 3 : 1 }, () => ({ L, d: Math.random() * L.len, v: (L.conn ? 95 : 70) + Math.random() * 70 })));
-    const rm = reducedMotion();
-    const t0 = performance.now();
-    let prev = 0, raf = 0;
+    const c = colRef.current;
+    if (!x || !c) return;
+    const rm = reducedMotion(), dpr = dprOf();
+    if (!t0.current) t0.current = t;
+    const dt = prevT.current ? Math.min(0.05, (t - prevT.current) / 1000) : 0;
+    prevT.current = t;
+    x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
+    const pr = rm ? 1 : Math.min(1, (t - t0.current) / 1500), e = 1 - Math.pow(1 - pr, 3), cx = geo.lx0 - 20 + e * (W - geo.lx0 + 20);
+    if (sc) { x.save(); x.beginPath(); x.rect(0, 0, cx, H); x.clip(); x.drawImage(sc, 0, 0, W, H); x.restore(); }
+    const h = hlRef.current;
+    if (h) { const L = lines.find((z) => z.sym === h); if (L) { x.strokeStyle = c.ink; x.lineWidth = 2; x.globalAlpha = 0.9; x.beginPath(); L.full.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke(); } }
+    for (const q of dotsRef.current) {
+      if (!rm) q.d = (q.d + q.v * dt) % q.L.len;
+      const [px, py] = pointAt(q.L, q.d);
+      if (px > cx) continue;
+      const on = h === q.L.sym, dm = dimRef.current(q.L.sym, q.L.up), onConn = q.L.conn && q.d > q.L.cum[q.L.pts.length];
+      x.globalAlpha = dm ? 0.15 : on ? 1 : onConn ? 0.95 : 0.7; x.fillStyle = on ? c.ink : q.L.up ? c.up : c.dn;
+      x.beginPath(); x.arc(px, py, on ? 2.8 : onConn ? 2.3 : 1.5, 0, 6.283); x.fill();
+    }
+    x.globalAlpha = 1;
+  };
+  const frameRef = useRef(frame);
+  frameRef.current = frame;
+  useFrameLoop(wrapRef, frame);
+
+  useEffect(() => {
+    const cv = cvRef.current, c = colRef.current;
+    if (!cv || !c) return;
+    const dpr = dprOf();
+    if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+    cv.style.width = `${W}px`; cv.style.height = `${H}px`;
+    const sc = staticRef.current ?? document.createElement('canvas');
+    staticRef.current = sc;
+    sc.width = W * dpr; sc.height = H * dpr;
+    const x = sc.getContext('2d');
+    if (!x) return;
+    x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
+    const { up, dn, ink, mute, line } = c;
     const hist = board.pulse.histogram ?? [];
     const best = sectors[0], worst = sectors[sectors.length - 1];
-    const drawStatic = () => {
-      const hx0 = geo.lx0, hx1 = geo.bx + 6, n = Math.max(1, hist.length), bw = (hx1 - hx0) / n, hb = 104, mxb = Math.max(1, ...hist.map((h) => h.n));
-      hist.forEach((h, i) => { x.fillStyle = h.pct < 0 ? dn : h.pct > 0 ? up : mute; x.globalAlpha = 0.85; const hh = (h.n / mxb) * 56; x.fillRect(hx0 + i * bw + 1.5, hb - hh, bw - 3, hh); });
-      x.globalAlpha = 1; x.fillStyle = mute; x.font = '11px IBM Plex Mono, monospace'; x.textAlign = 'left'; x.fillText('−5% or less', hx0, hb + 14); x.textAlign = 'center'; x.fillText('0', (hx0 + hx1) / 2, hb + 14); x.textAlign = 'right'; x.fillText('+5% or more', hx1, hb + 14);
-      x.textAlign = 'left'; x.fillStyle = ink; x.font = '600 13px DM Sans, sans-serif'; x.fillText('How many stocks sit at each move from the open', hx0, 22);
-      x.font = '12px DM Sans, sans-serif';
-      if (worst) { x.fillStyle = dn; x.fillText(`Weakest: ${worst.sector} ${signed(worst.median_pct ?? worst.avg_pct)}`, hx0, 40); }
-      if (best) { x.textAlign = 'right'; x.fillStyle = up; x.fillText(`Strongest: ${best.sector} ${signed(best.median_pct ?? best.avg_pct)}`, hx1, 40); }
-      x.textAlign = 'right'; x.fillStyle = ink; x.font = '600 12px DM Sans, sans-serif'; x.fillText(`▲ ${board.pulse.up} up   ▼ ${board.pulse.down} down${board.pulse.flat !== undefined ? `   ${board.pulse.flat} flat (within ±${board.pulse.flat_pct}%)` : ''}`, hx1, 60);
-      x.strokeStyle = line; x.lineWidth = 1; x.setLineDash([3, 4]);
-      for (const q of [-4, -2, 2, 4]) { const y = geo.fy(q); x.beginPath(); x.moveTo(geo.lx0, y); x.lineTo(geo.lx1, y); x.stroke(); }
-      x.setLineDash([]); x.fillStyle = mute; x.font = '11px IBM Plex Mono, monospace'; x.textAlign = 'right';
-      for (const q of [-6, -4, -2, 2, 4, 6]) x.fillText(`${q > 0 ? '+' : '−'}${Math.abs(q)}%`, geo.lx0 - 6, geo.fy(q) + 4);
-      x.textAlign = 'left'; x.fillText('9:15', geo.lx0, geo.bot + 16); x.textAlign = 'right'; x.fillText('now', geo.lx1, geo.bot + 16);
-      x.lineWidth = 1; x.lineJoin = 'round';
-      for (const L of lines) { const d = dimRef.current(L.sym, L.up); x.strokeStyle = L.up ? up : dn; x.globalAlpha = d ? 0.05 : 0.2; x.beginPath(); L.pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke(); }
-      x.globalAlpha = 1; x.strokeStyle = ink; x.lineWidth = 1.4; x.beginPath(); x.moveTo(geo.lx0, geo.mid); x.lineTo(geo.bx + 10, geo.mid); x.stroke();
-      x.fillStyle = ink; x.textAlign = 'right'; x.font = '600 11px IBM Plex Mono, monospace'; x.fillText('0', geo.lx0 - 6, geo.mid + 4);
-      x.lineWidth = 1.2;
-      for (const L of lines) { if (!L.conn) continue; x.strokeStyle = L.up ? up : dn; x.globalAlpha = dimRef.current(L.sym, L.up) ? 0.06 : 0.42; x.beginPath(); L.conn.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke(); }
-      x.globalAlpha = 1;
-    };
-    const at = (L: Line, d: number): [number, number] => {
-      const c = L.cum; let lo = 0, hi = c.length - 1;
-      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (c[m] < d) lo = m; else hi = m; }
-      const a = L.full[lo], b = L.full[hi], t = (d - c[lo]) / ((c[hi] - c[lo]) || 1);
-      return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-    };
-    const frame = (t: number) => {
-      const dt = prev ? Math.min(0.05, (t - prev) / 1000) : 0;
-      prev = t;
-      x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, W, H);
-      const pr = rm ? 1 : Math.min(1, (t - t0) / 1500), e = 1 - Math.pow(1 - pr, 3), cx = geo.lx0 - 20 + e * (W - geo.lx0 + 20);
-      x.save(); x.beginPath(); x.rect(0, 0, cx, H); x.clip(); drawStatic(); x.restore();
-      const h = hlRef.current;
-      if (h) { const L = lines.find((z) => z.sym === h); if (L) { x.strokeStyle = ink; x.lineWidth = 2; x.globalAlpha = 0.9; x.beginPath(); L.full.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke(); } }
-      for (const q of parts) {
-        if (!rm) q.d = (q.d + q.v * dt) % q.L.len;
-        const [px, py] = at(q.L, q.d);
-        if (px > cx) continue;
-        const on = h === q.L.sym, dm = dimRef.current(q.L.sym, q.L.up), onConn = q.L.conn && q.d > q.L.cum[q.L.pts.length];
-        x.globalAlpha = dm ? 0.15 : on ? 1 : onConn ? 0.95 : 0.7; x.fillStyle = on ? ink : q.L.up ? up : dn;
-        x.beginPath(); x.arc(px, py, on ? 2.8 : onConn ? 2.3 : 1.5, 0, 6.283); x.fill();
-      }
-      x.globalAlpha = 1;
-    };
-    const loop = (t: number) => { frame(t); raf = window.requestAnimationFrame(loop); };
-    if (rm) { frame(performance.now()); return undefined; }
-    raf = window.requestAnimationFrame(loop);
-    return () => window.cancelAnimationFrame(raf);
-  }, [lines, geo, W, board.pulse, sectors, sector, side, hl, selected]);
+    const hx0 = geo.lx0, hx1 = geo.bx + 6, n = Math.max(1, hist.length), bw = (hx1 - hx0) / n, hb = 104, mxb = Math.max(1, ...hist.map((q) => q.n));
+    hist.forEach((q, i) => { x.fillStyle = q.pct < 0 ? dn : q.pct > 0 ? up : mute; x.globalAlpha = 0.85; const hh = (q.n / mxb) * 56; x.fillRect(hx0 + i * bw + 1.5, hb - hh, bw - 3, hh); });
+    x.globalAlpha = 1; x.fillStyle = mute; x.font = '11px IBM Plex Mono, monospace'; x.textAlign = 'left'; x.fillText('−5% or less', hx0, hb + 14); x.textAlign = 'center'; x.fillText('0', (hx0 + hx1) / 2, hb + 14); x.textAlign = 'right'; x.fillText('+5% or more', hx1, hb + 14);
+    x.textAlign = 'left'; x.fillStyle = ink; x.font = '600 13px DM Sans, sans-serif'; x.fillText('How many stocks sit at each move from the open', hx0, 22);
+    x.font = '12px DM Sans, sans-serif';
+    if (worst) { x.fillStyle = dn; x.fillText(`Weakest: ${worst.sector} ${signed(worst.median_pct ?? worst.avg_pct)}`, hx0, 40); }
+    if (best) { x.textAlign = 'right'; x.fillStyle = up; x.fillText(`Strongest: ${best.sector} ${signed(best.median_pct ?? best.avg_pct)}`, hx1, 40); }
+    x.textAlign = 'right'; x.fillStyle = ink; x.font = '600 12px DM Sans, sans-serif'; x.fillText(`▲ ${board.pulse.up} up   ▼ ${board.pulse.down} down${board.pulse.flat !== undefined ? `   ${board.pulse.flat} flat (within ±${board.pulse.flat_pct}%)` : ''}`, hx1, 60);
+    x.strokeStyle = line; x.lineWidth = 1; x.setLineDash([3, 4]);
+    for (const q of [-4, -2, 2, 4]) { const y = geo.fy(q); x.beginPath(); x.moveTo(geo.lx0, y); x.lineTo(geo.lx1, y); x.stroke(); }
+    x.setLineDash([]); x.fillStyle = mute; x.font = '11px IBM Plex Mono, monospace'; x.textAlign = 'right';
+    for (const q of [-6, -4, -2, 2, 4, 6]) x.fillText(`${q > 0 ? '+' : '−'}${Math.abs(q)}%`, geo.lx0 - 6, geo.fy(q) + 4);
+    x.textAlign = 'left'; x.fillText('9:15', geo.lx0, geo.bot + 16); x.textAlign = 'right'; x.fillText('now', geo.lx1, geo.bot + 16);
+    x.lineWidth = 1; x.lineJoin = 'round';
+    for (const L of lines) { const d = dimRef.current(L.sym, L.up); x.strokeStyle = L.up ? up : dn; x.globalAlpha = d ? 0.05 : 0.2; x.beginPath(); L.pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke(); }
+    x.globalAlpha = 1; x.strokeStyle = ink; x.lineWidth = 1.4; x.beginPath(); x.moveTo(geo.lx0, geo.mid); x.lineTo(geo.bx + 10, geo.mid); x.stroke();
+    x.fillStyle = ink; x.textAlign = 'right'; x.font = '600 11px IBM Plex Mono, monospace'; x.fillText('0', geo.lx0 - 6, geo.mid + 4);
+    x.lineWidth = 1.2;
+    for (const L of lines) { if (!L.conn) continue; x.strokeStyle = L.up ? up : dn; x.globalAlpha = dimRef.current(L.sym, L.up) ? 0.06 : 0.42; x.beginPath(); L.conn.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke(); }
+    x.globalAlpha = 1;
+    frameRef.current(performance.now());
+  }, [lines, geo, W, board.pulse, sectors, sector, side, theme]);
+  // with reduced motion nothing loops, so a hover or a pick repaints once
+  useEffect(() => { if (reducedMotion()) frameRef.current(performance.now()); }, [hl, selected]);
 
   const secMax = Math.max(0.01, ...sectors.map((s) => Math.abs(s.median_pct ?? s.avg_pct ?? 0)));
   return (
@@ -205,7 +249,8 @@ export function OrderFlow({ board, bull, bear, session, selected, onPick }: {
         {sector && <button type="button" className="secondary-button" onClick={() => setSector(null)}>Clear sector: {sector}</button>}
       </div>
       <div className="zb-scroll" ref={wrapRef}>
-        <div className="zb-of-box" style={{ width: W, height: H }}>
+        <div className="zb-of-fit" style={{ width: W * k, height: H * k }}>
+        <div className="zb-of-box" style={{ width: W, height: H, transform: k < 1 ? `scale(${k})` : undefined }}>
           <canvas ref={cvRef} role="img" aria-label={`Intraday lines for ${lines.length} stocks flowing into ${tiles.length} ranked bullish and bearish tiles. ${board.pulse.up} stocks up and ${board.pulse.down} down.`} />
           <nav className="zb-secs" aria-label="Sectors, median move">
             <h4>Sectors, median move</h4>
@@ -230,6 +275,7 @@ export function OrderFlow({ board, bull, bear, session, selected, onPick }: {
               <TileBody t={t} session={session} />
             </button>
           ))}
+        </div>
         </div>
       </div>
       <div className="zb-of-legend"><span><i className="up" />Bullish line and tile</span><span><i className="dn" />Bearish</span><span>Ranks 1 to 3: the 5 zone checks (filled = passed, dashed = unknown)</span><span>Ranks 4 to 7: futures OI build-up</span><span>Ranks 8 to 12: today's volume at price, with last price</span><span>The moving dots are drawing only, not data.</span></div>
@@ -281,7 +327,7 @@ export function Leaders({ board, bull, bear, session, selected, onPick }: { boar
             <button key={`${dir}:${c.symbol}`} type="button" className={`zb-hero ${up ? 'bull' : 'bear'}${selected === c.symbol ? ' sel' : ''}`} style={{ animationDelay: `${i * 0.07}s` }} onClick={() => onPick(c, dir)}>
               <span className="zb-hh"><span className="zb-av" aria-hidden="true">{c.symbol.slice(0, 2)}</span><span className="zb-hnm"><b>{c.symbol}</b><span>{c.sector ?? 'Unclassified'} · ₹{groupIN(c.last)}</span></span><span className={`zb-pill ${up ? 'bullish' : 'bearish'}`}>{up ? 'BULLISH' : 'BEARISH'}</span></span>
               <span className="zb-hrow"><Ring v={c.flow_strength ?? null} up={up} /><span className="zb-hinfo"><span className={`zb-hbig ${(mv ?? 0) >= 0 ? 'pos' : 'neg'}`}>{signed(mv)}</span>
-                <span className="zb-mini">Rank {rank} · {c.zone.passed ?? 0} of 5 zone checks · buy share about {c.buy_share === null || c.buy_share === undefined ? '—' : `${Math.round(c.buy_share)}%`} (estimate)</span>
+                <span className="zb-mini">Rank {rank} · {c.zone.passed ?? 0} of 5 zone checks · {c.context?.depth?.current && c.context.depth.buy_share !== null ? `order book ${Math.round(c.context.depth.buy_share * 100)}% buy` : `buy share about ${c.buy_share === null || c.buy_share === undefined ? '—' : `${Math.round(c.buy_share)}%`} (estimate)`}</span>
                 <span className={`zb-oi ${bu ?? 'NA'}`}>{!c.fno ? 'Not in F&O' : bu ? `${BUILD_UP_LABEL[bu]} · OI ${signed(oi?.change_pct, 1)}` : 'OI —'}</span></span></span>
               <Spark path={paths.get(c.symbol)} card={c} up={up} />
               <span className="zb-lv"><span className="z"><b>Zone</b>{groupIN(c.zone.lo)}–{groupIN(c.zone.hi)}</span><span><b>{up ? 'Next resistance' : 'Next support'}</b>{c.zone.next_level ? groupIN(c.zone.next_level.price) : '—'}</span><span><b>VWAP</b>{groupIN(c.vwap)}</span></span>

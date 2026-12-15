@@ -1,19 +1,22 @@
-"""Delivery % and futures open interest for the zone board. Read-only, from stored data only (NSE full bhavcopy DELIV_PER; Dhan daily futures candles). Unknown stays None with a stated reason;
+"""Delivery %, futures open interest and the latest best bid/ask for the zone board. Read-only, from stored data only (NSE full bhavcopy DELIV_PER; Dhan daily futures candles). Unknown stays None with a stated reason;
 nothing is estimated or carried forward as if current. Decision support, not investment advice."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.models import Instrument
 from app.models.delivery import DeliveryPercentage
+from app.models.quote_depth import QuoteDepth
 from app.models.derivatives import DerivativeContract, FuturesCandle1d
 
 PRIOR_SESSIONS = 10
 MIN_PRIOR = 3
+DEPTH_FRESH_MINUTES = 10     # a bid/ask captured longer ago than this is shown with its time and marked not current
 ROLL_JUMP_PCT = 40.0          # a one-day OI move this large on the provider-rolled series is far more likely a contract roll than positioning, so no change is shown
 
 
@@ -70,11 +73,37 @@ def open_interest(db: Session, symbols: list[str], session: date | None) -> dict
     return out
 
 
+def _px(x: Decimal | None) -> str | None:
+    return None if x is None else str(x.quantize(Decimal("0.01")))      # NSE ticks are 0.01 or coarser
+
+
+def depth(db: Session, symbols: list[str], now: datetime | None = None) -> dict[str, dict[str, Any]]:
+    """{SYMBOL: best bid/ask, their quantities, total pending buy/sell quantity, spread %, captured_at, current} from the latest stored Dhan quote.
+    Absent when nothing was captured; a missing side stays None. Prices as strings (Decimal), never floats."""
+    if not symbols:
+        return {}
+    now = now or datetime.now(timezone.utc)
+    out: dict[str, dict[str, Any]] = {}
+    for sym, q in db.execute(select(Instrument.symbol, QuoteDepth).join(QuoteDepth, QuoteDepth.instrument_id == Instrument.id)
+                             .where(Instrument.symbol.in_([s.upper() for s in symbols]), Instrument.instrument_kind == "stock")).all():
+        at = q.captured_at if q.captured_at.tzinfo else q.captured_at.replace(tzinfo=timezone.utc)
+        spread = None
+        if q.bid is not None and q.ask is not None and q.ask >= q.bid:
+            mid = (q.bid + q.ask) / 2
+            spread = float(((q.ask - q.bid) / mid * 100).quantize(Decimal("0.001"))) if mid > 0 else None
+        tb, ts = q.total_buy_qty, q.total_sell_qty
+        out[sym.upper()] = {"bid": _px(q.bid), "bid_qty": q.bid_qty, "ask": _px(q.ask), "ask_qty": q.ask_qty,
+                            "total_buy_qty": tb, "total_sell_qty": ts, "buy_share": round(tb / (tb + ts), 3) if tb is not None and ts is not None and tb + ts > 0 else None,
+                            "spread_pct": spread, "captured_at": at.isoformat(), "current": now - at <= timedelta(minutes=DEPTH_FRESH_MINUTES)}
+    return out
+
+
 def attach(db: Session, symbols: list[str], session: date | None, fno: set[str]) -> dict[str, dict[str, Any]]:
-    """{symbol: {"delivery": ..|None, "oi": ..|None}} for the given symbols; OI only for F&O stocks."""
+    """{symbol: {"delivery": ..|None, "oi": ..|None, "depth": ..|None}} for the given symbols; OI only for F&O stocks."""
     d = delivery(db, symbols, session)
     o = open_interest(db, [s for s in symbols if s.upper() in fno], session)
-    return {s: {"delivery": d.get(s.upper()), "oi": o.get(s.upper())} for s in symbols}
+    q = depth(db, symbols)
+    return {s: {"delivery": d.get(s.upper()), "oi": o.get(s.upper()), "depth": q.get(s.upper())} for s in symbols}
 
 
 def newest_oi_day(db: Session) -> date | None:

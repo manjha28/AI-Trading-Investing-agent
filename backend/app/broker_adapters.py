@@ -372,6 +372,25 @@ def _wait_for_dhan_market_data() -> None:
         time.sleep(delay)
 
 
+_dhan_history_lock = threading.Lock()
+_dhan_next_history_at = 0.0
+
+
+def _wait_for_dhan_history() -> None:
+    """Spacing for Dhan's candle (historical/intraday chart) requests only. Dhan allows about 5 Data API requests a second, but every Dhan call used to share the
+    one-a-second gate above, so a zone board pass over ~780 stocks took 17 minutes. Quotes, company info and the derivatives client keep the one-a-second gate,
+    so candles at the configured gap (0.3 s by default) plus those stay under 5 a second together."""
+    global _dhan_next_history_at
+    from app.config import settings
+    gap = float(getattr(settings, "dhan_history_min_gap_seconds", 1.0))
+    with _dhan_history_lock:
+        now = time.monotonic()
+        delay = max(0.0, _dhan_next_history_at - now)
+        _dhan_next_history_at = now + delay + gap
+    if delay:
+        time.sleep(delay)
+
+
 def _dhan_feed_url(access_token: str, client_id: str) -> str:
     query = urlencode({
         "version": "2",
@@ -1169,31 +1188,36 @@ class DhanAdapter(BrokerAdapter):
         cached = cls._equity_index_cache
         if cached is not None and cached[0] == master_timestamp:
             return cached[1]
-        index: dict[tuple[str, str], dict[str, str]] = {}
-        ambiguous: set[tuple[str, str]] = set()
-        for row in rows:
-            exchange = row.get("EXCH_ID", "").upper()
-            if (
-                exchange not in {"NSE", "BSE"}
-                or row.get("SEGMENT", "").upper() != "E"
-                or row.get("INSTRUMENT", "").upper() != "EQUITY"
-                or row.get("SERIES", "").upper() != "EQ"
-            ):
-                continue
-            for raw_symbol in (
-                row.get("UNDERLYING_SYMBOL", ""),
-                row.get("SYMBOL_NAME", ""),
-            ):
-                symbol = raw_symbol.strip().upper().removesuffix("-EQ")
-                if symbol and row.get("SECURITY_ID", "").strip().isdigit():
-                    key = (exchange, symbol)
-                    if key in ambiguous:
-                        continue
-                    if key in index and index[key]["SECURITY_ID"] != row["SECURITY_ID"]:
-                        index.pop(key)
-                        ambiguous.add(key)
-                    else:
-                        index[key] = row
+        equities = [
+            row for row in rows
+            if row.get("EXCH_ID", "").upper() in {"NSE", "BSE"}
+            and row.get("SEGMENT", "").upper() == "E"
+            and row.get("INSTRUMENT", "").upper() == "EQUITY"
+            and row.get("SERIES", "").upper() == "EQ"
+            and row.get("SECURITY_ID", "").strip().isdigit()
+        ]
+
+        def tier(column: str) -> dict[tuple[str, str], dict[str, str]]:
+            found: dict[tuple[str, str], dict[str, str]] = {}
+            ambiguous: set[tuple[str, str]] = set()
+            for row in equities:
+                symbol = row.get(column, "").strip().upper().removesuffix("-EQ")
+                if not symbol:
+                    continue
+                key = (row.get("EXCH_ID", "").upper(), symbol)
+                if key in ambiguous:
+                    continue
+                if key in found and found[key]["SECURITY_ID"] != row["SECURITY_ID"]:
+                    found.pop(key)
+                    ambiguous.add(key)
+                else:
+                    found[key] = row
+            return found
+
+        # The trading symbol (UNDERLYING_SYMBOL) wins over a display name (SYMBOL_NAME) that happens to read the same: before, a second security whose
+        # name matched a ticker made the ticker ambiguous, and stocks such as RELIANCE and SBIN failed every live refresh as "provider_symbol_unavailable".
+        index = tier("SYMBOL_NAME")
+        index.update(tier("UNDERLYING_SYMBOL"))
         cls._equity_index_cache = (master_timestamp, index)
         return index
 
@@ -1406,6 +1430,68 @@ class DhanAdapter(BrokerAdapter):
             if last <= 0 or tick is None:
                 continue
             out[sid] = (_quantize_price_text(last, tick), _quantize_price_text(close, tick) if close > 0 else None)
+        return out
+
+    def get_market_depth_batch(
+        self,
+        access_token: str,
+        tokens: Mapping[str, str],
+        instruments_by_segment: Mapping[str, list[str]],
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """Best bid and ask (price and quantity) plus the total pending buy and sell quantity per security, from Dhan's market quote. Read-only; one request
+        per 1000 securities, behind the one-a-second quote gate. A side with no order, a zero price or a missing field is left as None, never zero."""
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        pairs = [(seg, str(sid)) for seg, ids in instruments_by_segment.items() if seg in {"NSE_EQ", "BSE_EQ"} for sid in ids if str(sid).isdigit()]
+
+        def dec(value: Any) -> Decimal | None:
+            try:
+                d = Decimal(str(value))
+            except (InvalidOperation, ValueError, TypeError):
+                return None
+            return d if d > 0 else None
+
+        def qty(value: Any) -> int | None:
+            try:
+                n = int(value)
+            except (ValueError, TypeError):
+                return None
+            return n if n >= 0 else None
+
+        for i in range(0, len(pairs), 1000):
+            chunk = pairs[i:i + 1000]
+            body: dict[str, list[int]] = {}
+            for seg, sid in chunk:
+                body.setdefault(seg, []).append(int(sid))
+            _wait_for_dhan_market_data()
+            payload = _request(
+                "POST", f"{self.api_root}/v2/marketfeed/quote", diagnostic_stage="market_quote_api_request",
+                headers={"access-token": access_token, "client-id": tokens["client_id"], "Accept": "application/json", "Content-Type": "application/json"},
+                json=body,
+            )
+            self._check_market_data_payload(payload)
+            data = payload.get("data") if isinstance(payload, dict) and payload.get("status") == "success" else None
+            if not isinstance(data, dict):
+                raise BrokerAdapterError("Dhan market quote response has an unexpected format", category="invalid_provider_response")
+            for seg, sid in chunk:
+                seg_data = data.get(seg)
+                record = (seg_data.get(sid) or seg_data.get(int(sid))) if isinstance(seg_data, dict) else None
+                if not isinstance(record, dict):
+                    continue
+                depth = record.get("depth") if isinstance(record.get("depth"), dict) else {}
+                buys = depth.get("buy") if isinstance(depth.get("buy"), list) else []
+                sells = depth.get("sell") if isinstance(depth.get("sell"), list) else []
+                best_buy = next((b for b in buys if isinstance(b, dict) and dec(b.get("price")) is not None and (qty(b.get("quantity")) or 0) > 0), None)
+                best_sell = next((a for a in sells if isinstance(a, dict) and dec(a.get("price")) is not None and (qty(a.get("quantity")) or 0) > 0), None)
+                traded_at = None
+                try:
+                    traded_at = datetime.strptime(str(record["last_trade_time"]), "%d/%m/%Y %H:%M:%S").replace(tzinfo=ZoneInfo("Asia/Kolkata")).astimezone(timezone.utc)
+                except (KeyError, ValueError, TypeError):
+                    traded_at = None
+                out[(seg, sid)] = {
+                    "bid": dec(best_buy.get("price")) if best_buy else None, "bid_qty": qty(best_buy.get("quantity")) if best_buy else None,
+                    "ask": dec(best_sell.get("price")) if best_sell else None, "ask_qty": qty(best_sell.get("quantity")) if best_sell else None,
+                    "total_buy_qty": qty(record.get("buy_quantity")), "total_sell_qty": qty(record.get("sell_quantity")), "last_trade_at": traded_at,
+                }
         return out
 
     def get_market_quotes_batch(

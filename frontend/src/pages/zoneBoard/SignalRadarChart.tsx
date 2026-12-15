@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Signals } from './types';
 import { cssVar, groupIN, num, reducedMotion } from './types';
+import { useFrameLoop, useThemeTick } from './motion';
 
 /* The eight-signal radar with a sweeping beam, the -10..+10 signal score as a gauge, the six score parts with their reasons,
  * and the expected range by expiry. Every value comes from /zone-board/stocks/{symbol}/signals; a spoke with no data shows a dash
@@ -35,71 +36,74 @@ function Radar({ signals }: { signals: Signals }) {
   const st = useRef({ cur: Array(8).fill(50) as number[], from: Array(8).fill(50) as number[], to: Array(8).fill(50) as number[], t0: 0, ang: -Math.PI / 2, ping: Array(8).fill(0) as number[], prev: 0 });
   const sig = useRef(signals);
   sig.current = signals;
+  const theme = useThemeTick();
+  const colRef = useRef<Record<'ink' | 'mute' | 'line' | 'beam' | 'up' | 'dn' | 'card', string> | null>(null);
+  useEffect(() => {
+    const v = (n: string, f: string) => cssVar(n, ref.current) || f;
+    colRef.current = { ink: v('--text', 'rgb(230,234,238)'), mute: v('--text-muted', 'rgb(160,173,186)'), line: v('--border', 'rgb(35,42,50)'), beam: v('--link', 'rgb(106,169,255)'),
+      up: v('--positive', 'rgb(25,211,138)'), dn: v('--negative', 'rgb(255,81,96)'), card: v('--surface-1', 'rgb(18,23,29)') };
+  }, [theme]);
+  const draw = (t: number) => {
+    const cv = ref.current, s = st.current, data = sig.current, col0 = colRef.current;
+    if (!cv || !col0) return;
+    const w = cv.clientWidth;
+    if (!w) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(w * dpr); }
+    const x = cv.getContext('2d');
+    if (!x) return;
+    const rm = reducedMotion(), dt = s.prev ? Math.min(0.05, (t - s.prev) / 1000) : 0;
+    s.prev = t;
+    x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, w);
+    const { ink, mute, line, beam, up, dn, card } = col0;
+    const c = w / 2, R = c - 62;
+    const k = rm ? 1 : 1 - Math.pow(1 - Math.min(1, (t - s.t0) / 900), 3);
+    s.cur = s.from.map((f, i) => f + (s.to[i] - f) * k);
+    const A = (i: number) => (i * Math.PI) / 4 - Math.PI / 2, P = (i: number, val: number): [number, number] => [c + Math.cos(A(i)) * R * val / 100, c + Math.sin(A(i)) * R * val / 100];
+    x.lineWidth = 1;
+    for (const r of [25, 50, 75, 100]) {
+      x.strokeStyle = r === 50 ? mute : line; x.setLineDash(r === 50 ? [4, 4] : []); x.beginPath();
+      for (let i = 0; i <= 8; i += 1) { const [a, b] = P(i % 8, r); if (i) x.lineTo(a, b); else x.moveTo(a, b); }
+      x.stroke();
+    }
+    x.setLineDash([]);
+    for (let i = 0; i < 8; i += 1) { x.strokeStyle = line; x.beginPath(); x.moveTo(c, c); const [a, b] = P(i, 100); x.lineTo(a, b); x.stroke(); }
+    if (!rm) s.ang += dt * 1.6;
+    const ang = s.ang;
+    if (!rm) {
+      for (let j = 0; j < 28; j += 1) { const a0 = ang - j * 0.045, a1 = a0 - 0.05; x.fillStyle = beam; x.globalAlpha = 0.32 * (1 - j / 28) ** 1.6; x.beginPath(); x.moveTo(c, c); x.arc(c, c, R, a1, a0); x.closePath(); x.fill(); }
+      x.globalAlpha = 0.9; x.strokeStyle = beam; x.lineWidth = 2; x.beginPath(); x.moveTo(c, c); x.lineTo(c + Math.cos(ang) * R, c + Math.sin(ang) * R); x.stroke(); x.globalAlpha = 1;
+    }
+    const col = (data.score ?? 0) < 0 ? dn : up;
+    x.fillStyle = col; x.globalAlpha = 0.22; x.beginPath();
+    s.cur.forEach((val, i) => { const [a, b] = P(i, val); if (i) x.lineTo(a, b); else x.moveTo(a, b); });
+    x.closePath(); x.fill(); x.globalAlpha = 1; x.strokeStyle = col; x.lineWidth = 2; x.stroke();
+    const na = (((ang + Math.PI / 2) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    s.cur.forEach((val, i) => {
+      const dd = na - (i * Math.PI) / 4;
+      if (!rm && dd >= 0 && dd < dt * 1.6 + 0.001) s.ping[i] = 1;
+      const [a, b] = P(i, val);
+      if (s.ping[i] > 0) { x.strokeStyle = col; x.globalAlpha = s.ping[i]; x.lineWidth = 1.5; x.beginPath(); x.arc(a, b, 4 + (1 - s.ping[i]) * 14, 0, 6.283); x.stroke(); s.ping[i] = Math.max(0, s.ping[i] - dt * 1.4); }
+      x.globalAlpha = 1; x.fillStyle = data.spokes[i]?.value === null ? line : col; x.beginPath(); x.arc(a, b, 4, 0, 6.283); x.fill(); x.strokeStyle = card; x.lineWidth = 1.5; x.stroke();
+    });
+    data.spokes.forEach((sp, i) => {
+      const [a, b] = P(i, 100), ca = Math.cos(A(i)), sa = Math.sin(A(i));
+      x.textAlign = ca > 0.3 ? 'left' : ca < -0.3 ? 'right' : 'center';
+      const lx = a + ca * 10, ly = b + sa * 12 + (sa > 0.3 ? 8 : sa < -0.3 ? -4 : 4), words = sp.label.split(' '), two = sp.label.length > 12 && words.length > 1;
+      x.fillStyle = ink; x.font = '600 12px DM Sans, sans-serif';
+      if (two) { x.fillText(words.slice(0, Math.ceil(words.length / 2)).join(' '), lx, ly - 7); x.fillText(words.slice(Math.ceil(words.length / 2)).join(' '), lx, ly + 7); } else x.fillText(sp.label, lx, ly);
+      x.fillStyle = mute; x.font = '11px IBM Plex Mono, monospace'; x.fillText(sp.value === null ? '—' : String(sp.value), lx, ly + (two ? 21 : 14));
+    });
+  };
+  const drawRef = useRef(draw);
+  drawRef.current = draw;
+  useFrameLoop(ref, draw);
+  // a new stock moves the shape from where it was; with reduced motion it jumps there and is drawn once
   useEffect(() => {
     const s = st.current;
     s.from = s.cur.slice(); s.to = signals.spokes.map((x) => (x.value === null ? 0 : Math.min(100, Math.max(0, x.value)))); s.t0 = performance.now();
-  }, [signals]);
-  useEffect(() => {
-    let raf = 0;
-    const draw = (t: number) => {
-      const cv = ref.current, s = st.current, data = sig.current;
-      if (!cv) return;
-      const w = cv.clientWidth;
-      if (!w) return;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(w * dpr); }
-      const x = cv.getContext('2d');
-      if (!x) return;
-      const rm = reducedMotion(), dt = s.prev ? Math.min(0.05, (t - s.prev) / 1000) : 0;
-      s.prev = t;
-      x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, w);
-      const v = (n: string, f: string) => cssVar(n, cv) || f;
-      const ink = v('--text', 'rgb(230,234,238)'), mute = v('--text-muted', 'rgb(160,173,186)'), line = v('--border', 'rgb(35,42,50)'), beam = v('--link', 'rgb(106,169,255)'),
-        up = v('--positive', 'rgb(25,211,138)'), dn = v('--negative', 'rgb(255,81,96)'), card = v('--surface-1', 'rgb(18,23,29)');
-      const c = w / 2, R = c - 62;
-      const k = rm ? 1 : 1 - Math.pow(1 - Math.min(1, (t - s.t0) / 900), 3);
-      s.cur = s.from.map((f, i) => f + (s.to[i] - f) * k);
-      const A = (i: number) => (i * Math.PI) / 4 - Math.PI / 2, P = (i: number, val: number): [number, number] => [c + Math.cos(A(i)) * R * val / 100, c + Math.sin(A(i)) * R * val / 100];
-      x.lineWidth = 1;
-      for (const r of [25, 50, 75, 100]) {
-        x.strokeStyle = r === 50 ? mute : line; x.setLineDash(r === 50 ? [4, 4] : []); x.beginPath();
-        for (let i = 0; i <= 8; i += 1) { const [a, b] = P(i % 8, r); if (i) x.lineTo(a, b); else x.moveTo(a, b); }
-        x.stroke();
-      }
-      x.setLineDash([]);
-      for (let i = 0; i < 8; i += 1) { x.strokeStyle = line; x.beginPath(); x.moveTo(c, c); const [a, b] = P(i, 100); x.lineTo(a, b); x.stroke(); }
-      if (!rm) s.ang += dt * 1.6;
-      const ang = s.ang;
-      if (!rm) {
-        for (let j = 0; j < 28; j += 1) { const a0 = ang - j * 0.045, a1 = a0 - 0.05; x.fillStyle = beam; x.globalAlpha = 0.32 * (1 - j / 28) ** 1.6; x.beginPath(); x.moveTo(c, c); x.arc(c, c, R, a1, a0); x.closePath(); x.fill(); }
-        x.globalAlpha = 0.9; x.strokeStyle = beam; x.lineWidth = 2; x.beginPath(); x.moveTo(c, c); x.lineTo(c + Math.cos(ang) * R, c + Math.sin(ang) * R); x.stroke(); x.globalAlpha = 1;
-      }
-      const col = (data.score ?? 0) < 0 ? dn : up;
-      x.fillStyle = col; x.globalAlpha = 0.22; x.beginPath();
-      s.cur.forEach((val, i) => { const [a, b] = P(i, val); if (i) x.lineTo(a, b); else x.moveTo(a, b); });
-      x.closePath(); x.fill(); x.globalAlpha = 1; x.strokeStyle = col; x.lineWidth = 2; x.stroke();
-      const na = (((ang + Math.PI / 2) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-      s.cur.forEach((val, i) => {
-        const dd = na - (i * Math.PI) / 4;
-        if (!rm && dd >= 0 && dd < dt * 1.6 + 0.001) s.ping[i] = 1;
-        const [a, b] = P(i, val);
-        if (s.ping[i] > 0) { x.strokeStyle = col; x.globalAlpha = s.ping[i]; x.lineWidth = 1.5; x.beginPath(); x.arc(a, b, 4 + (1 - s.ping[i]) * 14, 0, 6.283); x.stroke(); s.ping[i] = Math.max(0, s.ping[i] - dt * 1.4); }
-        x.globalAlpha = 1; x.fillStyle = data.spokes[i]?.value === null ? line : col; x.beginPath(); x.arc(a, b, 4, 0, 6.283); x.fill(); x.strokeStyle = card; x.lineWidth = 1.5; x.stroke();
-      });
-      data.spokes.forEach((sp, i) => {
-        const [a, b] = P(i, 100), ca = Math.cos(A(i)), sa = Math.sin(A(i));
-        x.textAlign = ca > 0.3 ? 'left' : ca < -0.3 ? 'right' : 'center';
-        const lx = a + ca * 10, ly = b + sa * 12 + (sa > 0.3 ? 8 : sa < -0.3 ? -4 : 4), words = sp.label.split(' '), two = sp.label.length > 12 && words.length > 1;
-        x.fillStyle = ink; x.font = '600 12px DM Sans, sans-serif';
-        if (two) { x.fillText(words.slice(0, Math.ceil(words.length / 2)).join(' '), lx, ly - 7); x.fillText(words.slice(Math.ceil(words.length / 2)).join(' '), lx, ly + 7); } else x.fillText(sp.label, lx, ly);
-        x.fillStyle = mute; x.font = '11px IBM Plex Mono, monospace'; x.fillText(sp.value === null ? '—' : String(sp.value), lx, ly + (two ? 21 : 14));
-      });
-    };
-    const loop = (t: number) => { draw(t); raf = window.requestAnimationFrame(loop); };
-    if (reducedMotion()) { draw(performance.now()); return undefined; }
-    raf = window.requestAnimationFrame(loop);
-    return () => window.cancelAnimationFrame(raf);
-  }, []);
+    if (reducedMotion()) drawRef.current(performance.now());
+  }, [signals, theme]);
   const text = signals.spokes.map((s) => `${s.label} ${s.value ?? 'unknown'}`).join(', ');
   return <canvas ref={ref} className="zb-radar" role="img" aria-label={`Eight-signal radar, 50 is neutral and above 50 leans bullish: ${text}.`} />;
 }

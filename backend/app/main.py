@@ -226,7 +226,7 @@ async def lifespan(_app: FastAPI):
         _leader(buy_band_alert_loop, 'buy_band_alerts')              # Telegram: Buy now / Buy on trigger stocks trading in their buy band (15-minute checks) and the 3:15 PM table
     if run_background:
         from app.zone_live_refresh import zone_live_refresh_loop
-        _leader(zone_live_refresh_loop, 'zone_live')                 # session hours: newest completed 1-minute candles for the zone board's stocks, once a minute
+        _leader(zone_live_refresh_loop, 'zone_live')                 # session hours: newest completed 1-minute candles for the zone board's stocks every 2 minutes (zoned stocks each pass, the rest in turn)
         import threading as _threading
         from app.services.zone_board import warm as _warm_zone_board
         _threading.Thread(target=_warm_zone_board, name="zone-board-warm", daemon=True).start()   # every worker: the stored board in memory before the first visitor
@@ -255,6 +255,8 @@ async def lifespan(_app: FastAPI):
             derivatives_tasks.append(_leader(derivatives_scheduler.master_refresh_loop, 'derivatives_master'))
         if settings.derivatives_chain_poll_enabled:
             derivatives_tasks.append(_leader(derivatives_scheduler.chain_polling_loop, 'derivatives_chain'))
+        if settings.derivatives_futures_oi_poll_enabled:
+            derivatives_tasks.append(_leader(derivatives_scheduler.futures_oi_polling_loop, 'derivatives_futures_oi'))
     if settings.delta_research_enabled and run_background:
         delta_task = _leader(delta_research_manager.start, 'delta_research')
     try:

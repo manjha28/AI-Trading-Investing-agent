@@ -8,11 +8,11 @@ const mockApi = vi.hoisted(() => vi.fn());
 vi.mock('../api', () => ({ apiRequest: mockApi }));
 vi.mock('../../api', () => ({ apiRequest: mockApi }));
 // TEST DATA ONLY: a stand-in for the canvas chart library, which jsdom cannot draw. It records what the page asked it to plot.
-const lw = vi.hoisted(() => ({ candles: [] as unknown[], created: 0 }));
+const lw = vi.hoisted(() => ({ candles: [] as unknown[], created: 0, primitives: 0 }));
 vi.mock('lightweight-charts', () => {
   const nul = () => null;
   const scale = { applyOptions: () => undefined, width: () => 0, height: () => 0, subscribeVisibleLogicalRangeChange: () => undefined, getVisibleLogicalRange: nul, setVisibleLogicalRange: () => undefined, fitContent: () => undefined, logicalToCoordinate: nul, timeToCoordinate: nul, coordinateToLogical: nul, coordinateToTime: nul, scrollToRealTime: () => undefined };
-  const series = (kind: string) => ({ setData: (d: unknown[]) => { if (kind === 'c') lw.candles = [...d]; }, update: (d: unknown) => { if (kind === 'c') lw.candles = [...lw.candles, d]; }, applyOptions: () => undefined, createPriceLine: () => ({ applyOptions: () => undefined }), removePriceLine: () => undefined, priceToCoordinate: nul, coordinateToPrice: nul, priceScale: () => scale, setMarkers: () => undefined });
+  const series = (kind: string) => ({ setData: (d: unknown[]) => { if (kind === 'c') lw.candles = [...d]; }, update: (d: unknown) => { if (kind === 'c') lw.candles = [...lw.candles, d]; }, applyOptions: () => undefined, createPriceLine: () => ({ applyOptions: () => undefined }), removePriceLine: () => undefined, priceToCoordinate: nul, coordinateToPrice: nul, priceScale: () => scale, setMarkers: () => undefined, attachPrimitive: (q: unknown) => { lw.primitives += 1; void q; }, detachPrimitive: () => undefined });
   const createChart = () => { lw.created += 1; return { addSeries: (k: string) => series(k), priceScale: () => scale, timeScale: () => scale, subscribeCrosshairMove: () => undefined, unsubscribeCrosshairMove: () => undefined, applyOptions: () => undefined, remove: () => undefined, resize: () => undefined }; };
   return { createChart, CandlestickSeries: 'c', LineSeries: 'l', HistogramSeries: 'h', LineStyle: { Solid: 0, Dotted: 1, Dashed: 2, LargeDashed: 3, SparseDotted: 4 }, CrosshairMode: { Normal: 0, Magnet: 1, Hidden: 2 } };
 });
@@ -44,7 +44,8 @@ const board = (o: Partial<Board> = {}): Board => ({
 });
 const detail = (symbol: string, direction: 'bullish' | 'bearish'): Detail => ({
   label: 'x', state: board().state, params: board().params, symbol, instrument_id: `id-${symbol}`, name: `${symbol} Ltd`, sector: 'Industrials', fno: true, held: symbol === 'AAA', last: '101.50', day_open: '99.50', change_pct: 1.25, vwap_last: '100.80',
-  live_zones: { [direction]: zone(direction) }, context: { delivery: { pct: '72.3', day: '2026-12-02', current: true, prior_avg: '50.0', prior_n: 8 }, oi: null }, session_date: '2026-12-02',
+  live_zones: { [direction]: zone(direction) }, context: { delivery: { pct: '72.3', day: '2026-12-02', current: true, prior_avg: '50.0', prior_n: 8 }, oi: null,
+    depth: symbol === 'AAA' ? { bid: '101.45', bid_qty: 1200, ask: '101.55', ask_qty: 800, total_buy_qty: 30000, total_sell_qty: 10000, buy_share: 0.75, spread_pct: 0.099, captured_at: '2026-12-02T09:50:00+00:00', current: false } : null }, session_date: '2026-12-02',
   candles: Array.from({ length: 30 }, (_, i) => ({ t: `2026-12-02T0${3 + Math.floor((45 + 5 * i) / 60)}:${String((45 + 5 * i) % 60).padStart(2, '0')}:00+00:00`, o: '100.00', h: '101.00', l: '99.50', c: i % 2 ? '100.40' : '100.10', v: 1000 })),
   vwap: Array(30).fill('100.20'), zones: [zone(direction)], levels: { resistance: [{ price: '104.00', kind: 'swing high' }], support: [{ price: '98.50', kind: 'swing low' }] }, profile, zero_volume_share: 0,
 });
@@ -112,7 +113,10 @@ describe('ZoneBoardPage', () => {
     render(<ZoneBoardPage />);
     const d = await screen.findByRole('region', { name: 'AAA zone chart' });
     expect(within(d).getByText('72.3% (avg 50.0%)')).toBeTruthy();
-    expect(within(d).getByText('—', { selector: 'dd' })).toBeTruthy();                           // OI unknown for the selected stock: a dash, never zero
+    const dd = (label: string) => within(d).getByText(label, { selector: 'dt' }).nextElementSibling?.textContent;
+    expect(dd('Futures OI')).toBe('—');                                                              // OI unknown for the selected stock: a dash, never zero
+    expect(dd('Bid / ask')).toBe('101.45 × 1,200 / 101.55 × 800 · spread 0.10% (as of 03:20 pm)');  // an old read is dated, never passed off as current
+    expect(dd('Order book')).toBe('30,000 buy vs 10,000 sell · 75% buy (as of 03:20 pm)');
     expect(screen.getAllByText(/Delivery 72.3%/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/^OI /)).toBeNull();                                                 // a card's OI chip is hidden when the figure is older than 3 days
     expect(screen.getByText(/Latest stored day: 04 Nov 2026/)).toBeTruthy();
@@ -133,6 +137,8 @@ describe('ZoneBoardPage', () => {
     expect(walls.getAttribute('aria-pressed')).toBe('false');
     expect(within(d).getByText(/Anchored VWAP \(dashed\): from the order block candle/)).toBeTruthy();
     expect(within(d).getByRole('button', { name: 'Zoom in' })).toBeTruthy();
+    expect(within(d).getByRole('button', { name: 'Pan left' })).toBeTruthy();
+    expect(lw.primitives).toBeGreaterThan(0);   // the markings are painted by the chart itself, as a series primitive
   });
 
   it('the signal radar shows the score, the range and a dash for a signal with no data', async () => {
@@ -155,8 +161,11 @@ describe('ZoneBoardPage', () => {
     const leaders = screen.getByRole('region', { name: 'Leaders' });
     expect(within(leaders).getAllByText(/\(estimate\)/).length).toBeGreaterThan(0);
     const flow = screen.getByRole('region', { name: 'Order flow' });
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
     fireEvent.click(within(flow).getByRole('button', { name: /^BBB, rank 1 bearish/ }));
     await waitFor(() => expect(screen.getByRole('region', { name: 'BBB zone chart' })).toBeTruthy());
+    expect(scrolled).toHaveBeenCalled();   // the chart is further down the page, so a tile brings it into view
     expect(mockApi).toHaveBeenCalledWith('/zone-board/stocks/BBB/signals');
   });
 
@@ -203,47 +212,6 @@ describe('ZoneBoardPage', () => {
     render(<ZoneBoardPage initialState={{ universe: 'fno', showUntradeable: true, sel: { symbol: 'AAA', direction: 'bullish' } }} />);
     await screen.findByRole('region', { name: 'AAA zone chart' });
     expect(screen.getByRole('button', { name: /^F&O/ }).getAttribute('aria-pressed')).toBe('true');
-  });
-
-  it('a dot in the pulse can be selected to read its symbol', async () => {
-    mockApi.mockImplementation(route(board()));
-    render(<ZoneBoardPage />);
-    await screen.findByRole('region', { name: 'AAA zone chart' });
-    fireEvent.click(screen.getByRole('button', { name: 'AAA +1.20%' }));
-    expect(screen.getByText(/^AAA\s+\+1\.20%/, { selector: 'text' })).toBeTruthy();
-  });
-
-  it('a dot for a stock that has a zone opens that card and its chart', async () => {
-    mockApi.mockImplementation(route(board()));
-    render(<ZoneBoardPage />);
-    await screen.findByRole('region', { name: 'AAA zone chart' });
-    fireEvent.click(screen.getByRole('button', { name: 'BBB -0.80%' }));
-    await waitFor(() => expect(screen.getByRole('region', { name: 'BBB zone chart' })).toBeTruthy());
-  });
-
-  it('a dot for a stock with no zone today says so plainly, and leaves the current chart alone', async () => {
-    const b = board();
-    mockApi.mockImplementation(route({ ...b, pulse: { ...b.pulse, points: [...b.pulse.points, { symbol: 'DDD', pct: 0.3 }] } }));
-    render(<ZoneBoardPage />);
-    await screen.findByRole('region', { name: 'AAA zone chart' });
-    fireEvent.click(screen.getByRole('button', { name: 'DDD +0.30%' }));
-    expect(screen.getByText(/^DDD\s+No zone today/, { selector: 'text' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'AAA zone chart' })).toBeTruthy();   // the chart stayed on AAA
-  });
-
-  it('a dot beyond +/-4% carries an off-scale arrow but its tooltip still reads the true percent', async () => {
-    const b = board();
-    mockApi.mockImplementation(route({ ...b, pulse: { ...b.pulse, points: [...b.pulse.points, { symbol: 'EEE', pct: 6.4 }] } }));
-    render(<ZoneBoardPage />);
-    await screen.findByRole('region', { name: 'AAA zone chart' });
-    expect(screen.getByRole('button', { name: /^EEE \+6\.40%, off the plus or minus 4 percent scale/ })).toBeTruthy();
-  });
-
-  it('states the "3 or more stocks" rule under both the leading and lagging sector', async () => {
-    mockApi.mockImplementation(route(board()));
-    render(<ZoneBoardPage />);
-    await screen.findByRole('region', { name: 'AAA zone chart' });
-    expect(screen.getAllByText('Sectors with 3 or more stocks').length).toBe(2);
   });
 
   it('a tested zone states how many candles old it is and the elapsed time, not a bare candle count', async () => {

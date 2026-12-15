@@ -464,7 +464,8 @@ def estimate_requests(tasks: list[TaskSpec], per_second: float = 1.0) -> dict[st
             "note": "Lower bound at the provider rate limit (1 data request/s, 1 option-chain request per 3 s) with no retries."}
 
 
-def plan_chains(db: Session, *, priority_underlyings: Iterable[str] = (), expiries: dict[tuple[str, str], list[date]] | None = None, expiry_count: int = 2, limit: int = 200) -> list[TaskSpec]:
+def plan_chains(db: Session, *, priority_underlyings: Iterable[str] = (), expiries: dict[tuple[str, str], list[date]] | None = None, expiry_count: int = 2, limit: int = 200,
+                not_before: date | None = None) -> list[TaskSpec]:
     """Chain polling plan ordered by priority: strategy/watchlist underlyings first, then the rest. ``expiries`` maps (exchange, symbol) to known expiry dates (from the expiry-list API)."""
     pri = {s.upper(): i for i, s in enumerate(priority_underlyings)}
     us = list(db.scalars(select(DerivativeInstrument).where(DerivativeInstrument.has_options.is_(True), DerivativeInstrument.cash_security_id.is_not(None), DerivativeInstrument.status == "active")))
@@ -475,6 +476,8 @@ def plan_chains(db: Session, *, priority_underlyings: Iterable[str] = (), expiri
         if exps is None:
             exps = sorted({c.expiry.astimezone(dd.IST).date() for c in db.scalars(select(OptionContract).where(OptionContract.derivative_instrument_id == u.id, OptionContract.status == "active",
                                                                                                                 OptionContract.valid_to.is_(None)))})
+        if not_before is not None:
+            exps = [e for e in exps if e >= not_before]         # a stale master can still list expired contracts as active: the scheduler never polls a past expiry
         for e in exps[:expiry_count]:
             tasks.append(TaskSpec(f"chain:{u.id}:{e}:{utcnow():%Y%m%d%H%M}", "chain_snapshot", {"instrument_id": str(u.id), "expiry": e.isoformat(), "priority": pri.get(u.underlying_symbol.upper(), None)}))
     return tasks

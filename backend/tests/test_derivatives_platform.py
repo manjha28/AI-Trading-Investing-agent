@@ -616,3 +616,36 @@ def test_missing_sessions_are_visible_in_the_coverage_estimate(world):
         from app.models import DerivativeDataCoverage
         r = db.scalar(select(DerivativeDataCoverage).where(DerivativeDataCoverage.scope_key == "fut1m:NSE:NSE_FNO:FUTIDX"))
         assert r.sessions == 1 and r.missing_intervals["present"] == 120 and r.missing_intervals["expected_total"] == 375
+
+
+# ───────────── scheduled polling for the zone board (test data only) ─────────────
+def test_chain_plan_skips_expired_expiries_when_the_scheduler_asks(world):
+    with Session(world) as db:
+        assert di.plan_chains(db, priority_underlyings=["ZEDX"], expiry_count=1, not_before=date(2027, 1, 1)) == []      # every stored expiry is past: nothing polled
+        kept = di.plan_chains(db, priority_underlyings=["ZEDX"], expiry_count=1, not_before=date(2026, 11, 1))
+    assert kept and all(date.fromisoformat(t.params["expiry"]) >= date(2026, 11, 1) for t in kept)
+
+
+def test_futures_oi_plan_takes_the_nearest_unexpired_stock_future_from_the_open(world):
+    from app import derivatives_scheduler as ds
+    with Session(world) as db:
+        tasks = ds.plan_futures_oi_today(db, ["ACME", "NOFUT"], NOW, limit=10)
+        assert [t.kind for t in tasks] == ["futures_intraday"]                                  # NOFUT has no stock future: skipped, nothing invented
+        c = db.get(DerivativeContract, UUID(tasks[0].params["contract_id"]))
+        assert c.underlying_symbol == "ACME" and c.instrument_type == "FUTSTK"
+        assert datetime.fromisoformat(tasks[0].params["start"]) == datetime(2026, 11, 5, 9, 15, tzinfo=ds.IST)
+        assert ds.plan_futures_oi_today(db, ["ACME"], NOW, limit=0) == []
+        assert ds.plan_futures_oi_today(db, ["ACME"], datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc), limit=10) == []   # its only future expired 26 Nov
+
+
+def test_board_priority_puts_zoned_fno_stocks_first_then_movers(monkeypatch, world):
+    from app import derivatives_scheduler as ds
+    from app.services import zone_board as zb
+
+    def stock(sym, fno, chg, zone=None):
+        zones = {"bullish": {"distance_pct": 0.5, "tradeable": True, "passed": 4, "distance_atr": 0.2, "adtv_crore": 10.0}} if zone else {}
+        return {"symbol": sym, "fno": fno, "change_pct": chg, "zones": zones}
+    board = {"stocks": {s["symbol"]: s for s in (stock("CASHONLY", False, 9.0, True), stock("BIGMOVE", True, -6.0), stock("ZONED", True, 0.1, True), stock("SMALL", True, 1.0))}, "hidden": []}
+    monkeypatch.setattr(zb, "get_board", lambda db, now=None: board)
+    with Session(world) as db:
+        assert ds.board_fno_underlyings(db) == ["ZONED", "BIGMOVE", "SMALL"]                    # not-F&O stocks never get a chain or futures poll

@@ -217,9 +217,8 @@
 .zb-ly.vwap i { background: var(--caution-bright); }
 .zb-ly.fut i { background: var(--caution); }
 .zb-lc-box { position: relative; height: 520px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-1); overflow: hidden; }
-.zb-lc-under, .zb-lc-lw, .zb-lc-over { position: absolute; inset: 0; }
-.zb-lc-over { pointer-events: none; z-index: 3; }
-.zb-lc-lw { z-index: 2; }
+.zb-lc-lw { position: absolute; inset: 0; }
+.zb-lc-box:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .zb-lc-msg { position: absolute; inset: auto var(--space-4) var(--space-4); z-index: 4; margin: 0; }
 .zb-lc-note { margin: 0; color: var(--text-muted); font-size: var(--zb-text); }
 @media (max-width: 640px) { .zb-lc-box { height: 380px; } }
@@ -269,7 +268,8 @@
 /* order flow */
 .zb-of > .zb-scroll { padding: var(--space-2) 0; }
 .zb-of-tools { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-3) var(--space-4) 0; }
-.zb-of-box { position: relative; }
+.zb-of-fit { position: relative; }
+.zb-of-box { position: relative; transform-origin: 0 0; }
 .zb-of-box canvas { position: absolute; inset: 0; }
 .zb-secs { position: absolute; left: var(--space-3); top: 0; bottom: 0; width: 220px; overflow-y: auto; display: grid; align-content: start; gap: 4px; padding-right: 4px; }
 .zb-secs h4 { margin: 0 0 4px; color: var(--text-faint); font: 500 var(--zb-label) var(--font-mono); text-transform: uppercase; letter-spacing: .08em; }

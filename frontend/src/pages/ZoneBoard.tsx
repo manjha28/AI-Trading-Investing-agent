@@ -1,13 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../api';
 import { ZoneLiveChart } from './zoneBoard/ZoneLiveChart';
 import { SignalPanel } from './zoneBoard/SignalRadarChart';
 import { Leaders, OrderFlow } from './zoneBoard/OrderFlowChart';
-import { ZonePulse } from './zoneBoard/ZonePulse';
-import { MarketStrength } from './zoneBoard/MarketStrength';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
-import type { Board, Card, Detail, Signals, Universe, Zone } from './zoneBoard/types';
-import { deliveryText, deliveryVsAvg, groupIN, num, oiText, oiUsable, signed } from './zoneBoard/types';
+import type { Board, Card, Depth, Detail, Signals, Universe, Zone } from './zoneBoard/types';
+import { deliveryText, deliveryVsAvg, groupIN, num, oiText, oiUsable, reducedMotion, signed } from './zoneBoard/types';
 import './zoneBoard/zoneBoard.css';
 
 type Dir = 'bullish' | 'bearish';
@@ -128,12 +126,23 @@ function TradePlan({ z, detail, bull }: { z: Zone; detail: Detail; bull: boolean
   );
 }
 
+const qtyIN = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n.toLocaleString('en-IN'));
+const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+function bidAskText(d: Depth | null | undefined): string {
+  if (!d) return '—';
+  const side = (p: string | null, q: number | null) => (p === null ? '—' : `${groupIN(p)} × ${qtyIN(q)}`);
+  const spread = d.spread_pct === null ? '' : ` · spread ${d.spread_pct.toFixed(2)}%`;
+  return `${side(d.bid, d.bid_qty)} / ${side(d.ask, d.ask_qty)}${spread}${d.current ? '' : ` (as of ${clock(d.captured_at)})`}`;
+}
+function bookText(d: Depth | null | undefined): string {
+  if (!d || d.total_buy_qty === null || d.total_sell_qty === null) return '—';
+  const share = d.buy_share === null ? '' : ` · ${Math.round(d.buy_share * 100)}% buy`;
+  return `${qtyIN(d.total_buy_qty)} buy vs ${qtyIN(d.total_sell_qty)} sell${share}${d.current ? '' : ` (as of ${clock(d.captured_at)})`}`;
+}
+
 function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, builtAt }: { detail: Detail; dir: Dir; rank: number | null; total: number; onOpen?: (instrumentId: string) => void; signals: Signals | null; signalsError: string | null; builtAt?: string }) {
   const z = detail.live_zones[dir];
   const bull = dir === 'bullish';
-  const closes = detail.candles.map((c) => Number(c.c));
-  const mn = Math.min(...closes), mx = Math.max(...closes);
-  const spark = closes.map((v, i) => `${((i / Math.max(1, closes.length - 1)) * 148 + 1).toFixed(1)},${(32 - ((v - mn) / (mx - mn || 1)) * 30).toFixed(1)}`).join(' ');
   if (!z) return <section className="zb-detail"><p className="zb-empty">{detail.symbol} no longer has a live {dir} zone in the latest build.</p></section>;
   const sup = detail.levels.support.map((x) => groupIN(x.price)).join(' · ') || '—';
   const res = detail.levels.resistance.map((x) => groupIN(x.price)).join(' · ') || '—';
@@ -150,6 +159,7 @@ function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, 
     ['VWAP', groupIN(detail.vwap_last)], ['Rank', rank ? `#${rank} of ${total}` : '—'],
     [bull ? 'Support' : 'Resistance', bull ? sup : res], [bull ? 'Resistance' : 'Support', bull ? res : sup],
     ['Delivery', deliveryVsAvg(detail.context?.delivery) ?? deliveryText(detail.context?.delivery)], ['Futures OI', oiShown],
+    ['Bid / ask', bidAskText(detail.context?.depth)], ['Order book', bookText(detail.context?.depth)],
     ['R:R to next level', z.reward_risk ? `1:${z.reward_risk}` : '—'], ['Rule', `Watch · ${bull ? 'bullish' : 'bearish'}`],
   ];
   return (
@@ -157,11 +167,9 @@ function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, 
       <div className="zb-dtop">
         <span className="zb-av" aria-hidden="true">{detail.symbol.slice(0, 2)}</span>
         <div><h3>{detail.symbol}</h3><small>{detail.name} · {detail.sector ?? 'Unclassified'} · {sessionLabel(detail.session_date)}</small></div>
-        <svg className="zb-spark" viewBox="0 0 150 34" aria-hidden="true"><polyline fill="none" stroke={bull ? 'var(--positive)' : 'var(--negative)'} strokeWidth={1.6} points={spark} /></svg>
         {onOpen && detail.instrument_id && <button type="button" className="secondary-button zb-open" onClick={() => onOpen(detail.instrument_id as string)}>Open stock page</button>}
       </div>
       <ZoneLiveChart detail={detail} direction={dir} signals={signals} builtAt={builtAt} />
-      <div className="zb-legend"><span className="z">{bull ? 'Bullish' : 'Bearish'} zone</span><span className="v">VWAP</span><span className="a">Anchored VWAP</span><span className="l">Support / resistance (swing levels)</span><span className="i">Invalidation</span><span className="w">Option walls (open interest by strike)</span></div>
       <dl className="zb-stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       {signalsError ? <p className="zb-empty">The signal radar could not be loaded: {signalsError}</p> : signals ? <SignalPanel signals={signals} symbol={detail.symbol} last={detail.last} /> : <p className="zb-empty">Loading the signal radar…</p>}
       <TradePlan z={z} detail={detail} bull={bull} />
@@ -201,18 +209,15 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
   const [sel, setSel] = useState<{ symbol: string; direction: Dir } | null>(initialState?.sel ?? null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [noZoneSymbol, setNoZoneSymbol] = useState<string | null>(null);
+  const detailRef = useRef<HTMLDivElement | null>(null);
   const [signals, setSignals] = useState<Signals | null>(null);
   const [signalsError, setSignalsError] = useState<string | null>(null);
 
-  /** A pulse dot opens that stock's card and chart when it has one on the board; otherwise it just says so, leaving the chart alone. */
-  const pickSymbol = useCallback((symbol: string) => {
-    const inBull = [...(board?.bullish ?? []), ...bullMore].some((c) => c.symbol === symbol);
-    const inBear = [...(board?.bearish ?? []), ...bearMore].some((c) => c.symbol === symbol);
-    if (inBull) { setNoZoneSymbol(null); setSel({ symbol, direction: 'bullish' }); }
-    else if (inBear) { setNoZoneSymbol(null); setSel({ symbol, direction: 'bearish' }); }
-    else setNoZoneSymbol(symbol);
-  }, [board, bullMore, bearMore]);
+  /** A leader or an order flow tile opens that stock and brings its chart into view, since the chart sits further down the page. */
+  const pickAndShow = useCallback((c: Card, direction: Dir) => {
+    setSel({ symbol: c.symbol, direction });
+    detailRef.current?.scrollIntoView?.({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+  }, []);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -309,16 +314,22 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
           <Explainer />
           {board.state.feed === 'none' ? <p className="table-empty">No stored 1-minute bars were found, so there is nothing to show. Nothing is estimated.</p> : (
             <>
-              <ZonePulse pulse={board.pulse} paths={board.paths} grid={board.grid} universe={universe} heldTotal={board.universe.held_total} onSelectSymbol={pickSymbol} noZoneSymbol={noZoneSymbol} />
-              <Leaders board={board} bull={board.bullish} bear={board.bearish} session={board.state.session_date} selected={sel?.symbol ?? null} onPick={(c, d) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: d }); }} />
-              <OrderFlow board={board} bull={board.bullish} bear={board.bearish} session={board.state.session_date} selected={sel?.symbol ?? null} onPick={(c, d) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: d }); }} />
-              <MarketStrength board={board.strength_board} onSelectSymbol={pickSymbol} />
+              {board.pulse.total === 0 ? (
+                <section className="zb-panel" aria-label="Order flow"><p className="zb-empty">{universe === 'held'
+                  ? board.universe.held_total === 0 ? 'You hold no open positions, so there is nothing to show here.' : 'Your held stocks did not pass the zone board\'s data checks (see "Hidden by data checks" below).'
+                  : 'No stock in this universe passed the data checks.'}</p></section>
+              ) : (
+                <>
+                  <Leaders board={board} bull={board.bullish} bear={board.bearish} session={board.state.session_date} selected={sel?.symbol ?? null} onPick={pickAndShow} />
+                  <OrderFlow board={board} bull={board.bullish} bear={board.bearish} session={board.state.session_date} selected={sel?.symbol ?? null} onPick={pickAndShow} />
+                </>
+              )}
               <div className={`zb-grid${board.state.feed === 'behind' ? ' zb-dim' : ''}`}>
                 <div>
-                  <Column dir="bullish" cards={[...board.bullish, ...bullMore]} total={board.bullish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: 'bullish' }); }} onShowNext={() => void showNext('bullish')} />
-                  <Column dir="bearish" cards={[...board.bearish, ...bearMore]} total={board.bearish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: 'bearish' }); }} onShowNext={() => void showNext('bearish')} />
+                  <Column dir="bullish" cards={[...board.bullish, ...bullMore]} total={board.bullish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bullish' })} onShowNext={() => void showNext('bullish')} />
+                  <Column dir="bearish" cards={[...board.bearish, ...bearMore]} total={board.bearish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => setSel({ symbol: c.symbol, direction: 'bearish' })} onShowNext={() => void showNext('bearish')} />
                 </div>
-                <div className="zb-detail-wrap">
+                <div className="zb-detail-wrap" ref={detailRef}>
                   {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument && ((id) => onOpenInstrument(id, { universe, showUntradeable, sel }))} detail={detail} dir={sel.direction} rank={rank} signals={signals && signals.symbol === detail.symbol ? signals : null} signalsError={signalsError} builtAt={board.built_at} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
                 </div>
               </div>
@@ -341,7 +352,9 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
                     <tr><td>Universe</td><td>{board.universe.note} Sector is a coarse classification and is known for {board.coverage.sector_known_share === null ? '—' : `${Math.round(board.coverage.sector_known_share * 100)}%`} of the stocks shown; the rest are "Unclassified".</td></tr>
                     <tr><td>Delivery %</td><td>NSE full bhavcopy, published after the close. Latest stored session: {board.coverage.delivery_latest ? sessionLabel(board.coverage.delivery_latest) : '—'}. Shown as a dash when the board session has none; an older figure is dated, never passed off as current.</td></tr>
                     <tr><td>Futures open interest</td><td>Dhan daily futures candles (near-month series), topped up nightly. Latest stored day: {board.coverage.oi_latest ? sessionLabel(board.coverage.oi_latest) : '—'}. The one-day change is hidden when it is large enough to be a contract roll, and OI older than 3 days is hidden, because an old figure would read as current positioning.</td></tr>
-                    <tr><td>Not included yet</td><td>A live refresh during the session. Nothing is estimated.</td></tr>
+                    <tr><td>Option chain</td><td>Dhan option chain snapshots for the stocks on the board, read every few minutes in the session. Walls, max pain and the options signal say when the chain they use was read, and grey out when it is older than 15 minutes.</td></tr>
+                    <tr><td>Intraday futures OI</td><td>Dhan 1-minute futures candles (near-month), read during the session, give the futures build-up on 5-minute, 15-minute and 1-hour candles. Where none is stored the build-up is left blank.</td></tr>
+                    <tr><td>Bid and ask</td><td>Best bid and ask with their quantities, and the total buy and sell quantity waiting in the order book, from the Dhan quote, read with each live refresh. Latest read: {board.coverage.depth_latest ? new Date(board.coverage.depth_latest).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}. A read older than 10 minutes shows its time. Where no read is stored, the leaders' buy share is an estimate from candles and says so.</td></tr>
                   </tbody>
                 </table></div>
               </section>

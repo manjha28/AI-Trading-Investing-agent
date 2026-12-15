@@ -1,4 +1,8 @@
-"""Keeps the zone board live: during the NSE session, once a minute, fetch the newest COMPLETED 1-minute candles for the stocks the board can show, then rebuild the board cache so a request never waits.
+"""Keeps the zone board live: during the NSE session, every 2 minutes, fetch the newest COMPLETED 1-minute candles for the stocks the board can show, then rebuild the board cache so a request never waits.
+
+Each pass refreshes the stocks that have a live zone (ranked as the board ranks them, up to TOP_N) and, in turn, a slice of the rest (TAIL_PER_PASS), so every stock is still
+refreshed every few passes while the day's call count stays well inside Dhan's 100,000. Tail stocks ask from the open (still one request a stock), so a stock visited every
+few passes never has a hole. The first pass of a day refreshes every stock.
 
 Read-only Dhan market-data calls through the same sync path as the nightly completion (rate-limit retries and pauses included); no order endpoint is touched. The Dhan adapter drops candles that are
 still forming, and storage ignores duplicates, so a bar is stored once, complete. A failing stock is logged and skipped; the board's own freshness checks then hide it with a stated reason.
@@ -24,10 +28,11 @@ from app.models import BrokerCredential, Instrument, User, UserMarketDataSetting
 logger = logging.getLogger("zone_live_refresh")
 IST = ZoneInfo("Asia/Kolkata")
 OPEN, CLOSE_PLUS = time(9, 15), time(15, 36)       # the last pass runs a few minutes after the close so the final candles are stored
-CYCLE_MINUTES = 2                                  # shown stocks every 2 minutes (the Flow replay is 1-minute). A pass per minute over every stock exceeded Dhan's data limits (about 5 requests a second, 100,000 a day)
-HIDDEN_EVERY = 3                                   # stocks the board currently hides are refreshed on every third pass
+CYCLE_MINUTES = 2                                  # a pass every 2 minutes. A pass per minute over every stock exceeded Dhan's data limits (about 5 requests a second, 100,000 a day)
+TOP_N = 120                                        # stocks with a live zone, refreshed on every pass
+TAIL_PER_PASS = 100                                # the other shown and hidden stocks, refreshed in turn: about 220 requests a pass, about 41,000 in a session
 CYCLE_DELAY_SECONDS = 15                           # after the boundary, so the last minute of the candle is complete at the provider
-MIN_REQUEST_GAP = 0.28                             # at most about 3.5 requests a second across all workers
+MIN_REQUEST_GAP = 0.3                              # at most about 3.3 candle requests a second across all workers (the Dhan candle gate spaces them the same way)
 WORKERS = 4
 OVERLAP_MINUTES = 12                               # each pass re-asks the last few minutes, so a missed pass or a short outage heals itself
 
@@ -71,8 +76,29 @@ def _dhan_user(db: Session) -> User | None:
                      .where(User.email_verified.is_(True), UserMarketDataSettings.selected_provider == "dhan", BrokerCredential.broker == "dhan").order_by(User.created_at).limit(1))
 
 
+def plan_pass(board: dict[str, Any], first_of_day: bool, offset: int) -> tuple[list[str], list[str], int]:
+    """(top, tail, next_offset). top: stocks with a live zone on either side, in the board's own ranking order, interleaved, at most TOP_N. tail: the next
+    TAIL_PER_PASS of the rest (shown stocks, then hidden ones), rotating from ``offset``; on the first pass of a day the tail is every other stock."""
+    from app.services import zone_board as zb
+    ranked = [zb.rank(board, d, "all", set(), show_untradeable=True) for d in ("bullish", "bearish")]
+    top: list[str] = []
+    for i in range(max((len(r) for r in ranked), default=0)):
+        for r in ranked:
+            if i < len(r) and r[i]["symbol"] not in top:
+                top.append(r[i]["symbol"])
+    top = top[:TOP_N]
+    chosen = set(top)
+    rest = [s for s in sorted(board["stocks"]) if s not in chosen]
+    rest += sorted({h["symbol"] for h in board["hidden"]} - chosen - set(rest))
+    if first_of_day or not rest:
+        return top, rest, 0
+    start = offset % len(rest)
+    k = min(TAIL_PER_PASS, len(rest))
+    return top, (rest[start:] + rest[:start])[:k], (start + k) % len(rest)
+
+
 def board_instruments(db: Session, include_hidden: bool = True) -> list[UUID]:
-    """The stocks worth refreshing: every stock the board has seen in its recent window, shown or hidden (a hidden one may come back). New listings join after the next nightly pass."""
+    """Every stock the board has seen in its recent window, shown or hidden (a hidden one may come back), shown ones first. New listings join after the next nightly pass."""
     from app.services import zone_board as zb
     b = zb.get_board(db)
     symbols = {s for s in b["stocks"]} | ({h["symbol"] for h in b["hidden"]} if include_hidden else set())
@@ -80,14 +106,21 @@ def board_instruments(db: Session, include_hidden: bool = True) -> list[UUID]:
         return []
     rows = db.execute(select(Instrument.id, Instrument.symbol).where(Instrument.symbol.in_(symbols), Instrument.instrument_kind == "stock")).all()
     shown = set(b["stocks"])
-    return [r.id for r in sorted(rows, key=lambda r: (r.symbol not in shown, r.symbol))]       # shown stocks first, so a slow pass still refreshes what is on screen
+    return [r.id for r in sorted(rows, key=lambda r: (r.symbol not in shown, r.symbol))]
+
+
+def _ids(db: Session, symbols: list[str]) -> list[UUID]:
+    if not symbols:
+        return []
+    by = {r.symbol: r.id for r in db.execute(select(Instrument.id, Instrument.symbol).where(Instrument.symbol.in_(symbols), Instrument.instrument_kind == "stock"))}
+    return [by[s] for s in symbols if s in by]
 
 
 def _chunk(ids: list[UUID], parts: int) -> list[list[UUID]]:
     return [ids[i::parts] for i in range(parts) if ids[i::parts]]      # round-robin keeps the shown stocks at the front of every worker's list
 
 
-def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime) -> dict[str, int]:
+def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime, starts: dict[UUID, datetime] | None = None) -> dict[str, int]:
     from app.api import market_data as md
     from app.db import engine
     from app.services import history_backfill
@@ -101,9 +134,10 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
             instrument = db.get(Instrument, iid)
             if instrument is None:
                 continue
+            since = (starts or {}).get(iid, start)
             _pace()
-            asked_until = max(start + timedelta(minutes=1), datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=2))   # fresh per call, padded: Dhan can return a candle stamped at the window end, which the strict range check rejects as out of range and counts toward the circuit breaker. Unfinished candles are still dropped by the completeness filter
-            reason = history_backfill._sync(md, db, user, provider, instrument, start, asked_until, "1m", 500)
+            asked_until = max(since + timedelta(minutes=1), datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=2))   # fresh per call, padded: Dhan can return a candle stamped at the window end, which the strict range check rejects as out of range and counts toward the circuit breaker. Unfinished candles are still dropped by the completeness filter
+            reason = history_backfill._sync(md, db, user, provider, instrument, since, asked_until, "1m", 500)
             if reason:
                 failed += 1
                 logger.warning("zone_live_failed symbol=%s reason=%s", instrument.symbol, reason[:100])
@@ -112,8 +146,47 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
     return {"done": done, "failed": failed}
 
 
+def capture_depth(user_id: UUID, ids: list[UUID], now: datetime | None = None) -> int:
+    """Best bid and ask for the board's stocks from Dhan's market quote (one request per 1000 stocks), stored as the latest row per stock. Returns rows stored.
+    Read-only provider call; failures are logged and the board simply shows no bid/ask (never zero)."""
+    from app.api import market_data as md
+    from app.db import engine
+    from app.models import InstrumentProviderIdentifier
+    from app.models.quote_depth import QuoteDepth
+    if not ids:
+        return 0
+    now = now or datetime.now(timezone.utc)
+    with Session(engine) as db:
+        chain = md.market_data_provider_for_user(db, user_id)
+        dhan = next((p for p in getattr(chain, "providers", [chain]) if p.name == "dhan" and hasattr(p, "adapter")), None)
+        if dhan is None:
+            return 0
+        by_seg: dict[str, list[str]] = {}
+        owner: dict[tuple[str, str], UUID] = {}
+        for iid, pid in db.execute(select(InstrumentProviderIdentifier.instrument_id, InstrumentProviderIdentifier.provider_instrument_id)
+                                   .where(InstrumentProviderIdentifier.provider == "dhan", InstrumentProviderIdentifier.instrument_id.in_(ids))):
+            sid, _, seg = (pid or "").partition("|")
+            if sid.isdigit() and seg in {"NSE_EQ", "BSE_EQ"}:
+                by_seg.setdefault(seg, []).append(sid)
+                owner[(seg, sid)] = iid
+        got = dhan.adapter.get_market_depth_batch(dhan.tokens["access_token"], dhan.tokens, by_seg)
+        n = 0
+        for key, d in got.items():
+            iid = owner.get(key)
+            if iid is None:
+                continue
+            db.merge(QuoteDepth(instrument_id=iid, captured_at=now, **d))
+            n += 1
+        db.commit()
+    return n
+
+
+_tail_offset = 0
+
+
 def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_hidden: bool = True) -> dict[str, Any] | None:
     """One pass. None when no Dhan data user exists. Rebuilds the board cache at the end so the next request is instant."""
+    global _tail_offset
     from app.db import engine
     from app.services import zone_board as zb
     now = now or datetime.now(timezone.utc)
@@ -123,31 +196,44 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
         if user is None:
             return None
         user_id = user.id
-        ids = board_instruments(db, include_hidden)
+        board = zb.get_board(db)
+        top_syms, tail_syms, next_offset = plan_pass(board, first_of_day, _tail_offset)
+        if not include_hidden:
+            tail_syms = [s for s in tail_syms if s in board["stocks"]]
+        top, tail = _ids(db, top_syms), _ids(db, tail_syms)
+    _tail_offset = next_offset
     start, end = window(now, first_of_day)
+    day_start, _ = window(now, True)
+    starts = {iid: day_start for iid in tail}               # a tail stock is visited every few passes: ask from the open so nothing is missed (one request either way)
+    ids = top + tail
     totals = {"done": 0, "failed": 0}
     if ids:
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            for r in pool.map(lambda part: refresh_chunk(user_id, part, start, end), _chunk(ids, WORKERS)):
+            for r in pool.map(lambda part: refresh_chunk(user_id, part, start, end, starts), _chunk(ids, WORKERS)):
                 totals["done"] += r["done"]
                 totals["failed"] += r["failed"]
     fetched = _time.monotonic() - t0
+    depth: int | str
+    try:
+        with Session(engine) as db:
+            every = board_instruments(db, include_hidden=False)
+        depth = capture_depth(user_id, every)
+    except Exception as error:  # noqa: BLE001 - bid/ask is extra; the candles and the board rebuild still go ahead
+        depth = f"failed: {type(error).__name__}"
     with Session(engine) as db:
         zb.refresh_now(db)
-    return {"instruments": len(ids), **totals, "fetch_seconds": round(fetched, 1), "total_seconds": round(_time.monotonic() - t0, 1)}
+    return {"instruments": len(ids), "top": len(top), "tail": len(tail), **totals, "bid_ask": depth, "fetch_seconds": round(fetched, 1), "total_seconds": round(_time.monotonic() - t0, 1)}
 
 
 async def zone_live_refresh_loop() -> None:
     first_done: date | None = None
-    passes = 0
     while True:
         wait = 30.0
         try:
             now = datetime.now(timezone.utc)
             if in_session(now):
                 today = now.astimezone(IST).date()
-                result = await asyncio.to_thread(run_cycle, now, first_done != today, first_done != today or passes % HIDDEN_EVERY == 0)
-                passes += 1
+                result = await asyncio.to_thread(run_cycle, now, first_done != today, True)
                 if result is not None:
                     first_done = today
                     logger.warning("zone_live_cycle %s", result)
