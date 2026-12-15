@@ -108,11 +108,20 @@ async def news_sentiment_processing_loop() -> None:
         await asyncio.sleep(30)
 
 
-scheduler_election = LeaderElection(_db_engine)
+from app import process_role as _role
+
+scheduler_election = LeaderElection(_db_engine, _role.lock_key())   # the web process and the worker each hold their own lock (app/process_role.py)
+
+
+async def _not_here() -> None:
+    return None
 
 
 def _leader(loop_factory, name: str) -> "asyncio.Task":
-    """Start a periodic loop that only runs on the elected scheduler leader (see app/leader_lock.py)."""
+    """Start a periodic loop that only runs on the elected scheduler leader (see app/leader_lock.py), and only in the process whose role runs it
+    (app/process_role.py); elsewhere a finished no-op task stands in, so the shutdown code needs no change."""
+    if not _role.runs_here(name):
+        return asyncio.create_task(_not_here())
     if not settings.scheduler_leader_election_enabled:
         return asyncio.create_task(loop_factory())
     return asyncio.create_task(run_as_leader(scheduler_election, loop_factory, name))
@@ -129,7 +138,9 @@ def background_loops_enabled() -> bool:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    await dhan_live_feed_hub.start()
+    web = _role.serves_web()
+    if web:
+        await dhan_live_feed_hub.start()                              # the live feed sockets belong to the web process only: a second copy would knock the first off
     run_background = background_loops_enabled()
     scheduler_task = None
     snapshot_task = None
@@ -150,12 +161,12 @@ async def lifespan(_app: FastAPI):
     derivatives_tasks: list = []
     jobs_task = None
     watchdog_task = None
-    if run_background:
+    if run_background and web:
         _delta_live_off_at_start()                                    # owner, 30 Nov: Delta live is OFF after every deploy or restart
     if run_background:
         from app.loop_watchdog import watch_event_loop
         watchdog_task = asyncio.create_task(watch_event_loop())       # logs what blocked the event loop (a blocked loop drops the broker feeds)
-    if settings.job_worker_enabled and run_background:
+    if settings.job_worker_enabled and run_background and _role.runs_here("jobs"):
         from app.jobs_worker import job_worker_loop
         jobs_task = asyncio.create_task(job_worker_loop())
     if run_background:
@@ -232,7 +243,8 @@ async def lifespan(_app: FastAPI):
             _leader(zone_feed_loop, 'zone_feed')                     # session hours: the board's stocks in Full mode on Market watch's shared Dhan feed socket (no second connection, no Data API requests)
         import threading as _threading
         from app.services.zone_board import warm as _warm_zone_board
-        _threading.Thread(target=_warm_zone_board, name="zone-board-warm", daemon=True).start()   # every worker: the stored board in memory before the first visitor
+        if web:
+            _threading.Thread(target=_warm_zone_board, name="zone-board-warm", daemon=True).start()   # every worker: the stored board in memory before the first visitor
     if settings.master_bar_refresh_enabled and run_background:
         from app.minute_bar_completion import minute_bar_completion_loop
         _leader(minute_bar_completion_loop, 'minute_completion')      # after the close: every stock's full 1-minute candles for the last few days
@@ -241,7 +253,7 @@ async def lifespan(_app: FastAPI):
     if run_background:
         from app.mcx_open_check import mcx_open_check_loop
         _leader(mcx_open_check_loop, 'mcx_open_check')
-    if run_background:
+    if run_background and web:
         from app.api.signals_lab import warm_minute_stats
         asyncio.get_running_loop().run_in_executor(None, warm_minute_stats, _db_engine)   # so the first Signals visit after a restart does not wait for the count
     if settings.forward_test_enabled and run_background:
@@ -276,7 +288,8 @@ async def lifespan(_app: FastAPI):
                 await dhan_capture_task
             except asyncio.CancelledError:
                 pass
-        await dhan_live_feed_hub.stop()
+        if web:
+            await dhan_live_feed_hub.stop()
         for task in derivatives_tasks:
             task.cancel()
             try:

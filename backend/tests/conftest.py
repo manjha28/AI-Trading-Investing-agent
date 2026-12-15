@@ -92,3 +92,12 @@ def _tests_never_touch_the_real_database(request):
     _rebind_engines(target)
     yield
     _restore_engines(target)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_ipo_page_cache():
+    """The IPO page answer is kept for a minute in the API process; each test starts with none kept."""
+    from app.api import ipo as _ipo_api
+    _ipo_api.clear_cache()
+    yield
+    _ipo_api.clear_cache()

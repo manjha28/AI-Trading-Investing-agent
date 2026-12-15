@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
+NEWER_RUN_GAP = timedelta(minutes=3)     # while the whole-market pass writes a run every few seconds, a page visit rebuilds the report at most this often, not back to back
 MAX_AGE = timedelta(minutes=10)           # a stored report older than this is rebuilt in the background (holdings and prices move between research runs)
 _building: set[UUID] = set()
 _lock = threading.Lock()
@@ -74,6 +75,6 @@ def serve(db: Session, user_id: UUID, now: datetime | None = None) -> dict[str, 
     built_at = row.built_at if row.built_at.tzinfo else row.built_at.replace(tzinfo=timezone.utc)
     newest_run = db.scalar(select(func.max(InstrumentResearchRun.finished_at)).where(InstrumentResearchRun.user_id == user_id))
     newest_run = newest_run if newest_run is None or newest_run.tzinfo else newest_run.replace(tzinfo=timezone.utc)
-    stale = now - built_at > MAX_AGE or (newest_run is not None and newest_run > built_at)
+    stale = now - built_at > MAX_AGE or (newest_run is not None and newest_run > built_at and now - built_at >= NEWER_RUN_GAP)
     rebuilding = refresh_in_background(user_id) if stale else (user_id in _building)
     return {"payload": row.payload, "etag": row.etag, "built_at": built_at, "build_seconds": row.build_seconds, "rebuilding": rebuilding or (stale and user_id in _building)}
