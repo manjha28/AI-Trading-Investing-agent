@@ -1,5 +1,8 @@
 # Backend image for Fly.io. Build from the repo root:  fly deploy -c deploy/fly/backend.fly.toml
-FROM python:3.12-slim
+# Pinned to bookworm (Debian 12), not just "slim" (which now resolves to trixie/Debian 13): Playwright's
+# `--with-deps` only knows a fixed set of distro package lists and silently picks the wrong one on an
+# unlisted release, failing the Chromium install (see app/research/ipo/sources.py for why it is needed).
+FROM python:3.12-slim-bookworm
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app/backend
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libpq-dev curl xvfb && rm -rf /var/lib/apt/lists/*
