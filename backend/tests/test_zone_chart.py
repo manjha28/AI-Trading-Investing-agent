@@ -148,3 +148,10 @@ def test_pulse_adds_sector_medians_the_flat_count_and_a_capped_histogram():
     assert p["flat"] == 1 and p["sectors"][0]["median_pct"] == 0.8
     hist = {x["pct"]: x["n"] for x in p["histogram"]}
     assert hist[-5] == 1 and hist[5] == 1 and hist[0] == 1 and hist[1] == 1 and sum(hist.values()) == 4
+
+
+def test_volume_nodes_find_peaks_and_the_quiet_bin_between_them():
+    total = np.array([1, 2, 10, 2, 0, 0, 2, 9, 2, 1], dtype=float)
+    hvn, lvn = zb.volume_nodes(total)
+    assert hvn == [2, 7] and lvn == [4]
+    assert zb.volume_nodes(np.array([5.0, 5.0])) == ([], [])

@@ -10,16 +10,17 @@ export type Zone = {
   checks?: Check[]; passed?: number; next_level?: Level | null; reward_risk?: number | null;
   tradeable?: boolean; tradeable_reasons?: string[]; adtv_crore?: number | null;
 };
-export type Profile = { low: string; high: string; step: string; up: number[]; down: number[]; poc: number; poc_price: string; method: string };
+export type Profile = { low: string; high: string; step: string; up: number[]; down: number[]; poc: number; poc_price: string; method: string; hvn?: number[]; lvn?: number[] };
 export type Delivery = { pct: string; day: string; current: boolean; prior_avg: string | null; prior_n: number };
 export type OpenInterest = { oi: number; day: string; current: boolean; change_pct: number | null; note: string | null };
 export type Context = { delivery: Delivery | null; oi: OpenInterest | null };
-export type Card = { symbol: string; instrument_id: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; day_change_pct?: number | null; prev_close?: string | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null };
+export type Card = { symbol: string; instrument_id: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; day_change_pct?: number | null; prev_close?: string | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null;
+  buy_share?: number | null; vwap_gap_pct?: number | null; flow_strength?: number | null };
 export type Feed = 'live' | 'behind' | 'closed' | 'none';
 export type State = { feed: Feed; session_date: string | null; market_open: boolean; note: string };
 export type Universe = 'all' | 'fno' | 'held';
-export type SectorRow = { sector: string; avg_pct: number | null; share_up: number; n: number };
-export type Pulse = { up: number; down: number; total: number; sectors: SectorRow[]; leading: SectorRow | null; lagging: SectorRow | null; points: { symbol: string; pct: number }[] };
+export type SectorRow = { sector: string; avg_pct: number | null; median_pct?: number | null; share_up: number; n: number };
+export type Pulse = { up: number; down: number; total: number; sectors: SectorRow[]; flat?: number; flat_pct?: number; histogram?: { pct: number; n: number }[]; leading: SectorRow | null; lagging: SectorRow | null; points: { symbol: string; pct: number }[] };
 export type Params = { impulse_atr: number; atr_len: number; break_bars: number; back_bars: number; volume_x: number; profile_bins: number; max_distance_pct: number; thin_zero_share: number; stale_minutes: number; candle: string; ranking_rule?: string };
 export type Hidden = { symbol: string; reason: string; detail: string };
 export type StrengthRow = {
@@ -40,6 +41,32 @@ export type Board = {
   hidden: { total: number; by_reason: Record<string, number>; examples: Hidden[] };
   coverage: { stocks_shown: number; stocks_hidden: number; sector_known_share: number | null; volume_note: string; delivery_latest: string | null; oi_latest: string | null };
 };
+export type Tf = '5m' | '15m' | '1h' | '1d';
+export type BuildUp = 'LB' | 'SC' | 'SB' | 'LU';
+export type Bar = { t: string; o: string; h: string; l: string; c: string; v: number };
+export type ChartData = {
+  label?: string; symbol: string; tf: Tf; candles: Bar[]; vwap: (string | null)[]; anchored_vwap: (string | null)[]; anchor: { index: number; rule: string } | null;
+  build_up: (BuildUp | null)[]; build_up_note: string | null; source?: string; note?: string;
+};
+export type Strike = { strike: string; call_oi: number | null; put_oi: number | null; call_prev_oi: number | null; put_prev_oi: number | null };
+export type OptionWalls = {
+  available: true; expiry: string; captured_at: string; age_minutes: number; stale: boolean; underlying_price: string | null; step: string | null; strikes: Strike[];
+  call_wall: string | null; put_wall: string | null; call_wall_2: string | null; put_wall_2: string | null; max_pain: string | null; pcr: number | null; method?: string;
+} | { available: false; note: string };
+export type Spoke = { key: string; label: string; value: number | null; component: number | null; reason: string };
+export type Signals = {
+  label: string; symbol: string; options: OptionWalls; spokes: Spoke[]; score: number | null; score_known: number; conviction: number | null;
+  range: { lo: string; hi: string; sessions: number; daily_atr: string; to: string | null } | null; method: string;
+};
+export const BUILD_UP_LABEL: Record<BuildUp, string> = { LB: 'Long build-up', SC: 'Short covering', SB: 'Short build-up', LU: 'Long unwinding' };
+/** Build-up from the day's price change and OI change (both must be known): price up + OI up = long build-up, and so on. */
+export function buildUpOf(pricePct: number | null | undefined, oiPct: number | null | undefined): BuildUp | null {
+  if (pricePct === null || pricePct === undefined || oiPct === null || oiPct === undefined) return null;
+  return pricePct >= 0 ? (oiPct >= 0 ? 'LB' : 'SC') : (oiPct >= 0 ? 'SB' : 'LU');
+}
+export const reducedMotion = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** A CSS custom property's value from the page, for canvas drawing (the canvas cannot read var()). */
+export const cssVar = (name: string, el?: Element | null) => (typeof window === 'undefined' ? '' : getComputedStyle(el ?? document.documentElement).getPropertyValue(name).trim());
 export type Candle = { t: string; o: string; h: string; l: string; c: string; v: number };
 export type Detail = {
   label: string; state: State; params: Params; symbol: string; instrument_id?: string; name: string; sector: string | null; fno: boolean; held: boolean;

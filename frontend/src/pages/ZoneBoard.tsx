@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../api';
-import { ZoneChart } from './zoneBoard/ZoneChart';
+import { ZoneLiveChart } from './zoneBoard/ZoneLiveChart';
+import { SignalPanel } from './zoneBoard/SignalRadarChart';
+import { Leaders, OrderFlow } from './zoneBoard/OrderFlowChart';
 import { ZonePulse } from './zoneBoard/ZonePulse';
 import { MarketStrength } from './zoneBoard/MarketStrength';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
-import type { Board, Card, Detail, Universe, Zone } from './zoneBoard/types';
+import type { Board, Card, Detail, Signals, Universe, Zone } from './zoneBoard/types';
 import { deliveryText, deliveryVsAvg, groupIN, num, oiText, oiUsable, signed } from './zoneBoard/types';
 import './zoneBoard/zoneBoard.css';
 
@@ -126,7 +128,7 @@ function TradePlan({ z, detail, bull }: { z: Zone; detail: Detail; bull: boolean
   );
 }
 
-function DetailPanel({ detail, dir, rank, total, onOpen }: { detail: Detail; dir: Dir; rank: number | null; total: number; onOpen?: (instrumentId: string) => void }) {
+function DetailPanel({ detail, dir, rank, total, onOpen, signals, signalsError, builtAt }: { detail: Detail; dir: Dir; rank: number | null; total: number; onOpen?: (instrumentId: string) => void; signals: Signals | null; signalsError: string | null; builtAt?: string }) {
   const z = detail.live_zones[dir];
   const bull = dir === 'bullish';
   const closes = detail.candles.map((c) => Number(c.c));
@@ -158,9 +160,10 @@ function DetailPanel({ detail, dir, rank, total, onOpen }: { detail: Detail; dir
         <svg className="zb-spark" viewBox="0 0 150 34" aria-hidden="true"><polyline fill="none" stroke={bull ? 'var(--positive)' : 'var(--negative)'} strokeWidth={1.6} points={spark} /></svg>
         {onOpen && detail.instrument_id && <button type="button" className="secondary-button zb-open" onClick={() => onOpen(detail.instrument_id as string)}>Open stock page</button>}
       </div>
-      <ZoneChart detail={detail} direction={dir} />
-      <div className="zb-legend"><span className="z">{bull ? 'Bullish' : 'Bearish'} zone</span><span className="k">Hollow candle = closed up, solid = closed down</span><span className="v">VWAP</span><span className="l">Support / resistance (swing levels)</span><span className="i">Invalidation</span></div>
+      <ZoneLiveChart detail={detail} direction={dir} signals={signals} builtAt={builtAt} />
+      <div className="zb-legend"><span className="z">{bull ? 'Bullish' : 'Bearish'} zone</span><span className="v">VWAP</span><span className="a">Anchored VWAP</span><span className="l">Support / resistance (swing levels)</span><span className="i">Invalidation</span><span className="w">Option walls (open interest by strike)</span></div>
       <dl className="zb-stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      {signalsError ? <p className="zb-empty">The signal radar could not be loaded: {signalsError}</p> : signals ? <SignalPanel signals={signals} symbol={detail.symbol} last={detail.last} /> : <p className="zb-empty">Loading the signal radar…</p>}
       <TradePlan z={z} detail={detail} bull={bull} />
       {detail.held && <p className="zb-hold"><strong>You hold this stock.</strong> It sits {z.inside || z.distance_pct === 0 ? 'inside' : `${(z.distance_pct ?? 0).toFixed(2)}% ${bull ? 'above' : 'below'}`} a {dir} zone. This is context, not an order.</p>}
       <p className="zb-note"><strong>{z.status[0].toUpperCase() + z.status.slice(1)}.</strong> {z.status === 'fresh' ? 'No later candle has traded into the zone.' : 'A later candle traded into the zone but no close went through it.'} A zone is context, not a signal: the plan above is a hypothetical reference built from this zone's own numbers, not an order, and no hit rate is claimed until this rule has a measured record (100 or more resolved trades with a 95% interval above zero). {detail.state.feed === 'live' ? '' : `These are ${sessionLabel(detail.session_date)} session candles.`}</p>
@@ -199,6 +202,8 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [noZoneSymbol, setNoZoneSymbol] = useState<string | null>(null);
+  const [signals, setSignals] = useState<Signals | null>(null);
+  const [signalsError, setSignalsError] = useState<string | null>(null);
 
   /** A pulse dot opens that stock's card and chart when it has one on the board; otherwise it just says so, leaving the chart alone. */
   const pickSymbol = useCallback((symbol: string) => {
@@ -260,6 +265,15 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
     return () => { active = false; };
   }, [sel?.symbol, sel?.direction, board?.built_at]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!sel) { setSignals(null); return undefined; }
+    let active = true;
+    setSignalsError(null);
+    apiRequest<Signals>(`/zone-board/stocks/${encodeURIComponent(sel.symbol)}/signals`).then((s) => { if (active) setSignals(s); }).catch((e: unknown) => { if (active) { setSignals(null); setSignalsError(messageOf(e)); } });
+    return () => { active = false; };
+  }, [sel?.symbol, board?.built_at]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setSignals(null); }, [sel?.symbol]);
+
   const rank = useMemo(() => {
     if (!board || !sel) return null;
     const list = sel.direction === 'bullish' ? board.bullish : board.bearish;
@@ -296,6 +310,8 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
           {board.state.feed === 'none' ? <p className="table-empty">No stored 1-minute bars were found, so there is nothing to show. Nothing is estimated.</p> : (
             <>
               <ZonePulse pulse={board.pulse} paths={board.paths} grid={board.grid} universe={universe} heldTotal={board.universe.held_total} onSelectSymbol={pickSymbol} noZoneSymbol={noZoneSymbol} />
+              <Leaders board={board} bull={board.bullish} bear={board.bearish} session={board.state.session_date} selected={sel?.symbol ?? null} onPick={(c, d) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: d }); }} />
+              <OrderFlow board={board} bull={board.bullish} bear={board.bearish} session={board.state.session_date} selected={sel?.symbol ?? null} onPick={(c, d) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: d }); }} />
               <MarketStrength board={board.strength_board} onSelectSymbol={pickSymbol} />
               <div className={`zb-grid${board.state.feed === 'behind' ? ' zb-dim' : ''}`}>
                 <div>
@@ -303,7 +319,7 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
                   <Column dir="bearish" cards={[...board.bearish, ...bearMore]} total={board.bearish_total} offset={0} session={board.state.session_date} rankingRule={board.params.ranking_rule} candleMins={candleMinutes(board.params.candle)} sel={sel} onPick={(c) => { setNoZoneSymbol(null); setSel({ symbol: c.symbol, direction: 'bearish' }); }} onShowNext={() => void showNext('bearish')} />
                 </div>
                 <div className="zb-detail-wrap">
-                  {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument && ((id) => onOpenInstrument(id, { universe, showUntradeable, sel }))} detail={detail} dir={sel.direction} rank={rank} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
+                  {detailError ? <p className="error-message" role="alert">{detailError}</p> : detail && sel ? <DetailPanel onOpen={onOpenInstrument && ((id) => onOpenInstrument(id, { universe, showUntradeable, sel }))} detail={detail} dir={sel.direction} rank={rank} signals={signals && signals.symbol === detail.symbol ? signals : null} signalsError={signalsError} builtAt={board.built_at} total={sel.direction === 'bullish' ? board.bullish_total : board.bearish_total} /> : <p className="zb-empty">{sel ? 'Loading the chart…' : 'Select a stock to see its zone chart.'}</p>}
                 </div>
               </div>
               <section className="zb-panel" aria-label="Hidden by data checks">

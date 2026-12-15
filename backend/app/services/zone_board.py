@@ -186,6 +186,23 @@ def vwap_series(h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray) -> l
     return [float(pv / cv) if cv > 0 else None for pv, cv in zip(cum_pv, cum_v)]
 
 
+def volume_nodes(total: np.ndarray) -> tuple[list[int], list[int]]:
+    """High and low volume nodes as bin indices, on the profile smoothed 1-2-1: an HVN is a local peak at 60% or more of the
+    biggest bin; an LVN is the quietest bin between two neighbouring HVNs when it holds at most half of the smaller of them."""
+    if len(total) < 3:
+        return [], []
+    pad = np.concatenate(([total[0]], total, [total[-1]]))
+    sm = pad[:-2] / 4 + total / 2 + pad[2:] / 4
+    mx = float(sm.max())
+    hvn = [i for i in range(1, len(sm) - 1) if sm[i] >= sm[i - 1] and sm[i] >= sm[i + 1] and sm[i] >= 0.6 * mx]
+    lvn = []
+    for a, b in zip(hvn, hvn[1:]):
+        m = a + int(sm[a:b + 1].argmin())
+        if sm[m] <= 0.5 * min(sm[a], sm[b]):
+            lvn.append(m)
+    return hvn, lvn
+
+
 def volume_profile(o: np.ndarray, h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray, bins: int) -> dict[str, Any] | None:
     lo, hi = float(l.min()), float(h.max())
     if not (hi > lo) or v.sum() <= 0:
@@ -205,7 +222,9 @@ def volume_profile(o: np.ndarray, h: np.ndarray, l: np.ndarray, c: np.ndarray, v
             up[a:b + 1] += share / 2
             down[a:b + 1] += share / 2
     poc = int((up + down).argmax())
+    hvn, lvn = volume_nodes(up + down)
     return {"low": px(lo), "high": px(hi), "step": px(step) if step >= 0.005 else str(round(step, 6)), "up": [int(round(x)) for x in up], "down": [int(round(x)) for x in down], "poc": poc,
+            "hvn": hvn, "lvn": lvn,
             "poc_price": px(lo + (poc + 0.5) * step), "_lo": lo, "_step": step, "method": "Each minute's volume is spread over the bins between its low and high; up/down is the minute's close against its open. An approximation: tick volume is not stored."}
 
 
