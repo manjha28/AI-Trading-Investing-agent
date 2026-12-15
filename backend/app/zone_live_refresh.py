@@ -2,7 +2,8 @@
 
 Each pass refreshes the stocks that have a live zone (ranked as the board ranks them, up to TOP_N) and, in turn, a slice of the rest (TAIL_PER_PASS), so every stock is still
 refreshed every few passes while the day's call count stays well inside Dhan's 100,000. Tail stocks ask from the open (still one request a stock), so a stock visited every
-few passes never has a hole. The first pass of a day refreshes every stock.
+few passes never has a hole. On the first pass of a day (also after a restart mid-session) the live-zone stocks ask from the open too; the tail keeps its usual slice, so the
+first pass is no longer a sweep of every stock that holds the board stale for many minutes. Bid and ask are read before the candles, so a slow pass never holds them back.
 
 Read-only Dhan market-data calls through the same sync path as the nightly completion (rate-limit retries and pauses included); no order endpoint is touched. The Dhan adapter drops candles that are
 still forming, and storage ignores duplicates, so a bar is stored once, complete. A failing stock is logged and skipped; the board's own freshness checks then hide it with a stated reason.
@@ -32,7 +33,7 @@ CYCLE_MINUTES = 2                                  # a pass every 2 minutes. A p
 TOP_N = 120                                        # stocks with a live zone, refreshed on every pass
 TAIL_PER_PASS = 100                                # the other shown and hidden stocks, refreshed in turn: about 220 requests a pass, about 41,000 in a session
 CYCLE_DELAY_SECONDS = 15                           # after the boundary, so the last minute of the candle is complete at the provider
-MIN_REQUEST_GAP = 0.3                              # at most about 3.3 candle requests a second across all workers (the Dhan candle gate spaces them the same way)
+MIN_REQUEST_GAP = 0.4                              # at most 2.5 candle requests a second across all workers (the Dhan candle gate spaces them the same way): about 90 s for a 220-stock pass
 WORKERS = 4
 OVERLAP_MINUTES = 12                               # each pass re-asks the last few minutes, so a missed pass or a short outage heals itself
 
@@ -78,7 +79,7 @@ def _dhan_user(db: Session) -> User | None:
 
 def plan_pass(board: dict[str, Any], first_of_day: bool, offset: int) -> tuple[list[str], list[str], int]:
     """(top, tail, next_offset). top: stocks with a live zone on either side, in the board's own ranking order, interleaved, at most TOP_N. tail: the next
-    TAIL_PER_PASS of the rest (shown stocks, then hidden ones), rotating from ``offset``; on the first pass of a day the tail is every other stock."""
+    TAIL_PER_PASS of the rest (shown stocks, then hidden ones), rotating from ``offset``. ``first_of_day`` no longer widens the tail (the caller asks the top from the open)."""
     from app.services import zone_board as zb
     ranked = [zb.rank(board, d, "all", set(), show_untradeable=True) for d in ("bullish", "bearish")]
     top: list[str] = []
@@ -90,29 +91,34 @@ def plan_pass(board: dict[str, Any], first_of_day: bool, offset: int) -> tuple[l
     chosen = set(top)
     rest = [s for s in sorted(board["stocks"]) if s not in chosen]
     rest += sorted({h["symbol"] for h in board["hidden"]} - chosen - set(rest))
-    if first_of_day or not rest:
+    if not rest:
         return top, rest, 0
     start = offset % len(rest)
-    k = min(TAIL_PER_PASS, len(rest))
+    k = min(len(rest), TAIL_PER_PASS + max(0, TOP_N - len(top)))      # fewer live zones (the morning, before today's bars) leave room for more of the rest; a pass stays about TOP_N + TAIL_PER_PASS requests
     return top, (rest[start:] + rest[:start])[:k], (start + k) % len(rest)
 
 
 def board_instruments(db: Session, include_hidden: bool = True) -> list[UUID]:
-    """Every stock the board has seen in its recent window, shown or hidden (a hidden one may come back), shown ones first. New listings join after the next nightly pass."""
+    """Every stock the board has seen in its recent window, shown or hidden (a hidden one may come back), shown ones first, one row per stock. New listings join after the next nightly pass."""
     from app.services import zone_board as zb
     b = zb.get_board(db)
-    symbols = {s for s in b["stocks"]} | ({h["symbol"] for h in b["hidden"]} if include_hidden else set())
-    if not symbols:
-        return []
-    rows = db.execute(select(Instrument.id, Instrument.symbol).where(Instrument.symbol.in_(symbols), Instrument.instrument_kind == "stock")).all()
-    shown = set(b["stocks"])
-    return [r.id for r in sorted(rows, key=lambda r: (r.symbol not in shown, r.symbol))]
+    shown = sorted(b["stocks"])
+    hidden = sorted({h["symbol"] for h in b["hidden"]} - set(shown)) if include_hidden else []
+    return _ids(db, shown + hidden, b)
 
 
-def _ids(db: Session, symbols: list[str]) -> list[UUID]:
+def _ids(db: Session, symbols: list[str], board: dict[str, Any] | None = None) -> list[UUID]:
+    """One instrument per symbol, in the given order: the row the board itself was built from when it shows the stock, otherwise the row Dhan is mapped to
+    (zone_board.stock_ids). Never a duplicate row of the same stock, which has no Dhan mapping and only produced "provider_history_unavailable" failures."""
+    from app.services import zone_board as zb
     if not symbols:
         return []
-    by = {r.symbol: r.id for r in db.execute(select(Instrument.id, Instrument.symbol).where(Instrument.symbol.in_(symbols), Instrument.instrument_kind == "stock"))}
+    by: dict[str, UUID] = {}
+    for s in symbols:
+        iid = ((board or {}).get("stocks", {}).get(s) or {}).get("instrument_id")
+        if iid:
+            by[s] = UUID(str(iid))
+    by |= {s: UUID(str(i)) for s, i in zb.stock_ids(db, [s for s in symbols if s not in by]).items()}
     return [by[s] for s in symbols if s in by]
 
 
@@ -200,8 +206,14 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
         top_syms, tail_syms, next_offset = plan_pass(board, first_of_day, _tail_offset)
         if not include_hidden:
             tail_syms = [s for s in tail_syms if s in board["stocks"]]
-        top, tail = _ids(db, top_syms), _ids(db, tail_syms)
+        top, tail = _ids(db, top_syms, board), _ids(db, tail_syms, board)
+        shown_ids = _ids(db, sorted(board["stocks"]), board)
     _tail_offset = next_offset
+    depth: int | str
+    try:
+        depth = capture_depth(user_id, shown_ids)          # one request for every shown stock, before the candles, so it is never held back by a slow pass
+    except Exception as error:  # noqa: BLE001 - bid/ask is extra; the candles and the board rebuild still go ahead
+        depth = f"failed: {type(error).__name__}"
     start, end = window(now, first_of_day)
     day_start, _ = window(now, True)
     starts = {iid: day_start for iid in tail}               # a tail stock is visited every few passes: ask from the open so nothing is missed (one request either way)
@@ -213,16 +225,9 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
                 totals["done"] += r["done"]
                 totals["failed"] += r["failed"]
     fetched = _time.monotonic() - t0
-    depth: int | str
-    try:
-        with Session(engine) as db:
-            every = board_instruments(db, include_hidden=False)
-        depth = capture_depth(user_id, every)
-    except Exception as error:  # noqa: BLE001 - bid/ask is extra; the candles and the board rebuild still go ahead
-        depth = f"failed: {type(error).__name__}"
     with Session(engine) as db:
         zb.refresh_now(db)
-    return {"instruments": len(ids), "top": len(top), "tail": len(tail), **totals, "bid_ask": depth, "fetch_seconds": round(fetched, 1), "total_seconds": round(_time.monotonic() - t0, 1)}
+    return {"instruments": len(ids), "top": len(top), "tail": len(tail), "first_of_day": first_of_day, **totals, "bid_ask": depth, "fetch_seconds": round(fetched, 1), "total_seconds": round(_time.monotonic() - t0, 1)}
 
 
 async def zone_live_refresh_loop() -> None:

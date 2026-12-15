@@ -580,7 +580,47 @@ def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG)
             continue
         base["stocks"][sym] = {"instrument_id": str(iid), "symbol": sym, "name": i.display_name, "sector": sectors.get(iid) or None, "fno": sym.upper() in fno,
                                **res["card"], "_detail": res["detail"], "_report": {k: report.get(k) for k in ("missing_pct", "zero_volume_bars", "status")}}
+    seen: set[str] = set(base["stocks"])        # a stock stored under more than one row (one per venue name) is shown once, and an older duplicate row is not listed as hidden
+    hidden = []
+    for h in base["hidden"]:
+        if h["symbol"] not in seen:
+            seen.add(h["symbol"])
+            hidden.append(h)
+    base["hidden"] = hidden
     return base
+
+
+NSE_VENUES = {"NSE", "XNSE", "NSI", "NSE_EQ"}
+
+
+def stock_ids(db: Session, symbols: list[str] | set[str]) -> dict[str, Any]:
+    """One instrument row per stock symbol. The instruments table can hold the same stock several times (one row per venue name). Picks, in order: the row
+    Dhan is mapped to, the row with the newest stored Dhan 1-minute bar (last 7 days), an NSE venue. Symbols with no stock row are left out."""
+    from app.models import InstrumentProviderIdentifier
+    wanted = sorted({str(s).upper() for s in symbols if s})
+    if not wanted:
+        return {}
+    rows = db.execute(select(Instrument.id, Instrument.symbol, Instrument.venue).where(Instrument.symbol.in_(wanted), Instrument.asset_class == "equity", Instrument.country == "IN",
+                                                                                      Instrument.is_synthetic.is_(False), Instrument.instrument_kind == "stock")).all()
+    if not rows:
+        return {}
+    ids = [r.id for r in rows]
+    mapped = set(db.scalars(select(InstrumentProviderIdentifier.instrument_id).where(InstrumentProviderIdentifier.provider == "dhan", InstrumentProviderIdentifier.instrument_id.in_(ids))))
+    latest: dict[Any, datetime] = {}
+    if len({r.symbol for r in rows}) < len(rows):         # only duplicated symbols need the bar look-up
+        dup = [r.id for r in rows if sum(1 for x in rows if x.symbol == r.symbol) > 1]
+        since = datetime.now(timezone.utc) - timedelta(days=7)
+        latest = {iid: ts for iid, ts in db.execute(select(MarketBar.instrument_id, func.max(MarketBar.timestamp)).where(
+            MarketBar.instrument_id.in_(dup), MarketBar.interval == "1m", MarketBar.source == "dhan", MarketBar.timestamp >= since).group_by(MarketBar.instrument_id))}
+    floor = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    best: dict[str, tuple[tuple[Any, ...], Any]] = {}
+    for r in rows:
+        ts = latest.get(r.id) or floor
+        ts = ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts
+        key = (r.id in mapped, ts, (r.venue or "").upper() in NSE_VENUES, str(r.id))
+        if r.symbol not in best or key > best[r.symbol][0]:
+            best[r.symbol] = (key, r.id)
+    return {sym: v[1] for sym, v in best.items()}
 
 
 def _params(cfg: ZoneConfig) -> dict[str, Any]:

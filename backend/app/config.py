@@ -268,7 +268,7 @@ class Settings(BaseSettings):
     derivatives_futures_oi_poll_enabled: bool = True               # today's 1-minute near-month stock-future candles with OI, for the zone board's F&O stocks
     derivatives_futures_oi_poll_interval_seconds: int = Field(default=300, ge=60)
     derivatives_futures_oi_poll_max_underlyings: int = Field(default=40, ge=1, le=200)
-    dhan_history_min_gap_seconds: float = Field(default=0.3, ge=0.2, le=5.0)  # spacing of Dhan candle requests (Data API limit is 5 a second; quotes keep their own 1 a second)
+    dhan_history_min_gap_seconds: float = Field(default=0.4, ge=0.2, le=5.0)  # spacing of Dhan candle requests: 2.5 a second, plus 1 a second for quotes and derivatives and 1 per 3 s for option chains, stays under Dhan's 5 a second (0.3 tripped 429 pauses)
     market_stream_enabled: bool = False
     kafka_bootstrap_servers: str = "localhost:9092"
     valkey_url: str = "redis://localhost:6379/0"

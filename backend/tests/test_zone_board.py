@@ -631,7 +631,31 @@ def test_live_refresh_pass_takes_zoned_stocks_every_time_and_the_rest_in_turn(mo
     _, tail3, _ = zl.plan_pass(board, False, nxt2)
     assert tail2 == ["E", "H"] and tail3 == ["C", "D"]                                          # hidden stocks are visited too; the turn wraps round
     top, tail, nxt = zl.plan_pass(board, True, 3)
-    assert top == ["A", "B"] and sorted(tail) == ["C", "D", "E", "H"] and nxt == 0             # the first pass of the day takes everything
+    assert top == ["A", "B"] and tail == ["H", "C"] and nxt == 1                               # the first pass (also after a restart) keeps the usual slice: no sweep of every stock
+    monkeypatch.setattr(zl, "TOP_N", 4)
+    top, tail, nxt = zl.plan_pass(board, False, 0)
+    assert top == ["A", "B", "C"] and tail == ["D", "E", "H"] and nxt == 0                     # one live zone fewer than TOP_N leaves room for one more of the rest
+
+
+def test_one_row_per_stock_when_the_table_holds_duplicates(engine):
+    from app.models import InstrumentProviderIdentifier
+    with Session(engine) as db:
+        real = add_instrument(db, "SBIN")
+        extra = Instrument(id=uuid4(), symbol="SBIN", display_name="SBIN Ltd", asset_class="equity", venue="XNSE", currency="INR", country="IN", timezone="Asia/Kolkata",
+                           is_synthetic=False, relink_required=False, instrument_kind="stock", created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        other = Instrument(id=uuid4(), symbol="BEL", display_name="BEL Ltd", asset_class="equity", venue="BSE", currency="INR", country="IN", timezone="Asia/Kolkata",
+                           is_synthetic=False, relink_required=False, instrument_kind="stock", created_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        db.add_all([extra, other])
+        db.add(InstrumentProviderIdentifier(instrument_id=real.id, provider="dhan", provider_instrument_id="3045|NSE_EQ", provider_symbol="SBIN", is_verified=True,
+                                            last_seen_at=datetime(2026, 12, 15, tzinfo=timezone.utc)))
+        db.commit()
+        got = zb.stock_ids(db, ["sbin", "BEL", "NONE"])
+        assert got == {"SBIN": real.id, "BEL": other.id}                                        # the Dhan-mapped row wins over a duplicate; an unknown symbol is left out
+        from app.services import zone_chart
+        assert zone_chart._instrument_id(db, "SBIN") == real.id
+        from app import zone_live_refresh as zl
+        board = {"stocks": {"BEL": {"instrument_id": str(other.id)}}, "hidden": []}
+        assert zl._ids(db, ["BEL", "SBIN", "SBIN"], board) == [other.id, real.id, real.id]
 
 
 def test_bid_ask_context_reads_the_latest_quote_and_dates_an_old_one(engine):

@@ -42,8 +42,9 @@ def _sessions_start(now: datetime, n: int) -> datetime:
 
 
 def _instrument_id(db: Session, symbol: str) -> Any:
-    return db.scalar(select(Instrument.id).where(Instrument.symbol == symbol.upper(), Instrument.asset_class == "equity", Instrument.country == "IN",
-                                                 Instrument.is_synthetic.is_(False), Instrument.instrument_kind == "stock"))
+    """The same row the board and the live refresh use, when the stock is stored under more than one row."""
+    from app.services.zone_board import stock_ids
+    return stock_ids(db, [symbol]).get(symbol.upper())
 
 
 def _bars(db: Session, iid: Any, interval: str, start: datetime | None, limit: int | None = None) -> pd.DataFrame:

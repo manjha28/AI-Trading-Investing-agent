@@ -135,7 +135,7 @@ async def master_refresh_loop() -> None:
         now = datetime.now(IST)
         if now.hour >= settings.derivatives_master_refresh_hour_ist and last_day != now.date():
             try:
-                logger.info("derivatives master refresh: %s", await asyncio.to_thread(master_refresh_once))
+                logger.warning("derivatives master refresh: %s", await asyncio.to_thread(master_refresh_once))
                 last_day = now.date()
             except Exception:  # noqa: BLE001
                 logger.exception("derivatives master refresh failed; will retry next cycle")
@@ -147,7 +147,7 @@ async def chain_polling_loop() -> None:
         try:
             status = await asyncio.to_thread(chain_cycle_once)
             if status:
-                logger.info("derivatives chain polling cycle: %s", status)
+                logger.warning("derivatives chain polling cycle: %s", status)
         except Exception:  # noqa: BLE001
             logger.exception("derivatives chain polling cycle failed")
         await asyncio.sleep(settings.derivatives_chain_poll_interval_seconds)
@@ -158,7 +158,7 @@ async def futures_oi_polling_loop() -> None:
         try:
             status = await asyncio.to_thread(futures_oi_cycle_once)
             if status:
-                logger.info("derivatives futures OI cycle: %s", status)
+                logger.warning("derivatives futures OI cycle: %s", status)
         except Exception:  # noqa: BLE001
             logger.exception("derivatives futures OI cycle failed")
         await asyncio.sleep(settings.derivatives_futures_oi_poll_interval_seconds)
