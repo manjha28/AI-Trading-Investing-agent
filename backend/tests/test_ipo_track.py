@@ -129,3 +129,29 @@ def test_the_verdict_points_input_is_learned_only_once_known_for_enough_issues_a
     p, _ = M.predict(params, pd.DataFrame([row]))
     assert 0.0 < float(p[0]) < 1.0
     assert len(M.LEGACY_FEATURES) == 19 and "layer_points" not in M.LEGACY_FEATURES
+
+
+def test_a_listing_without_dhan_candles_gets_its_listing_day_from_nse_file(test_engine, monkeypatch):  # noqa: F811
+    from app.research.ipo import outcomes as O
+    now = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)                 # the evening of the listing day: Dhan has no daily candle for it yet
+    with Session(test_engine) as db:
+        i = _issue(db, "TODAYCO", status="listed", close=date(2026, 12, 10), listing=date(2026, 12, 15), cats=STRONG, now=now)
+        monkeypatch.setattr(O, "instrument_for", lambda *a, **k: None)
+        monkeypatch.setattr(LP, "day_prices", lambda c, day: {"TODAYCO": (Decimal("112"), Decimal("118.50"))} if day == date(2026, 12, 15) else None)
+        assert SV.record_outcomes(db, i.id, now=now, nse=object()) == 1  # type: ignore[arg-type]
+        o = db.get(IpoOutcome, i.id)
+        assert o.source == "nse" and o.listing_open == Decimal("112") and o.listing_close == Decimal("118.50")
+        assert o.gain_open_pct == 12.0 and o.gain_close_pct == 18.5 and o.day30_close is None
+        assert SV.outcome_ok(o, i) and SV._outcome_view(o, i)["gain_close_pct"] == 18.5
+
+
+def test_no_nse_price_yet_leaves_the_listing_unrecorded(test_engine, monkeypatch):  # noqa: F811
+    from app.research.ipo import outcomes as O
+    now = datetime(2026, 12, 15, 15, 0, tzinfo=timezone.utc)
+    with Session(test_engine) as db:
+        i = _issue(db, "LATERCO", status="listed", close=date(2026, 12, 10), listing=date(2026, 12, 15), cats=STRONG, now=now)
+        monkeypatch.setattr(O, "instrument_for", lambda *a, **k: None)
+        monkeypatch.setattr(LP, "day_prices", lambda c, day: None)
+        monkeypatch.setattr(LP, "_cache", lambda c: __import__("pathlib").Path("/nonexistent-ipo-cache"))
+        assert SV.record_outcomes(db, i.id, now=now, nse=object()) == 0  # type: ignore[arg-type]
+        assert db.get(IpoOutcome, i.id) is None

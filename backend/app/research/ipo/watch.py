@@ -83,10 +83,16 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
                 owner = _owner_id(db)
                 if owner is not None:
                     out["outcomes"] = SV.record_outcomes(db, owner, now=now, nse=c)
-                try:                                                  # our verdicts kept before listing and scored after, then the gain to the last close
+                try:                                                  # the gain to the last close, on its own so a verdict failure never leaves it empty
+                    out["last_close"] = TRK.refresh_last_close(db, c, now=now)
+                except NseBlocked:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    db.rollback()
+                    out["last_close_failed"] = type(exc).__name__
+                try:                                                  # our verdicts kept before listing and scored after
                     out["verdicts"] = {"kept": TRK.record(db, now=now), "rebuilt": TRK.rebuild(db, now=now, limit=REBUILD_EACH_EVENING),
                                        "scored": TRK.score(db, now=now)}
-                    out["last_close"] = TRK.refresh_last_close(db, c, now=now)
                 except NseBlocked:
                     raise
                 except Exception as exc:  # noqa: BLE001

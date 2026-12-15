@@ -871,7 +871,7 @@ def issue_features(db: Session, issue: IpoIssue, snap: IpoSubscriptionSnapshot |
                          analysis=analysis if isinstance(analysis, dict) else None)
 
 
-CHECKED_SOURCES = {"dhan_nse", "exchange"}       # listing prices as traded (NSE's daily file for the day), or an exchange-recorded withdrawal
+CHECKED_SOURCES = {"dhan_nse", "nse", "exchange"}       # listing prices as traded (NSE's daily file for the day, with or without Dhan's candles), or an exchange-recorded withdrawal
 UNCHECKED_SOURCES = {"dhan", "dhan_unmatched"}   # listing prices from Dhan's history alone, which is adjusted for later splits and bonuses
 
 

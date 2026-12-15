@@ -140,16 +140,25 @@ def record(db: Session, user_id: UUID, issue: IpoIssue, *, provider: Any = None,
         return row
     if not issue.symbol or not issue.listing_date or issue.listing_date > now.date():
         return None
-    inst = instrument_for(db, user_id, issue.symbol, provider)
-    if inst is None:
-        return None
-    bars = _bars(db, inst.id, issue.listing_date)
-    if len(bars) < 22 and (now.date() - issue.listing_date).days > 1:
-        fetch_bars(db, user_id, inst, issue.listing_date, provider)
+    try:
+        inst = instrument_for(db, user_id, issue.symbol, provider)
+    except Exception as exc:  # noqa: BLE001 - Dhan's search failing must not stop NSE's own listing-day prices below
+        db.rollback()
+        logger.info("ipo_outcome_instrument_failed symbol=%s error_class=%s", issue.symbol, type(exc).__name__)
+        inst = None
+    bars: list[MarketBar] = []
+    if inst is not None:
         bars = _bars(db, inst.id, issue.listing_date)
+        if len(bars) < 22 and (now.date() - issue.listing_date).days > 1:
+            fetch_bars(db, user_id, inst, issue.listing_date, provider)
+            bars = _bars(db, inst.id, issue.listing_date)
     got = outcome_from_bars(bars, issue.listing_date, issue.issue_price)
     if got is None:
-        return None
+        # no daily candle from Dhan yet (a listing of today or yesterday, or a new symbol Dhan does not have): the listing day as traded, from NSE's own file
+        got = nse_only(nse, issue) if nse is not None else None
+        if got is None:
+            return None
+        return _store(db, issue, got, "nse", now)
     source = "dhan"
     if nse is not None:
         from app.research.ipo import listing_prices as LP
@@ -162,6 +171,10 @@ def record(db: Session, user_id: UUID, issue: IpoIssue, *, provider: Any = None,
                                            nse_first=first_day.get(sym), nse_30=day30.get(sym) if day30 else None, issue_price=issue.issue_price)
             # NSE's file for the day was read but does not hold the symbol (renamed since): the outcome stays on Dhan's prices and is not looked up again
             got, source = (checked, "dhan_nse") if checked is not None else (got, "dhan_unmatched")
+    return _store(db, issue, got, source, now)
+
+
+def _store(db: Session, issue: IpoIssue, got: dict[str, Any], source: str, now: datetime) -> IpoOutcome:
     row = db.get(IpoOutcome, issue.id) or IpoOutcome(issue_id=issue.id, source=source, recorded_at=now)
     for k, v in got.items():
         setattr(row, k, v)
@@ -169,6 +182,38 @@ def record(db: Session, user_id: UUID, issue: IpoIssue, *, provider: Any = None,
     db.add(row)
     db.flush()
     return row
+
+
+NSE_SLIP_DAYS = 3        # a listing that slipped by a day or two is still found on its first trading day
+
+
+def nse_only(nse: Any, issue: IpoIssue) -> dict[str, Any] | None:
+    """The listing-day open and close as traded on NSE, from NSE's daily price file for the listing date (or the first of the next few days that holds the
+    symbol), with the gains against the issue price. None when NSE has no such price yet. The day-30 close comes later, once Dhan's candles are there."""
+    from app.research.ipo import listing_prices as LP
+    sym = (issue.symbol or "").upper()
+    if not sym or issue.listing_date is None:
+        return None
+    for back in range(NSE_SLIP_DAYS + 1):
+        day = issue.listing_date + timedelta(days=back)
+        if day.weekday() >= 5:
+            continue
+        rows = LP.day_prices(nse, day)
+        if rows is None and (date.today() - day).days <= 1:
+            try:                                                   # today's or yesterday's file may not be published yet: ask again at the next pass
+                (LP._cache(nse) / f"{day:%Y%m%d}.none").unlink(missing_ok=True)
+            except OSError:
+                pass
+        if not rows or sym not in rows:
+            continue
+        op, cl = rows[sym]
+        out: dict[str, Any] = {"listing_date": day, "listing_open": op, "listing_close": cl, "day30_close": None, "gain_open_pct": None, "gain_close_pct": None}
+        if issue.issue_price is not None and issue.issue_price > 0:
+            if op is not None:
+                out["gain_open_pct"] = pct(op, issue.issue_price)
+            out["gain_close_pct"] = pct(cl, issue.issue_price)
+        return out
+    return None
 
 
 def nifty_change_before(db: Session, day: date | None, days: int = 30) -> float | None:
