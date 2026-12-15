@@ -191,6 +191,8 @@ def _blue_sky_review_once_a_day(now: datetime) -> None:
                 multibagger_loader.log_nightly(db, user_id)      # Phase 6: the engine always runs in shadow mode; the flag only decides whether results are shown or used
                 from app.services import stock_verdict
                 stock_verdict.log_nightly(db, user_id)           # Phase 7: the stock verdict, shadow mode whatever the flag says
+                from app.services import call_book
+                call_book.nightly(db, user_id, now)              # locked buy calls: today's candle for each, status on the daily bars, a dated note when the view changes
                 from app.research.ml_screener import daily_scan as ml_screener_daily_scan
                 ml_screener_daily_scan.log_nightly(db, user_id)   # ML screener: same-day filtration ranking, visible by default (not shadow)
                 from app.services import forward_record
@@ -244,6 +246,8 @@ def _run_cycle(now: datetime | None = None) -> dict[str, int]:
                 db.rollback()
                 logger.warning("research_benchmark_history_failed error_class=%s", type(exc).__name__)
             done = researched_since(db, user_id, session_cutoff(now))
+            from app.services import call_book
+            done |= call_book.skip_research(db, user_id, now)    # a stock with a locked call is re-researched every few days, not nightly (its candle is kept current by the call book)
             for instrument in research_universe(db, user_id):
                 if instrument.id in done:
                     summary["skipped"] += 1

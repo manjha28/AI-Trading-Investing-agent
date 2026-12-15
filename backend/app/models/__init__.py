@@ -1242,3 +1242,4 @@ from app.models.ml_screener import MlScreenerRank  # noqa: F401,E402
 from app.models.quote_depth import QuoteDepth  # noqa: F401,E402
 from app.models.live_quote import LiveQuote  # noqa: F401,E402
 from app.models.daily_bar_from_minutes import DailyBarFromMinutes  # noqa: F401,E402
+from app.models.stock_call import CallBookSettings, StockCall  # noqa: F401,E402

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiRequest } from '../api';
 
-type Bucket = 'buy' | 'setup_waiting' | 'radar' | 'hold' | 'no_new_entry' | 'stale_data' | 'not_enough_data';
+type Bucket = 'buy' | 'setup_waiting' | 'in_trade' | 'radar' | 'hold' | 'no_new_entry' | 'stale_data' | 'not_enough_data';
 type TodayRow = { instrument_id: string; symbol: string; name: string; held: boolean; action: string; price?: { change_pct: string | null; stale: boolean } | null };
 type TodayReport = { as_of: string; counts: Record<Bucket, number>; buckets: Partial<Record<Bucket, TodayRow[]>>; disclaimer?: string };
 

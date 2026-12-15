@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 HORIZONS = tuple(PARAMS)            # swing, positional, long_term
 VERDICT_KEEP_DAYS = timedelta(days=6)     # a stock's newest stock verdict stays in use for up to this long when a later nightly run has not reached it yet
 STALE_GRACE = timedelta(hours=8)    # after a session's candle is published the nightly run (16:30 IST) works through the list; until then the previous session's run is still current
-BUCKETS = ("buy", "radar", "hold", "no_new_entry", "stale_data", "not_enough_data")
-BUCKETS_V2 = ("buy", "setup_waiting", "radar", "hold", "no_new_entry", "stale_data", "not_enough_data")      # Nexus v2: "Ready to buy" holds only in-band / enter-now cards
+BUCKETS = ("buy", "in_trade", "radar", "hold", "no_new_entry", "stale_data", "not_enough_data")
+BUCKETS_V2 = ("buy", "setup_waiting", "in_trade", "radar", "hold", "no_new_entry", "stale_data", "not_enough_data")      # Nexus v2: "Ready to buy" holds only in-band / enter-now cards
 
 
 def held_details(db: Session, user_id: UUID) -> dict[str, dict[str, Any]]:
@@ -353,14 +353,12 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     from app.services import engine_v4_wide
     wide_ml = engine_v4_wide.score_universe(db, [i.id for i in universe])   # {} until the wider model has been trained on the server
     completed = last_completed_session(now)
-    from app.services import call_tracker
-    try:
-        tracked = call_tracker.build(db, user_id, now, latest_verdicts={iid: {h: d.get("verdict") for h, d in hv.items()} for iid, hv in eng_v3.items()})
-    except Exception as exc:  # noqa: BLE001 - the report never fails for the calls list
-        db.rollback()
-        logger.warning("call_tracker_failed error_class=%s", type(exc).__name__)
-        tracked = {"calls": [], "summary": None}
-    open_calls = call_tracker.open_by_instrument(tracked)
+    from app.services import call_book
+    locked_ids = call_book.active_instrument_ids(db, user_id)          # a stock with a locked call (waiting or in the trade) stays on the page whatever tonight's research says
+    missing = locked_ids - {i.id for i in universe}
+    if missing:
+        universe = universe + list(db.scalars(select(Instrument).where(Instrument.id.in_(list(missing)))))
+        last_closes.update(last_close_dates(db, list(missing)))
     for instrument in universe:
         latest = research_pipeline.latest_brief(db, user_id, instrument.id)
         row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name, "venue": instrument.venue, "wider_market": instrument.id not in base_ids,
@@ -437,9 +435,9 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             row["bucket"], row["action"] = "radar", "On radar: a buy signal exists, but the overall confidence is not strong enough yet."
             row["radar_reasons"] = [f"{h.replace('_', '-').title()}: confidence {row['engine']['horizons'][h]['confidence']}" for h in HORIZONS if row["engine"]["horizons"][h]["confidence"] is not None and row["engine"]["horizons"][h] is first]
         win = row.pop("_win", {})
-        row["calls"] = open_calls.get(str(instrument.id)) or []          # a stock we called a buy stays marked while the call is open, whatever today's bucket
+        row["calls"] = []                                                  # filled by call_book.lock_rows below
         row["verdict_as_of"] = verdict_day[instrument.id].isoformat() if instrument.id in verdict_day else None
-        if instrument.id not in base_ids and row["bucket"] not in WIDE_SHOWN_BUCKETS and not row["calls"]:
+        if instrument.id not in base_ids and row["bucket"] not in WIDE_SHOWN_BUCKETS and instrument.id not in locked_ids:
             continue
         for h, hv in row["horizons"].items():
             if isinstance(hv.get("buy_confidence"), dict) and win.get(h):
@@ -449,6 +447,12 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             if best:
                 row["confidence"]["win_confidence"] = best
         rows.append(row)
+    try:
+        tracked = call_book.lock_rows(db, user_id, rows, now)
+    except Exception as exc:  # noqa: BLE001 - the report never fails for the calls list
+        db.rollback()
+        logger.warning("call_book_lock_failed error_class=%s", type(exc).__name__)
+        tracked = {"calls": [], "summary": None}
     wider_rows = sum(1 for r in rows if r.get("wider_market"))
     rows_own = [r for r in rows if not r.get("wider_market")]
     researched = [r["researched_at"] for r in rows_own if r.get("researched_at")]
@@ -461,7 +465,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
                                  + (f" Every other NSE and BSE listed company ({listed.get('listed_companies', 0)} in the Dhan list, one listing each) is researched too and shown here only with a buy signal: {wider_rows} today." if listed else ""),
                 "wider_market": {"listed_companies": listed.get("listed_companies"), "nse": listed.get("nse"), "bse_only": listed.get("bse_only"), "shown": wider_rows} if listed else None,
                 "schedule": "Researched automatically after 16:30 IST on trading days (your own stocks first, then the rest of NSE and BSE; an unfinished pass continues overnight and over weekends, never 09:00-16:30 on a trading day), at app start-up, and within minutes of a stock being added."}
-    buckets_all = BUCKETS_V2 if (settings.levels_v2_active or settings.stock_verdict_enabled) else BUCKETS
+    buckets_all = BUCKETS_V2 if (settings.levels_v2_active or settings.stock_verdict_enabled or any(r["bucket"] not in BUCKETS for r in rows)) else BUCKETS
     order = {b: i for i, b in enumerate(buckets_all)}
     rows.sort(key=lambda r: (order[r["bucket"]], -((r.get("confidence") or {}).get("score") or ((r.get("horizons") or {}).get("positional") or {}).get("score") or 0), r["symbol"]))
     return {"as_of": now.isoformat(), "buckets": {b: [r for r in rows if r["bucket"] == b] for b in buckets_all},

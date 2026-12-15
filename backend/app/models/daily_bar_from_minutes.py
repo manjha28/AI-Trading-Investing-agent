@@ -1,5 +1,5 @@
 """A daily candle built from the session's 1-minute candles because Dhan had not published the daily candle yet (owner ask, 15 Dec 2026). The marker lets a later run
-replace the built candle with Dhan's own daily candle (the official close) once it is published. Additive (migration 0098)."""
+replace the built candle with Dhan's own daily candle (the official close) once it is published. Additive (migration 0099)."""
 from datetime import date, datetime
 from uuid import UUID, uuid4
 

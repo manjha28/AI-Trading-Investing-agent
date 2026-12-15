@@ -6,9 +6,10 @@ import { CallChips, OurCalls, timingText, type Call, type Timing } from './Daily
 const timing: Timing = { target: { chance_pct: 54, sessions: 9, by: '2026-12-28', range: [5, 14] }, stop: { chance_pct: 31, sessions: 4, by: '2026-12-19', range: [2, 7] }, neither_pct: 15, window_sessions: 15, sample: 480, from: '2026-12-15', basis: 'From this stock.' };
 const base = { instrument_id: 'i1', name: 'Alpha Ltd', venue: 'NSE', horizon: 'swing', verdict: 'buy_on_trigger', called_on: '2026-12-10', entry: 100, stop: 95, target: 110, timing } as const;
 const calls: Call[] = [
-  { ...base, symbol: 'AAA', status: 'open', status_text: 'In the trade', result: 'open', return_pct: 3.2, today_verdict: 'watch' },
-  { ...base, instrument_id: 'i2', symbol: 'BBB', status: 't1', status_text: 'Target hit', result: 'right', return_pct: 10 },
-  { ...base, instrument_id: 'i3', symbol: 'CCC', status: 'stop', status_text: 'Stop hit', result: 'wrong', return_pct: -5 },
+  { ...base, symbol: 'AAA', status: 'open', status_text: 'In trade', result: 'open', return_pct: 3.2, notes: [{ on: '2026-12-12', kind: 'review', text: 'Our latest check rates it Watch. The call stands with its stop.' }] },
+  { ...base, instrument_id: 'i2', symbol: 'BBB', status: 'target_hit', status_text: 'Target hit', result: 'right', return_pct: 10 },
+  { ...base, instrument_id: 'i3', symbol: 'CCC', status: 'stop_hit', status_text: 'Stop hit', result: 'wrong', return_pct: -5 },
+  { ...base, instrument_id: 'i4', symbol: 'DDD', status: 'book_profit', status_text: 'Book profit', result: 'open', return_pct: 6, stop_now: 100, target2: 120, part_book: true },
 ];
 afterEach(() => cleanup());
 
@@ -21,9 +22,13 @@ describe('Our calls', () => {
 
   it('lists open calls first, filters to the closed ones and shows the hit rate', () => {
     const onOpen = vi.fn();
-    render(<OurCalls tracked={{ calls, summary: { calls: 3, resolved: 2, right: 1, hit_rate_pct: 50, rule: 'Rule.' } }} onOpen={onOpen} />);
+    const record = { calls: 4, open: 2, closed: 2, right: 1, hit_rate_pct: 50, avg_return_pct: 2.5, no_trade: 0 };
+    render(<OurCalls tracked={{ calls, summary: { calls: 4, resolved: 2, right: 1, hit_rate_pct: 50, rule: 'Rule.', by_horizon: { swing: record } } }} onOpen={onOpen} />);
     expect(screen.getByText('1 of 2 closed calls went right (50%)')).toBeTruthy();
+    expect(screen.getByText('1 of 2 right (50%)')).toBeTruthy();
     expect(screen.getByText('AAA')).toBeTruthy();
+    expect(screen.getByText('DDD')).toBeTruthy();
+    expect(screen.getByText(/The call stands with its stop/)).toBeTruthy();
     expect(screen.queryByText('BBB')).toBeNull();
     fireEvent.change(screen.getByLabelText('Show calls'), { target: { value: 'right' } });
     expect(screen.getByText('BBB')).toBeTruthy();
@@ -32,6 +37,6 @@ describe('Our calls', () => {
 
   it('marks a stock with its open call', () => {
     render(<CallChips calls={[calls[0]]} />);
-    expect(screen.getByText(/In the trade \+3.2%/)).toBeTruthy();
+    expect(screen.getByText(/In trade \+3.2%/)).toBeTruthy();
   });
 });

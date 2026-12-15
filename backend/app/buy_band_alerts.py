@@ -67,11 +67,22 @@ def watch_list(payload: dict[str, Any]) -> list[dict[str, Any]]:
     buckets = (payload or {}).get("buckets") or {}
     for bucket in ("buy", "setup_waiting"):
         for row in buckets.get(bucket) or []:
-            if row.get("stale") or row.get("stale_close") or not row.get("instrument_id"):
+            if not row.get("instrument_id"):
+                continue
+            bands = []
+            for c in row.get("calls") or []:            # a locked call waiting for its entry is watched on its own fixed band, whatever tonight's verdict says
+                low, high = _dec(c.get("zone_low")), _dec(c.get("zone_high"))
+                if c.get("status") == "waiting" and low is not None and high is not None and low <= high:
+                    bands.append({"horizon": c["horizon"], "decision": c.get("verdict") if c.get("verdict") in BUY else "buy_on_trigger", "low": low, "high": high})
+            if row.get("stale") or row.get("stale_close"):
+                if bands:
+                    bands.sort(key=lambda b: (BUY.index(b["decision"]), HORIZONS.index(b["horizon"])))
+                    out.append({"instrument_id": str(row["instrument_id"]), "symbol": row.get("symbol") or "?", "bands": bands})
                 continue
             eng = ((row.get("engine") or {}).get("horizons")) or {}
-            bands = []
             for h in HORIZONS:
+                if any(b["horizon"] == h for b in bands):
+                    continue
                 decision = (eng.get(h) or {}).get("decision")
                 zone = (((row.get("levels") or {}).get(h)) or {}).get("entry_zone") or {}
                 low, high = _dec(zone.get("low")), _dec(zone.get("high"))
@@ -81,6 +92,40 @@ def watch_list(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 bands.sort(key=lambda b: (BUY.index(b["decision"]), HORIZONS.index(b["horizon"])))
                 out.append({"instrument_id": str(row["instrument_id"]), "symbol": row.get("symbol") or "?", "bands": bands})
     return out
+
+
+CALL_KIND = {"target": "call_target", "stop": "call_stop", "book": "call_book"}
+
+
+def trade_watch(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Locked calls in the trade: the level that ends them (target, stop) and, for a call that books part at the first target, that target too."""
+    out = []
+    for rows in ((payload or {}).get("buckets") or {}).values():
+        for row in rows or []:
+            for c in row.get("calls") or []:
+                if c.get("status") not in ("open", "book_profit") or not c.get("id"):
+                    continue
+                booked = c["status"] == "book_profit"
+                target = _dec(c.get("target2")) if booked and c.get("target2") else _dec(c.get("target"))
+                out.append({"call_id": str(c["id"]), "instrument_id": str(row["instrument_id"]), "symbol": row.get("symbol") or "?", "horizon": c["horizon"],
+                            "target": target, "stop": _dec(c.get("stop_now")) or _dec(c.get("stop")),
+                            "book": _dec(c.get("target")) if not booked and c.get("target2") and c.get("part_book") else None})
+    return out
+
+
+def trade_hit(price: Decimal | None, item: dict[str, Any]) -> tuple[str, Decimal] | None:
+    if price is None:
+        return None
+    if item["stop"] is not None and price <= item["stop"]:
+        return "stop", item["stop"]
+    if item["target"] is not None and price >= item["target"]:
+        return "target", item["target"]
+    if item["book"] is not None and price >= item["book"]:
+        return "book", item["book"]
+    return None
+
+
+TRADE_TEXT = {"target": "reached its target", "stop": "reached its stop", "book": "reached its first target: book part, stop to entry"}
 
 
 def band_hit(price: Decimal | None, bands: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -155,7 +200,9 @@ def check(db: Session, user_id: UUID, payload: dict[str, Any], fetch: Fetch, now
         return {"skipped": "market_closed"}
     session_day: date = now.astimezone(IST).date()
     items = watch_list(payload)
-    prices = fetch_prices(db, [i["instrument_id"] for i in items], fetch, now) if items else {}
+    trades = trade_watch(payload)
+    ids = sorted({i["instrument_id"] for i in items} | {t["instrument_id"] for t in trades})
+    prices = fetch_prices(db, ids, fetch, now) if ids else {}
     hits = {str(r.instrument_id): r for r in db.scalars(select(BuyBandAlert).where(
         BuyBandAlert.user_id == user_id, BuyBandAlert.session_date == session_day, BuyBandAlert.kind == "band"))}
     new: list[BuyBandAlert] = []
@@ -177,7 +224,32 @@ def check(db: Session, user_id: UUID, payload: dict[str, Any], fetch: Fetch, now
         hits[it["instrument_id"]] = row
         new.append(row)
     db.commit()
-    result: dict[str, Any] = {"slot": slot.strftime("%H:%M"), "watched": len(items), "priced": len(prices), "new_hits": len(new), "summary": False}
+    trade_new: list[tuple[BuyBandAlert, str]] = []
+    for t in trades:
+        hit = trade_hit(prices.get(t["instrument_id"]), t)
+        if hit is None:
+            continue
+        kind, level = hit
+        key = f"call:{t['call_id']}:{kind}"                 # once per call and level, never repeated on later days
+        if db.scalar(select(BuyBandAlert.id).where(BuyBandAlert.user_id == user_id, BuyBandAlert.dedupe_key == key)) is not None:
+            continue
+        row = BuyBandAlert(user_id=user_id, session_date=session_day, kind=CALL_KIND[kind], dedupe_key=key, instrument_id=UUID(t["instrument_id"]), symbol=t["symbol"][:32],
+                           horizon=t["horizon"], price=prices[t["instrument_id"]], band_low=level, band_high=level, at=now, telegram_sent=False)
+        db.add(row)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            continue
+        trade_new.append((row, kind))
+    db.commit()
+    if trade_new:
+        lines = [f"{r.symbol}  ₹{_fmt(r.price)}  {TRADE_TEXT[kind]} {_fmt(r.band_low)}  ({r.horizon.replace('_', '-') if r.horizon else ''} call)" for r, kind in trade_new]
+        sent = send_lines(lines + [NOTE], header=f"Nexus: our calls ({now.astimezone(IST).strftime('%H:%M')} IST)", also_group=True)
+        for r, _ in trade_new:
+            r.telegram_sent = sent
+        db.commit()
+    result: dict[str, Any] = {"slot": slot.strftime("%H:%M"), "watched": len(items), "trades": len(trades), "priced": len(prices), "new_hits": len(new), "call_alerts": len(trade_new), "summary": False}
     if new and slot < SUMMARY_SLOT:     # after the first alert a stock waits for the 3:15 PM table; at 15:15 the table itself reports the new ones
         decision = {(it["instrument_id"], b["horizon"]): b["decision"] for it in items for b in it["bands"]}
         lines = [f"{r.symbol}  ₹{_fmt(r.price)}  band {_fmt(r.band_low)}-{_fmt(r.band_high)}  "
