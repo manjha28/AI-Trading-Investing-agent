@@ -737,8 +737,8 @@ def test_full_packet_decodes_price_volume_and_five_level_book():
     assert q.levels[0] == {"bid": "102.30", "bid_qty": 101, "bid_orders": 7, "ask": "102.35", "ask_qty": 202, "ask_orders": 9}
     assert q.levels[1]["bid"] == "102.25" and q.levels[1]["ask_qty"] == 150
     assert q.levels[4] == {"bid": None, "bid_qty": None, "bid_orders": None, "ask": None, "ask_qty": None, "ask_orders": None}   # empty level stays empty, not zero
-    with pytest.raises(zf.FeedReconnect):
-        zf.decode_frame(bytes([50, 10, 0, 0, 0, 0, 0, 0, 0, 0]), owners, {})
+    with pytest.raises(zf.FeedReconnect, match="disconnect code 805"):
+        zf.decode_frame(bytes([50, 10, 0, 0, 0, 0, 0, 0]) + (805).to_bytes(2, "little"), owners, {})   # Dhan's reason code is kept for the log
     with pytest.raises(ValueError):
         zf.decode_frame(bytes([8, 200, 0, 1]), owners, {})
 
@@ -816,3 +816,8 @@ def test_live_feed_subscribes_one_mapped_row_per_board_stock(engine, monkeypatch
         db.commit()
         monkeypatch.setattr(zb, "get_board", lambda db: {"stocks": {"AAA": {"instrument_id": str(a.id)}}, "hidden": [{"symbol": "BBB"}]})
         assert zf.subscriptions(db) == {str(a.id): ("NSE_EQ", "101")}                     # a mapping that is not "security id|segment" is skipped
+
+
+def test_zone_feed_is_off_unless_turned_on():
+    from app.config import Settings
+    assert Settings.model_fields["zone_feed_enabled"].default is False      # a second feed socket must not start by itself beside Market watch's

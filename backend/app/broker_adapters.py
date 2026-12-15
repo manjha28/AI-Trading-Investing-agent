@@ -391,6 +391,13 @@ def _wait_for_dhan_history() -> None:
         time.sleep(delay)
 
 
+def _dhan_disconnect_message(packet: bytes, offset: int = 8) -> str:
+    """Dhan's disconnect packet (code 50) carries a reason code (int16 after the header, e.g. 805 too many connections, 807 token expired). Logged so a drop
+    can be told apart from an expired token or a connection limit."""
+    code = int.from_bytes(packet[offset:offset + 2], "little") if len(packet) >= offset + 2 else None
+    return f"Dhan feed requested a reconnect (disconnect code {code})" if code else "Dhan feed requested a reconnect"
+
+
 def _dhan_feed_url(access_token: str, client_id: str) -> str:
     query = urlencode({
         "version": "2",
@@ -1848,7 +1855,7 @@ class DhanAdapter(BrokerAdapter):
         if packet_length != len(packet):
             raise BrokerAdapterError("Dhan live feed packet has an invalid header")
         if packet[0] == 50:
-            raise BrokerFeedDisconnected("Dhan feed requested a reconnect")
+            raise BrokerFeedDisconnected(_dhan_disconnect_message(packet))
         if packet[0] in {1, 5, 6, 7} or packet[0] not in {2, 4}:
             return None
         if exchange_segment not in segment_codes:
@@ -1941,7 +1948,7 @@ class DhanAdapter(BrokerAdapter):
             packet = frame[offset : offset + packet_length]
             response_code = packet[0]
             if response_code == 50:
-                raise BrokerFeedDisconnected("Dhan feed requested a reconnect")
+                raise BrokerFeedDisconnected(_dhan_disconnect_message(packet))
             if response_code in {1, 5}:
                 offset += packet_length
                 continue
@@ -2012,7 +2019,7 @@ class DhanAdapter(BrokerAdapter):
         if int.from_bytes(packet[0:2], "little") != len(packet):
             raise BrokerAdapterError("Dhan live feed packet has an invalid header")
         if packet[2] == 50:
-            raise BrokerFeedDisconnected("Dhan feed requested a reconnect")
+            raise BrokerFeedDisconnected(_dhan_disconnect_message(packet, 12))
         if packet[2] not in {41, 51}:
             return None
         if (

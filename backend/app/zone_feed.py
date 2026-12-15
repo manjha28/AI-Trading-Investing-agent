@@ -50,7 +50,7 @@ class FullQuote:
 
 
 class FeedReconnect(Exception):
-    """Dhan asked the client to reconnect (response code 50)."""
+    """Dhan asked the client to reconnect (response code 50); the message carries Dhan's disconnect code."""
 
 
 def decode_full(packet: bytes, tick: Decimal) -> FullQuote | None:
@@ -97,7 +97,8 @@ def decode_frame(frame: bytes, owners: dict[tuple[str, str], str], ticks: dict[t
         packet = frame[offset:offset + length]
         offset += length
         if code == 50:
-            raise FeedReconnect()
+            from app.broker_adapters import _dhan_disconnect_message
+            raise FeedReconnect(_dhan_disconnect_message(packet))
         if code != FULL_PACKET or length != FULL_LENGTH:
             other += 1
             continue
@@ -291,7 +292,7 @@ async def run_session() -> dict[str, Any]:
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - any drop (code 50, bad frame, network) is retried with backoff
-                logger.warning("zone_feed_status state=reconnecting reason=%s", type(error).__name__)
+                logger.warning("zone_feed_status state=reconnecting reason=%s %s", type(error).__name__, str(error)[:120])
             if state["changed"]:
                 continue                                  # resubscribe at once with the new list
             stats["reconnects"] += 1

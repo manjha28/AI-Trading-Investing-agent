@@ -265,7 +265,7 @@ class Settings(BaseSettings):
     derivatives_chain_poll_enabled: bool = True                    # live option-chain snapshots in market hours, zone board F&O stocks first (rate-limited, 1 chain per 3 s)
     derivatives_chain_poll_interval_seconds: int = Field(default=300, ge=60)
     derivatives_chain_poll_max_underlyings: int = Field(default=40, ge=1, le=100)  # 40 chains x 3 s = 2 minutes of each 5-minute cycle
-    zone_feed_enabled: bool = True                                 # zone board: live price and day volume over Dhan's live market feed socket (Quote mode), no Data API requests
+    zone_feed_enabled: bool = False                                # zone board: price, volume and bid/ask over a second Dhan live feed socket (Full mode). Off by default until it is shown not to disturb Market watch's own feed socket; ZONE_FEED_ENABLED=true turns it on
     derivatives_futures_oi_poll_enabled: bool = True               # today's 1-minute near-month stock-future candles with OI, for the zone board's F&O stocks
     derivatives_futures_oi_poll_interval_seconds: int = Field(default=300, ge=60)
     derivatives_futures_oi_poll_max_underlyings: int = Field(default=40, ge=1, le=200)
