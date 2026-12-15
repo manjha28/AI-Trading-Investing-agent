@@ -1212,6 +1212,10 @@ def ensure_latest_daily_candle(
         return result
     result["session"] = session_date.isoformat()
     source = _exclusive_selected_source(db, user_id)
+    replaced = replace_minute_built_candles(db, instrument, user_id, now)
+    if replaced:
+        result["replaced_minute_candles"] = replaced
+        logger.info("daily_candle_minutes_replaced_by_dhan symbol=%s count=%s", instrument.symbol, replaced)
     state = latest_session_candle_state(db, instrument, session_date, source)
     result["state_before"] = state
     if state == "present":
@@ -1250,6 +1254,15 @@ def ensure_latest_daily_candle(
         result["attempts"] = attempts
         db.expire_all()  # re-read what the sync persisted
         after = latest_session_candle_state(db, instrument, session_date, source)
+        if after != "present" and source in (None, "dhan"):
+            built = build_daily_from_minutes(db, instrument, user_id, session_date, now)     # Dhan has not published the day's candle yet: today's price from its minute candles
+            result["from_minutes"] = built
+            if built["built"]:
+                db.expire_all()
+                after = latest_session_candle_state(db, instrument, session_date, source)
+                if after == "present":
+                    result["action"] = "built_from_minutes"
+                    logger.info("daily_candle_built_from_minutes symbol=%s session=%s minute_bars=%s", instrument.symbol, session_date.isoformat(), built["minute_bars"])
         result["persisted"] = after == "present"
         if after == "present":
             result["reason"] = None
@@ -1264,6 +1277,117 @@ def ensure_latest_daily_candle(
         )[:600]
         _SESSION_FETCH_FAILURES[key] = (time.monotonic(), dict(result))
         return result
+
+
+# ───────────── A daily candle built from 1-minute candles while Dhan has not published the day's daily candle ─────────────
+IST = ZoneInfo("Asia/Kolkata")
+MINUTE_SESSION_OPEN = (9, 15)
+MINUTE_SESSION_CLOSE = (15, 30)
+MINUTE_REPLACE_AFTER = timedelta(hours=2)      # try Dhan's own daily candle again from two hours after the built one
+MINUTE_REPLACE_MAX_ATTEMPTS = 5                # then the built candle stays (Dhan never published that day)
+
+
+def daily_from_minutes(bars: list[Any], session_date: date) -> dict[str, Any] | None:
+    """One session's 1-minute candles -> that day's OHLCV (first open, highest high, lowest low, last close, summed volume). Only candles of the regular session
+    (09:15-15:30 IST) of ``session_date`` count. The close is the last traded minute's close, not NSE's official closing price (a 30-minute weighted average),
+    which is why Dhan's own daily candle replaces it once published. None when there is no candle."""
+    from datetime import time as _t
+    lo, hi = _t(*MINUTE_SESSION_OPEN), _t(*MINUTE_SESSION_CLOSE)
+    day = []
+    for b in bars:
+        local = b.timestamp.astimezone(IST)
+        if local.date() == session_date and lo <= local.time() <= hi:
+            day.append((local, b))
+    if not day:
+        return None
+    day.sort(key=lambda x: x[0])
+    first, last = day[0][1], day[-1][1]
+    return {"open": Decimal(first.open), "high": max(Decimal(b.high) for _, b in day), "low": min(Decimal(b.low) for _, b in day), "close": Decimal(last.close),
+            "volume": sum((Decimal(b.volume) for _, b in day), Decimal(0)), "minute_bars": len(day), "last_minute": day[-1][0].isoformat()}
+
+
+def _dhan_provider_item(db: Session, user_id: UUID) -> Any:
+    items = _providers(dhan_only_provider(db, user_id))  # type: ignore[arg-type]
+    return next((p for p in items if p.name == "dhan"), None)
+
+
+def build_daily_from_minutes(db: Session, instrument: Instrument, user_id: UUID, session_date: date, now: datetime) -> dict[str, Any]:
+    """Dhan returned no daily candle for a completed session (it publishes the day's candle some time after the close): build it from the session's 1-minute
+    candles (Dhan too), store it as that session's daily candle and mark it, so research scores on today's price instead of reporting the day as missing.
+    Never raises."""
+    from datetime import time as _t
+    from app.models.daily_bar_from_minutes import DailyBarFromMinutes
+    out: dict[str, Any] = {"built": False, "minute_bars": 0, "reason": None}
+    try:
+        provider = _dhan_provider_item(db, user_id)
+        if provider is None:
+            return {**out, "reason": "Dhan is not connected"}
+        candidate, _mapping = _resolve_provider_candidate(db, instrument, provider)
+        start = datetime.combine(session_date, _t(*MINUTE_SESSION_OPEN), tzinfo=IST)
+        end = datetime.combine(session_date, _t(MINUTE_SESSION_CLOSE[0], MINUTE_SESSION_CLOSE[1] + 1), tzinfo=IST)
+        agg = daily_from_minutes(provider.get_historical_bars(candidate, "1m", start, end, 500), session_date)
+        if agg is None:
+            return {**out, "reason": "Dhan returned no 1-minute candles for the session either"}
+        key = datetime.combine(session_date, datetime.min.time(), tzinfo=timezone.utc)
+        fields = {k: agg[k] for k in ("open", "high", "low", "close", "volume")}
+        row = db.scalar(select(MarketBar).where(MarketBar.instrument_id == instrument.id, MarketBar.interval == "1d", MarketBar.timestamp == key, MarketBar.source == provider.name))
+        if row is None:
+            db.add(MarketBar(instrument_id=instrument.id, interval="1d", timestamp=key, source=provider.name, retrieved_at=now, is_synthetic=False, **fields))
+        else:                                       # a partial candle stored before the close: the completed session replaces it
+            for k, v in fields.items():
+                setattr(row, k, v)
+            row.retrieved_at = now
+        mark = db.scalar(select(DailyBarFromMinutes).where(DailyBarFromMinutes.instrument_id == instrument.id, DailyBarFromMinutes.session_date == session_date))
+        if mark is None:
+            db.add(DailyBarFromMinutes(instrument_id=instrument.id, session_date=session_date, minute_bars=agg["minute_bars"], built_at=now, replace_attempts=0))
+        else:
+            mark.minute_bars, mark.built_at = agg["minute_bars"], now
+        db.commit()
+        return {**out, "built": True, "minute_bars": agg["minute_bars"], "last_minute": agg["last_minute"]}
+    except Exception as exc:  # noqa: BLE001 - the caller reports the missing candle as before
+        db.rollback()
+        return {**out, "reason": f"{type(exc).__name__}: {getattr(exc, 'code', None) or str(exc)}"[:200]}
+
+
+def replace_minute_built_candles(db: Session, instrument: Instrument, user_id: UUID, now: datetime) -> int:
+    """Swap each candle built from minutes for Dhan's own daily candle (the official close) once Dhan publishes it. Returns how many were replaced; never raises."""
+    from app.models.daily_bar_from_minutes import DailyBarFromMinutes
+    try:
+        marks = [m for m in db.scalars(select(DailyBarFromMinutes).where(DailyBarFromMinutes.instrument_id == instrument.id))
+                 if now - (m.built_at if m.built_at.tzinfo else m.built_at.replace(tzinfo=timezone.utc)) >= MINUTE_REPLACE_AFTER]
+    except Exception:  # noqa: BLE001 - e.g. the table is not migrated yet
+        db.rollback()
+        return 0
+    if not marks:
+        return 0
+    replaced = 0
+    try:
+        provider = _dhan_provider_item(db, user_id)
+        if provider is None:
+            return 0
+        candidate, _mapping = _resolve_provider_candidate(db, instrument, provider)
+        for m in marks:
+            start = datetime.combine(m.session_date, datetime.min.time(), tzinfo=IST)
+            try:
+                got = [b for b in provider.get_historical_bars(candidate, "1d", start, start + timedelta(days=1), 5) if b.timestamp.astimezone(IST).date() == m.session_date]
+            except (MarketDataProviderError, BrokerAdapterError, TimeoutError, ValueError):
+                got = []
+            key = datetime.combine(m.session_date, datetime.min.time(), tzinfo=timezone.utc)
+            row = db.scalar(select(MarketBar).where(MarketBar.instrument_id == instrument.id, MarketBar.interval == "1d", MarketBar.timestamp == key, MarketBar.source == provider.name))
+            if got and row is not None:
+                b = got[-1]
+                row.open, row.high, row.low, row.close, row.volume, row.retrieved_at = b.open, b.high, b.low, b.close, b.volume, now
+                db.delete(m)
+                replaced += 1
+            elif row is None or m.replace_attempts + 1 >= MINUTE_REPLACE_MAX_ATTEMPTS:
+                db.delete(m)                         # the built candle stays as that day's candle
+            else:
+                m.replace_attempts += 1
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.warning("minute_candle_replace_failed error_class=%s", type(exc).__name__)
+    return replaced
 
 
 def dhan_only_provider(db: Session, user_id: UUID) -> MarketDataProviderChain:
