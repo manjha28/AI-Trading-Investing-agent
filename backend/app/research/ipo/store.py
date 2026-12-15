@@ -27,6 +27,51 @@ def find_issue(db: Session, *, symbol: str | None, company_name: str) -> IpoIssu
     return db.scalar(select(IpoIssue).where(IpoIssue.issue_key == key).limit(1))
 
 
+def find_issue_by_company(db: Session, company_name: str) -> IpoIssue | None:
+    """An issue already stored under this company name: first by the NSE-style issue_key slug, then (for a row keyed by its NSE symbol instead of a slug) by
+    comparing every SME-board row's own name slug. Used to match a BSE SME issue against one already stored from NSE, since BSE gives no NSE symbol to
+    match on; a company never listed on NSE gets a new row instead."""
+    key = P.slug(company_name)
+    hit = db.scalar(select(IpoIssue).where(IpoIssue.issue_key == key).limit(1))
+    if hit is not None:
+        return hit
+    for row in db.scalars(select(IpoIssue).where(IpoIssue.board == "sme")):
+        if P.slug(row.company_name) == key:
+            return row
+    return None
+
+
+def upsert_bse_issue(db: Session, fields: dict[str, Any], *, raw: dict[str, Any] | None = None, now: datetime | None = None) -> tuple[IpoIssue, bool]:
+    """A BSE-sourced issue: matched by company name to a row already stored (from NSE or an earlier BSE read) so the same company is never stored twice; a
+    row already known keeps its own values (BSE only fills a field that is still unknown, and never changes which exchange a matched row is marked as,
+    since it may already be an NSE issue). A company not found anywhere is stored new, marked exchange='bse'. Returns (issue, created)."""
+    now = now or datetime.now(timezone.utc)
+    issue = find_issue_by_company(db, fields["company_name"])
+    created = issue is None
+    if issue is None:
+        issue = IpoIssue(issue_key=P.slug(fields["company_name"]), company_name=fields["company_name"], status=fields.get("status") or "upcoming",
+                         board=fields.get("board") or "sme", exchange="bse", sources={}, raw={}, created_at=now, updated_at=now)
+        db.add(issue)
+    sources = dict(issue.sources or {})
+    for f in _FIELDS:
+        if f == "company_name":
+            continue
+        v = fields.get(f)
+        if v is None or getattr(issue, f) is not None:
+            continue
+        setattr(issue, f, v)
+        sources[f] = {"source": "bse", "at": now.isoformat(timespec="seconds")}
+    new_status = fields.get("status")
+    if new_status and (created or _STATUS_ORDER.get(new_status, -1) >= _STATUS_ORDER.get(issue.status, -1)):
+        issue.status = new_status
+    issue.sources = sources
+    if raw is not None:
+        issue.raw = {**(issue.raw or {}), "bse": raw}
+    issue.updated_at = now
+    db.flush()
+    return issue, created
+
+
 def status_for(fields: dict[str, Any], listed_as: str, today: date) -> str:
     """listed_as: the list the row came from ('current', 'upcoming', 'past'). Dates decide between open and closed."""
     if listed_as == "past":

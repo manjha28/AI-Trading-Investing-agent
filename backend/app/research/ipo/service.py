@@ -18,6 +18,7 @@ import pandas as pd
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session, defer
 
+from app.config import settings
 from app.models.ipo import IpoDocument, IpoDocumentAnalysis, IpoIssue, IpoOutcome, IpoSubscriptionSnapshot
 from app.research.ipo import DISCLAIMER, ai as AI, allotment, bidphase as BP, documents as D, extract as EX, quality as QL, model as M, notes as N, outcomes, parse as P, pdftext, reader, sectors as SECT, sources as S, store, verdict as V
 from app.research.ipo.config import DEFAULT, IpoConfig
@@ -55,7 +56,91 @@ def refresh_calendar(db: Session, c: PoliteNse, *, now: datetime | None = None) 
             store.upsert_issue(db, fields, source=f"nse_{listed_as}", raw=row, now=now)
             counts[listed_as] += 1
     db.commit()
+    if settings.ipo_bse_enabled:
+        counts.update(refresh_calendar_bse(db, now=now))
     return counts
+
+
+def refresh_calendar_bse(db: Session, *, now: datetime | None = None) -> dict[str, int]:
+    """BSE's combined public-issues list: its SME rows are the new information here (an SME issue BSE alone lists is stored, matched by company name so
+    one already stored from NSE is never duplicated); its MainBoard rows name nothing new (NSE already covers the mainboard) and are not stored."""
+    now = now or datetime.now(timezone.utc)
+    counts = {"bse_sme": 0, "bse_matched": 0, "bse_unrecognised": 0}
+    try:
+        c = S.bse_client()
+    except S.IpoSourceOff:
+        return counts
+    try:
+        rows = S.bse_issue_rows(c, now=now)
+    except S.BseBlocked as exc:
+        logger.warning("ipo_bse_calendar_stopped %s", exc)
+        return counts
+    today = now_ist(now).date()
+    for row in rows:
+        try:
+            fields = P.bse_issue_fields(row)
+        except P.FormatUnrecognised:
+            counts["bse_unrecognised"] += 1
+            continue
+        if fields["board"] != "sme":
+            continue
+        fields["status"] = store.status_for(fields, "current", today)
+        issue, created = store.upsert_bse_issue(db, fields, raw=row, now=now)
+        counts["bse_sme" if created else "bse_matched"] += 1
+    db.commit()
+    return counts
+
+
+def snapshot_open_bse(db: Session, *, now: datetime | None = None) -> dict[str, Any]:
+    """One reading of BSE's price-wise demand curve for every open SME issue BSE itself is the source of. BSE's public pages never give a category-wise
+    (QIB/NII/retail/market-maker) split anywhere, so the snapshot's categories are left empty rather than guessed; the real, price-wise curve is kept in
+    the snapshot's raw answer instead. Also fills the issue's lot size and records its offer-document link, the first time either is seen."""
+    now = now or datetime.now(timezone.utc)
+    local = now_ist(now)
+    out: dict[str, Any] = {"read": 0, "failed": 0}
+    try:
+        c = S.bse_client()
+    except S.IpoSourceOff:
+        return out
+    q = select(IpoIssue).where(IpoIssue.exchange == "bse", IpoIssue.status == "open", IpoIssue.close_date >= local.date() - timedelta(days=4))
+    for issue in db.scalars(q):
+        nav = ((issue.raw or {}).get("bse") or {}).get("navigate_url")
+        if not isinstance(nav, str):
+            out["failed"] += 1
+            continue
+        try:
+            detail, demand = S.bse_issue_detail(c, nav, now=now)
+        except S.BseBlocked as exc:
+            logger.warning("ipo_bse_snapshot_stopped %s", exc)
+            break
+        got_something = False
+        if demand is not None:
+            try:
+                curve = P.bse_demand_curve(demand)
+            except P.FormatUnrecognised:
+                curve = None
+            if curve is not None:
+                raw = {"demand_curve": [{"price": str(r["price"]), "quantity": r["quantity"]} for r in curve]}
+                if store.record_snapshot(db, issue, {}, source="bse", taken_at=now, is_final=False, raw=raw, now=now):
+                    out["read"] += 1
+                got_something = True
+        if detail is not None:
+            try:
+                f = P.bse_detail_fields(detail)
+            except P.FormatUnrecognised:
+                f = {}
+            if f.get("lot_size") and issue.lot_size is None:
+                issue.lot_size = f["lot_size"]
+                issue.sources = {**(issue.sources or {}), "lot_size": {"source": "bse_detail", "at": now.isoformat(timespec="seconds")}}
+            doc_url = f.get("document_url")
+            if doc_url and not db.scalar(select(IpoDocument.id).where(IpoDocument.issue_id == issue.id, IpoDocument.url == doc_url)):
+                kind = S.document_kind(doc_url) or "rhp"   # BSE's own label on the link rarely says which document it is; 'rhp' is the usual final document
+                db.add(IpoDocument(issue_id=issue.id, kind=kind, url=doc_url, status="pending"))
+            got_something = True
+        if not got_something:
+            out["failed"] += 1
+    db.commit()
+    return out
 
 
 def _categories_from(data: Any) -> dict[str, dict[str, Any]] | None:
@@ -96,6 +181,8 @@ def snapshot_open(db: Session, c: PoliteNse, *, now: datetime | None = None) -> 
             out["read"] += 1
             out["final"] += int(after_close)
     db.commit()
+    if settings.ipo_bse_enabled:
+        out["bse"] = snapshot_open_bse(db, now=now)
     return out
 
 
@@ -964,7 +1051,7 @@ def _outcome_view(out_row: IpoOutcome | None, issue: IpoIssue) -> dict[str, Any]
 def _card(issue: IpoIssue, *, snap: IpoSubscriptionSnapshot | None, flags: list[dict[str, Any]] | None, outcome: IpoOutcome | None,
           verdict: dict[str, Any] | None) -> dict[str, Any]:
     return {
-        "id": str(issue.id), "symbol": issue.symbol, "company_name": issue.company_name, "status": issue.status, "board": issue.board,
+        "id": str(issue.id), "symbol": issue.symbol, "company_name": issue.company_name, "status": issue.status, "board": issue.board, "exchange": issue.exchange,
         "open_date": issue.open_date.isoformat() if issue.open_date else None, "close_date": issue.close_date.isoformat() if issue.close_date else None,
         "listing_date": issue.listing_date.isoformat() if issue.listing_date else None,
         "price_low": _f(issue.price_low), "price_high": _f(issue.price_high), "issue_price": _f(issue.issue_price), "lot_size": issue.lot_size,

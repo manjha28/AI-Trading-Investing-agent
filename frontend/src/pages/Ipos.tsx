@@ -24,7 +24,7 @@ type Verdict = {
 type Outcome = { gain_open_pct: number | null; gain_close_pct: number | null; withdrawn: boolean; day30_close: string | null; listing_close: string | null;
   listing_open?: string | null; checked?: boolean; note?: string | null } | null;
 export type IpoCard = {
-  id: string; symbol: string | null; company_name: string; status: string; board: string; open_date: string | null; close_date: string | null; listing_date: string | null;
+  id: string; symbol: string | null; company_name: string; status: string; board: string; exchange?: string; open_date: string | null; close_date: string | null; listing_date: string | null;
   price_low: string | null; price_high: string | null; issue_price: string | null; lot_size: number | null; size_cr: string | null; anchor_cr: string | null;
   subscription: Subscription; flag_counts: Record<'red' | 'amber' | 'good', number> | null; top_flags: Flag[]; verdict: Verdict | null; outcome: Outcome;
   bid_source?: string | null; document?: DocState | null; doc_summary?: DocSummary | null; sector?: { sector: string; industry?: string | null } | null;
@@ -183,7 +183,7 @@ export function IposPage() {
       {tab === 'upcoming' && <Panel title={`Opening in the next ${data.totals?.upcoming_days ?? 10} days`} note="from NSE's upcoming list">
         <SimpleList label="Upcoming issues" rows={g!.upcoming} onOpen={setSelected} cols={['Board', 'Opens', 'Closes', 'Price band', 'Issue size', 'Layers so far']}
           empty={`No issue on NSE's upcoming list opens in the next ${data.totals?.upcoming_days ?? 10} days. A mainboard issue usually appears there about a week before bidding.`}
-          cells={(i) => [i.board === 'sme' ? 'NSE SME' : 'Mainboard', day(i.open_date), day(i.close_date), band(i), crore(i.size_cr), layersSoFar(i.verdict)]} />
+          cells={(i) => [i.board === 'sme' ? (i.exchange === 'bse' ? 'BSE SME' : 'NSE SME') : 'Mainboard', day(i.open_date), day(i.close_date), band(i), crore(i.size_cr), layersSoFar(i.verdict)]} />
         {(data.totals?.upcoming_later ?? 0) > 0 && <p className="ui-muted ipo-small">{data.totals!.upcoming_later} more on NSE's list open later than that.</p>}
         <p className="ui-muted ipo-small">Before bidding, the document, the issue and the market layers are already judged. The verdict comes once bids arrive.</p></Panel>}
       {tab === 'last10' && <LastListings rows={g!.listed} onOpen={setSelected} />}
@@ -197,17 +197,18 @@ export function IposPage() {
   );
 }
 
-/** SME issues on NSE's Emerge platform: bids by category and the offer document's points, with no Apply or Skip (the thresholds and the model are built on
- * mainboard listings). Issues taking bids or closed in the last week show as cards; those opening soon as a list. BSE SME issues are not read yet. */
+/** SME issues on NSE's Emerge platform and BSE's SME platform: bids by category (NSE) or by price (BSE, which gives no category-wise split) and the offer
+ * document's points, with no Apply or Skip (the thresholds and the model are built on mainboard listings). Issues taking bids or closed in the last week
+ * show as cards; those opening soon as a list. */
 function SmePanel({ rows, selected, onOpen, detail }: { rows: IpoCard[]; selected: IpoCard | null; onOpen: (i: IpoCard) => void; detail: ReactNode }) {
   const live = rows.filter((i) => i.status !== 'upcoming');
   const soon = rows.filter((i) => i.status === 'upcoming');
   return (
     <section className="ipo-closed" aria-label="SME issues">
-      <div className="ipo-sech"><h2>SME issues on NSE Emerge</h2><span className="ipo-cnt">{live.length} taking bids or waiting to list · {soon.length} opening soon</span></div>
-      <p className="ui-muted ipo-small">Bids and the offer document's red, amber and good points are read as for mainboard issues. There is no Apply or Skip: the thresholds and the model are built on mainboard listings, and SME issues are small, one lot is a large sum and a market maker sits on the book. BSE SME issues are not read yet.</p>
+      <div className="ipo-sech"><h2>SME issues on NSE Emerge and BSE SME</h2><span className="ipo-cnt">{live.length} taking bids or waiting to list · {soon.length} opening soon</span></div>
+      <p className="ui-muted ipo-small">Bids and the offer document's red, amber and good points are read as for mainboard issues. There is no Apply or Skip: the thresholds and the model are built on mainboard listings, and SME issues are small, one lot is a large sum and a market maker sits on the book. BSE's own pages give no category-wise (QIB/NII/retail) split, only a price-wise demand curve.</p>
       {live.length ? <div className="ipo-grid">{live.map((i) => <OpenCard key={i.id} issue={i} selected={selected?.id === i.id} onOpen={() => onOpen(i)} />)}</div>
-        : <EmptyState>No NSE SME issue is taking bids or waiting to list.</EmptyState>}
+        : <EmptyState>No SME issue is taking bids or waiting to list.</EmptyState>}
       {detail}
       {soon.length > 0 && <SimpleList label="SME issues opening soon" rows={soon} onOpen={onOpen} cols={['Opens', 'Closes', 'Price band', 'Issue size']}
         empty="" cells={(i) => [day(i.open_date), day(i.close_date), band(i), crore(i.size_cr)]} />}
@@ -575,7 +576,7 @@ function OpenCard({ issue: i, selected, onOpen }: { issue: IpoCard; selected: bo
         <Ring v={i.verdict} tone={tone} />
       </header>
       <div className="ipo-chips">
-        {i.board === 'sme' && <span className="ipo-pill ipo-pill-amber">NSE SME</span>}
+        {i.board === 'sme' && <span className="ipo-pill ipo-pill-amber">{i.exchange === 'bse' ? 'BSE SME' : 'NSE SME'}</span>}
         <span className="ipo-pill">{band(i)}</span>
         <span className="ipo-pill">Lot {i.lot_size ?? dash}</span>
         <span className="ipo-pill">{crore(i.size_cr)}</span>

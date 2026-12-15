@@ -224,6 +224,10 @@ class Settings(BaseSettings):
     nse_min_interval_seconds: float = 2.2                          # polite spacing between NSE requests (at least 2 s)
     nse_nightly_request_budget: int = 600                          # NSE requests per nightly run (the backfill script has no budget)
     ipo_nse_enabled: bool = False                                  # IPO analyser: NSE's public IPO pages (issue lists, category bids, offer documents). Off in code; the owner's .env turns it on, like the NSE results flag
+    ipo_bse_enabled: bool = False                                  # IPO analyser: BSE's public SME (and mainboard, for de-duplication) IPO pages. BSE's Akamai bot management blocks every plain HTTP call, even with
+                                                                    # matching cookies and headers, so this source drives a real (headed, under Xvfb) browser instead of PoliteNse; see app/research/ipo/sources.py. Off by default
+    ipo_bse_min_interval_seconds: float = 2.5                      # polite spacing between BSE page navigations (a browser page load, not a plain HTTP request, but the same spirit)
+    ipo_bse_max_consecutive_errors: int = 5                        # BSE source stops (IpoSourceOff-style) after this many page loads in a row fail
     ipo_watch_enabled: bool = False                                # IPO analyser: the 30-minute snapshot of category bids while an issue is open, and the nightly calendar, document and listing-price refresh
     ipo_raw_dir: str = "var/ipo_raw"                               # every IPO page, JSON answer and PDF downloaded, kept with its download date
     ipo_text_dirs: str = ""                                        # more folders (comma-separated, read only) where the page text of documents read elsewhere is kept, e.g. the history build's

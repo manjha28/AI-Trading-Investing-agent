@@ -336,6 +336,96 @@ def detail_fields(data: Any) -> dict[str, Any]:
     return out
 
 
+# --- BSE's public IPO pages (app.research.ipo.sources.bse_issues / bse_detail / bse_demand) ---------------------------
+
+def bse_board_of(row: dict[str, Any]) -> str | None:
+    """'sme' for BSE's SME Segment, 'mainboard' for its Main Board. None for anything else (a row with no platform at all, e.g. a buyback), so the caller skips it."""
+    plat = re.sub(r"\s+", "", str(row.get("eXCHANGE_PLATFORM") or "")).lower()
+    if plat == "sme":
+        return "sme"
+    if plat == "mainboard":
+        return "mainboard"
+    return None
+
+
+def bse_issue_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """One row of BSE's GetPublicIssue_par_updated answer -> our issue fields. Raises FormatUnrecognised for a row without a company name, one that is not a
+    fresh issue (OFS/BuyBack/Rights/etc. are not IPOs), or one that names no exchange platform. BSE gives no symbol (only an internal scrip code) and no lot
+    size or document link at this level; those are None here and filled from bse_detail_fields when the issue's own detail page is read."""
+    if not isinstance(row, dict):
+        raise FormatUnrecognised("BSE issue row is not an object")
+    name = row.get("Scrip_Name") or row.get("LONG_NAME")
+    if not isinstance(name, str) or not name.strip():
+        raise FormatUnrecognised("BSE issue row without a company name")
+    if str(row.get("IR_flag") or "").upper() not in {"IPO", "FPO"}:
+        raise FormatUnrecognised("not a fresh-issue row (OFS/BuyBack/Rights/etc.)")
+    board = bse_board_of(row)
+    if board is None:
+        raise FormatUnrecognised("BSE issue row names no exchange platform")
+    lo, hi = parse_price_band(row.get("Price_Band"))
+    return {
+        "company_name": name.strip()[:255],
+        "board": board,
+        "open_date": parse_date(row.get("Start_Dt")),
+        "close_date": parse_date(row.get("End_Dt")),
+        "price_low": lo,
+        "price_high": hi,
+        "issue_price": lo if lo is not None and lo == hi else None,
+        "shares_offered": parse_int(row.get("IssueSize")),
+    }
+
+
+def bse_detail_rows(data: Any) -> dict[str, str]:
+    """BSE's ipo_details_ng answer (a list of label/value rows) as label -> value text. Raises FormatUnrecognised when the shape is not the one known."""
+    rows = data.get("TableRows") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise FormatUnrecognised("BSE ipo_details_ng answer has no TableRows")
+    out: dict[str, str] = {}
+    for r in rows:
+        if isinstance(r, dict) and isinstance(r.get("Label"), str) and isinstance(r.get("Value"), str):
+            out[r["Label"]] = r["Value"]
+    if not out:
+        raise FormatUnrecognised("BSE ipo_details_ng answer has no usable label/value rows")
+    return out
+
+
+def bse_detail_fields(data: Any) -> dict[str, Any]:
+    """Lot size, minimum bid quantity and the offer document link (RHP/prospectus, as BSE zips it) from BSE's issue detail answer. A value BSE does not
+    state is None."""
+    rows = bse_detail_rows(data)
+    doc_url = None
+    for label in ("Prospectus & GID", "Prospectus and GID", "Prospectus&GID"):
+        v = rows.get(label)
+        if isinstance(v, str) and re.match(r"^https?://", v.strip()):
+            doc_url = v.strip().replace("http://", "https://")
+            break
+    return {"lot_size": parse_int(rows.get("Market Lot")), "min_bid_quantity": parse_int(rows.get("Minimum Bid Quantity")), "document_url": doc_url}
+
+
+def bse_demand_curve(data: Any) -> list[dict[str, Any]]:
+    """The price-wise cumulative demand curve from BSE's GetMkt_ISSUE_BBS_IPO answer: [{"price": Decimal, "quantity": int}, ...]. BSE's public pages do not
+    give a category-wise (QIB/NII/retail/market-maker) split anywhere, only this price-wise one; a value it does not give (such as that split) stays absent
+    rather than guessed. Raises FormatUnrecognised when none of the answer's arrays holds price/quantity rows."""
+    if not isinstance(data, dict):
+        raise FormatUnrecognised("BSE GetMkt_ISSUE_BBS_IPO answer is not an object")
+    rows = None
+    for key in sorted((k for k in data if k.startswith("IPONO_")), key=lambda k: int(k.split("_")[1]) if k.split("_")[-1].isdigit() else 0):
+        v = data[key]
+        if isinstance(v, list) and v and isinstance(v[0], dict) and "Price" in v[0] and "Quantity" in v[0]:
+            rows = v
+            break
+    if rows is None:
+        raise FormatUnrecognised("BSE GetMkt_ISSUE_BBS_IPO answer has no price/quantity rows")
+    out = []
+    for r in rows:
+        price, qty = parse_decimal(r.get("Price")), parse_int(r.get("Quantity"))
+        if price is not None and qty is not None:
+            out.append({"price": price, "quantity": qty})
+    if not out:
+        raise FormatUnrecognised("BSE demand curve rows had no usable price/quantity pair")
+    return out
+
+
 def detail_categories(data: Any) -> tuple[list[dict[str, Any]] | None, datetime | None]:
     """The consolidated (all exchanges) category table on the NSE issue page and its own update time. The page also holds an NSE-only table ('bidDetails'), which is
     not used when the consolidated one is there, because the published subscription figures are the consolidated ones."""

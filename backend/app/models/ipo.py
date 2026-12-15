@@ -24,6 +24,7 @@ class IpoIssue(Base):
     series: Mapped[str | None] = mapped_column(String(8))
     isin: Mapped[str | None] = mapped_column(String(16))
     board: Mapped[str] = mapped_column(String(16), nullable=False, default="mainboard")   # mainboard | sme (SME issues are stored only to be excluded)
+    exchange: Mapped[str] = mapped_column(String(8), nullable=False, default="nse")        # nse | bse (bse only for a BSE-only SME issue, matched to an existing NSE row by name/ISIN instead of duplicated)
     status: Mapped[str] = mapped_column(String(16), nullable=False)              # drhp_filed | upcoming | open | closed | listed | withdrawn
     open_date: Mapped[date | None] = mapped_column(Date)
     close_date: Mapped[date | None] = mapped_column(Date)
