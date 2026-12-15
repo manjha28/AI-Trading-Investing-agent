@@ -318,6 +318,45 @@ def _minute_path(today1: pd.DataFrame, day_open: float, prev_close: float | None
     return out
 
 
+def buy_share_estimate(h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray) -> float | None:
+    """An ESTIMATE of the share of today's volume that traded on the buy side, from 1-minute bars only (no tape or depth
+    is stored): each minute's volume is split by where its close sits in its own high-low range (close at the high =
+    all buying, at the low = all selling). Minutes with no range or no volume are left out; None when nothing is left."""
+    rng = h - l
+    ok = (rng > 0) & (v > 0)
+    if not ok.any():
+        return None
+    return pct(float(((c[ok] - l[ok]) / rng[ok] * v[ok]).sum() / v[ok].sum() * 100), 1)
+
+
+def flow_strength(rows: list[dict[str, Any]], direction: str, atr_pct: dict[str, float | None]) -> dict[str, int | None]:
+    """Flow strength, 0 to 100, for each stock in one ranked list: the average of three percentile ranks within the list,
+    each pointed the list's way (higher = stronger for that side): move from the open in daily ATRs, the estimated buy
+    share, and the gap from VWAP. A part with no data is left out of that stock's average; a stock with no part at all
+    gets None. A relative ranking for the tiles, not a forecast."""
+    sign = 1.0 if direction == "bullish" else -1.0
+    parts: dict[str, list[tuple[str, float]]] = {"move": [], "buy": [], "vwap": []}
+    for s in rows:
+        a = atr_pct.get(s["symbol"])
+        if s.get("change_pct") is not None and a:
+            parts["move"].append((s["symbol"], sign * s["change_pct"] / a))
+        if s.get("buy_share") is not None:
+            parts["buy"].append((s["symbol"], sign * (s["buy_share"] - 50)))
+        if s.get("vwap_gap_pct") is not None:
+            parts["vwap"].append((s["symbol"], sign * s["vwap_gap_pct"]))
+    ranks: dict[str, list[float]] = {}
+    for vals in parts.values():
+        vals.sort(key=lambda x: x[1])
+        n = len(vals)
+        for i, (sym, _) in enumerate(vals):
+            ranks.setdefault(sym, []).append((i + 0.5) / n)
+    return {s["symbol"]: (round(100 * sum(ranks[s["symbol"]]) / len(ranks[s["symbol"]])) if s["symbol"] in ranks else None) for s in rows}
+
+
+MOVE_BUCKETS = list(range(-5, 6))     # histogram of moves from the open: whole percent buckets, the ends hold everything beyond +/-5%
+FLAT_PCT = 0.5
+
+
 def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float | None = None, prev_close: float | None = None) -> dict[str, Any]:
     """One stock from its cleaned 1-minute frame (the latest two sessions). Returns either {"hidden": reason, "detail": text} or the card and the full detail."""
     day = frame1["time"].dt.tz_convert(IST).dt.date
@@ -362,7 +401,9 @@ def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float
     p_clean = None if prof is None else {k: v_ for k, v_ in prof.items() if not k.startswith("_")}
     day_change_pct = pct((last / prev_close - 1) * 100) if prev_close else None
     card = {"last": px(last), "day_open": px(day_open), "change_pct": pct((last / day_open - 1) * 100), "day_change_pct": day_change_pct,
-            "prev_close": px(prev_close) if prev_close else None, "vwap": px(vw[-1]), "zones": live, "path": path[:SESSION_SLOTS]}
+            "prev_close": px(prev_close) if prev_close else None, "vwap": px(vw[-1]), "zones": live, "path": path[:SESSION_SLOTS],
+            "buy_share": buy_share_estimate(*(today1[k].to_numpy(dtype=float) for k in ("high", "low", "close", "volume"))),
+            "vwap_gap_pct": pct((last / vw[-1] - 1) * 100) if vw[-1] else None}
     detail = {"session_date": str(session), "candles": [{"t": times[start + i].isoformat(), "o": px(so[i]), "h": px(sh[i]), "l": px(sl[i]), "c": px(sc[i]), "v": int(sv[i])} for i in range(len(sc))],
               "vwap": [px(x) for x in vw], "zones": all_zones, "levels": lv, "profile": p_clean,
               "zero_volume_share": pct(zero_share * 100, 1)}
@@ -677,9 +718,15 @@ def pulse(board: dict[str, Any], universe: str, held: set[str]) -> dict[str, Any
     by: dict[str, list[float]] = {}
     for s in rows:
         by.setdefault(s["sector"] or "Unclassified", []).append(s["change_pct"])
-    sectors = sorted(({"sector": k, "avg_pct": pct(sum(v) / len(v)), "share_up": round(sum(1 for x in v if x >= 0) / len(v), 3), "n": len(v)} for k, v in by.items()), key=lambda x: -x["avg_pct"])
+    sectors = sorted(({"sector": k, "avg_pct": pct(sum(v) / len(v)), "median_pct": pct(float(np.median(v))), "share_up": round(sum(1 for x in v if x >= 0) / len(v), 3), "n": len(v)}
+                      for k, v in by.items()), key=lambda x: -x["avg_pct"])
     known = [x for x in sectors if x["sector"] != "Unclassified" and x["n"] >= 3]
+    hist = {b: 0 for b in MOVE_BUCKETS}
+    for s in rows:
+        hist[max(MOVE_BUCKETS[0], min(MOVE_BUCKETS[-1], int(round(s["change_pct"]))))] += 1
     return {"up": sum(1 for s in rows if s["change_pct"] >= 0), "down": sum(1 for s in rows if s["change_pct"] < 0), "total": len(rows), "sectors": sectors,
+            "flat": sum(1 for s in rows if abs(s["change_pct"]) <= FLAT_PCT), "flat_pct": FLAT_PCT,
+            "histogram": [{"pct": b, "n": hist[b]} for b in MOVE_BUCKETS],
             "leading": known[0] if known else None, "lagging": known[-1] if known else None, "points": [{"symbol": s["symbol"], "pct": s["change_pct"]} for s in rows]}
 
 

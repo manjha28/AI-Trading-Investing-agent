@@ -13,6 +13,7 @@ from app.api.crypto_delta import require_verified_session
 from app.db import get_db
 from app.models import Instrument, Portfolio, PortfolioTransaction, UserSession
 from app.services import zone_board as zb
+from app.services import zone_chart as zch
 from app.services import zone_context as zc
 
 router = APIRouter(prefix="/zone-board", tags=["zone-board"])
@@ -44,11 +45,12 @@ def _session(b: dict[str, Any]):
     return date.fromisoformat(d) if d else None
 
 
-def _card(s: dict[str, Any], direction: str, held: set[str], ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+def _card(s: dict[str, Any], direction: str, held: set[str], ctx: dict[str, Any] | None = None, flow: dict[str, int | None] | None = None) -> dict[str, Any]:
     z = s["zones"][direction]
     prof = (s.get("_detail") or {}).get("profile")
     return {"symbol": s["symbol"], "instrument_id": s["instrument_id"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": s["symbol"] in held, "last": s["last"], "change_pct": s["change_pct"],
-            "day_change_pct": s.get("day_change_pct"), "prev_close": s.get("prev_close"), "vwap": s["vwap"], "zone": z, "profile": prof, "context": (ctx or {}).get(s["symbol"])}
+            "day_change_pct": s.get("day_change_pct"), "prev_close": s.get("prev_close"), "vwap": s["vwap"], "zone": z, "profile": prof, "context": (ctx or {}).get(s["symbol"]),
+            "buy_share": s.get("buy_share"), "vwap_gap_pct": s.get("vwap_gap_pct"), "flow_strength": (flow or {}).get(s["symbol"])}
 
 
 @router.get("")
@@ -78,13 +80,16 @@ def board(universe: Universe = Query(default="all"), show_untradeable: bool = Qu
     top_up = sorted((s for s in path_candidates if s["change_pct"] >= 0), key=lambda s: s["change_pct"], reverse=True)[:30]
     top_down = sorted((s for s in path_candidates if s["change_pct"] < 0), key=lambda s: s["change_pct"])[:30]
     path_syms = {s["symbol"] for s in top_up + top_down} | {s["symbol"] for s in path_candidates if s.get("zones")}
+    sb = zb.strength_board(db, b, universe, held)
+    atr = {r["symbol"]: r["daily_atr_pct"] for r in sb["bullish"] + sb["bearish"]}
+    flow = {d: zb.flow_strength(ranked[d], d, atr) for d in ("bullish", "bearish")}
     return {
         "label": zb.DISCLAIMER, "state": b["state"], "built_at": b["built_at"], "params": b["params"],
         "universe": {"selected": universe, "counts": counts, "held_total": len(held), "note": "Tracked NSE equities with stored 1-minute bars; this is not an index constituent list."},
         "pulse": zb.pulse(b, universe, held),
-        "strength_board": zb.strength_board(db, b, universe, held),
-        "bullish": [_card(s, "bullish", held, ctx) for s in page["bullish"]], "bullish_total": len(ranked["bullish"]), "bullish_untradeable_hidden": untradeable_hidden["bullish"], "bullish_offset": bullish_offset,
-        "bearish": [_card(s, "bearish", held, ctx) for s in page["bearish"]], "bearish_total": len(ranked["bearish"]), "bearish_untradeable_hidden": untradeable_hidden["bearish"], "bearish_offset": bearish_offset,
+        "strength_board": sb,
+        "bullish": [_card(s, "bullish", held, ctx, flow["bullish"]) for s in page["bullish"]], "bullish_total": len(ranked["bullish"]), "bullish_untradeable_hidden": untradeable_hidden["bullish"], "bullish_offset": bullish_offset,
+        "bearish": [_card(s, "bearish", held, ctx, flow["bearish"]) for s in page["bearish"]], "bearish_total": len(ranked["bearish"]), "bearish_untradeable_hidden": untradeable_hidden["bearish"], "bearish_offset": bearish_offset,
         "show_untradeable": show_untradeable,
         "grid": GRID,
         "paths": [{"symbol": s["symbol"], "p": s["path"]} for s in stocks.values() if s["symbol"] in path_syms],
@@ -108,6 +113,36 @@ def stock(symbol: str, active_session: UserSession = Depends(require_verified_se
     return {"label": zb.DISCLAIMER, "state": b["state"], "params": b["params"], "symbol": s["symbol"], "instrument_id": s["instrument_id"], "name": s["name"], "sector": s["sector"], "fno": s["fno"], "held": sym in held,
             "last": s["last"], "day_open": s["day_open"], "change_pct": s["change_pct"], "day_change_pct": s.get("day_change_pct"), "prev_close": s.get("prev_close"),
             "vwap_last": s["vwap"], "live_zones": s["zones"], "context": zc.attach(db, [s["symbol"]], _session(b), {s["symbol"]} if s["fno"] else set())[s["symbol"]], **d}
+
+
+def _stock_or_404(b: dict[str, Any], sym: str) -> dict[str, Any]:
+    s = b["stocks"].get(sym)
+    if s is None:
+        why = next((h for h in b["hidden"] if h["symbol"].upper() == sym), None)
+        raise HTTPException(status_code=404, detail=f"{sym} is hidden by data checks: {why['detail']}" if why else f"{sym} is not on the zone board.")
+    return s
+
+
+@router.get("/stocks/{symbol}/chart")
+def stock_chart(symbol: str, tf: Literal["5m", "15m", "1h", "1d"] = Query(default="5m"), direction: Literal["bullish", "bearish"] = Query(default="bullish"),
+                active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Candles of one size (5m, 15m, 1h, 1 day) with session VWAP, anchored VWAP and futures build-up per candle, for the movable zone chart."""
+    b = zb.get_board(db)
+    sym = symbol.upper()
+    s = _stock_or_404(b, sym)
+    z = s["zones"].get(direction)
+    return {"label": zb.DISCLAIMER, **zch.chart(db, sym, tf, direction, z["zone_time"] if z else None)}
+
+
+@router.get("/stocks/{symbol}/signals")
+def stock_signals(symbol: str, active_session: UserSession = Depends(require_verified_session), db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Option walls (nearest expiry), the eight-signal radar, the six-signal score, conviction and the expected range for one stock."""
+    b = zb.get_board(db)
+    sym = symbol.upper()
+    s = _stock_or_404(b, sym)
+    chain = zch.option_walls(db, sym, float(s["last"]), bool(b["state"].get("market_open"))) if s["fno"] else {"available": False, "note": "Not an F&O stock, so it has no options."}
+    ctx = zc.attach(db, [sym], _session(b), {sym} if s["fno"] else set())[sym]
+    return {"label": zb.DISCLAIMER, "symbol": sym, "options": chain, **zch.signals(db, s, ctx, chain, _session(b))}
 
 
 @router.get("/patterns")
