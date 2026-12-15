@@ -11,7 +11,19 @@ export type Levels = {
   entry_zone?: { low: string; high: string }; stop?: string; reference_close?: string; prior_high_reference?: string; entry_label?: string; ready_to_buy?: boolean; r_definition?: string; watch_band?: { low: string; high: string; label: string } | null; event_gate?: string; gates?: { event_calendar_note?: string; liquidity?: { reason: string } };
   pivot_support?: { name: string; price: string } | null; pivot_resistance?: { name: string; price: string } | null; pivots?: Record<string, Record<string, string>> | null;
   targets?: { label: string; price: string; risk_reward?: number; basis?: string }[]; derivation?: { rule: string; inputs: Record<string, number>; tick: string };
+  timing?: Timing | null;
 };
+/** When the first target and the stop are expected to be hit, from the stock's own history (an estimate, not a promise). */
+export type TimingPart = { chance_pct: number; sessions: number | null; by: string | null; range: [number, number] | null };
+export type Timing = { target: TimingPart; stop: TimingPart; neither_pct: number; window_sessions: number; sample: number; from: string; basis: string };
+/** One buy call followed on the daily bars after it (Our calls). */
+export type Call = {
+  instrument_id: string; symbol: string | null; name: string | null; venue?: string | null; horizon: string; verdict: string; called_on: string; last_buy_on?: string; active?: boolean;
+  status: 'waiting' | 'open' | 't1' | 'stop' | 'time' | 'missed' | 'invalid' | 'no_levels'; status_text: string; result: 'right' | 'wrong' | 'open' | 'no_trade';
+  entry?: number | null; stop?: number | null; target?: number | null; filled_on?: string | null; exit_on?: string | null; sessions?: number | null; now_price?: number | null; exit?: number | null;
+  return_pct?: number | null; time_up_by?: string | null; timing?: Timing | null; today_verdict?: string | null;
+};
+type Tracked = { calls: Call[]; summary: { calls: number; resolved: number; right: number; hit_rate_pct: number | null; rule: string } | null; disclaimer?: string };
 export type WinConfidence = { line: string; band?: string | null; band_label?: string | null; tooltip?: string | null; expected_r?: number | null };
 export type Confidence = { score: number; win_confidence?: WinConfidence | null; band: string; kind?: 'factor_v2'; label?: string; grade?: string | null; measured_line?: string | null; factor_rank?: { rank: number; of: number; composite: number; percentile: number; as_of?: string; universe_size?: number; text: string } | null; setup?: { label: string; checks: { key: string; label: string; result: string; reason: string; veto: boolean }[]; failed_vetoes: string[] }; note: string; parts: { key: string; label: string; value: number; weight: number }[]; horizon?: string };
 /** Engine v4: one decision and one confidence (0-100) per horizon, blended from every earlier version (which keep running). */
@@ -28,9 +40,11 @@ export type Row = {
   /** Same-day relative ranking from the ML screener (research_scoring's lenses, z-scored and combined) - a filter, not a forecast. null when the stock wasn't rankable today. */
   ml_composite_score?: number | null; ml_rank?: number | null;
   engine?: Engine | null;
+  /** Buy calls on this stock that are still open (waiting for entry or in the trade), whatever today's bucket says. */
+  calls?: Call[]; verdict_as_of?: string | null;
 };
 type Coverage = { universe: number; researched_current: number; stale: number; never_researched: number; last_research_at: string | null; universe_rule: string; schedule: string };
-type Report = { coverage?: Coverage; as_of: string; buckets: Record<Bucket, Row[]>; counts: Record<Bucket, number>; scope: string; disclaimer: string; researching?: string[] };
+type Report = { tracked_calls?: Tracked; coverage?: Coverage; as_of: string; buckets: Record<Bucket, Row[]>; counts: Record<Bucket, number>; scope: string; disclaimer: string; researching?: string[] };
 
 const HORIZONS = ['swing', 'positional', 'long_term'] as const;
 const HORIZON_NAME: Record<string, string> = { swing: 'Swing', positional: 'Positional', long_term: 'Long-term' };
@@ -154,7 +168,19 @@ export function Ladder({ levels, lastClose }: { levels: Levels; lastClose?: stri
       <li className="mid"><small>{cardState(levels, lastClose).kind === 'in_band' ? 'In the band: limit between' : 'Wait, then limit between'}</small><b className="rt-range"><span>{inr(levels.entry_zone?.low)}</span><span>– {inr(levels.entry_zone?.high)}</span></b></li>
       {[0, 1, 2].map((n) => { const t = levels.targets?.[n]; return <li key={n} className="good" title={t?.basis}><small>Target {t?.label ?? `T${n + 1}`}{t?.risk_reward ? ` · ${t.risk_reward}R` : ''}</small><b>{inr(t?.price)}</b></li>; })}
     </ul>
+    {levels.timing && <TimingLine timing={levels.timing} />}
   </div>;
+}
+
+const dayText = (iso: string | null | undefined) => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—');
+/** "Target expected in about 9 sessions (by 28 Dec) in 54% of similar moves; stop in about 4 (31%)". */
+export function timingText(t: Timing | null | undefined): string | null {
+  if (!t) return null;
+  const part = (name: string, p: TimingPart) => (p.sessions == null ? `${name} not reached in ${t.window_sessions} sessions in similar moves` : `${name} in about ${p.sessions} sessions (by ${dayText(p.by)}) in ${p.chance_pct}% of similar moves`);
+  return `${part('Target', t.target)}; ${part('stop', t.stop)}.`;
+}
+export function TimingLine({ timing }: { timing: Timing }) {
+  return <p className="rt-note rt-timing" title={`${timing.basis} ${timing.neither_pct}% hit neither within ${timing.window_sessions} sessions. Sample: ${timing.sample} days.`}><b>Expected:</b> {timingText(timing)}</p>;
 }
 
 /** The price a card is judged on: the price it shows (today's quote or the latest close), unless that is stale; then the close the research used. */
@@ -206,7 +232,7 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
       {eng ? <ConfidenceRing eng={eng} /> : conf && (conf.kind === 'factor_v2' ? <RankRing conf={conf} /> : <Ring score={conf.score} band={shownBand(conf)} />)}
     </header>
     <PriceLine price={row.price} />
-    <div className="rt-chips">{evid && <span className="rt-chip rt-chip-evidence" title={evid.title}>{evid.text}</span>}{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{row.stale && <span className="rt-chip rt-chip-warn">Not current</span>}</div>
+    <div className="rt-chips">{evid && <span className="rt-chip rt-chip-evidence" title={evid.title}>{evid.text}</span>}{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{row.stale && <span className="rt-chip rt-chip-warn">Not current</span>}<CallChips calls={row.calls} /></div>
     <div className="rt-seg" role="tablist" aria-label={`${row.symbol} horizon`}>
       {HORIZONS.map((h) => {
         const on = buyLike(row, h);
@@ -269,7 +295,7 @@ function OtherStocks({ rows, title, onOpen }: { rows: Row[]; title: string; onOp
     .sort((a, b) => (STATUS_OF[a.bucket]?.order ?? 9) - (STATUS_OF[b.bucket]?.order ?? 9) || a.symbol.localeCompare(b.symbol));
   const columns: Column<Row>[] = [
     { key: 'symbol', header: 'Stock', sticky: true, sortValue: (r) => r.symbol, render: (r) => <><strong>{r.symbol}</strong>{r.name !== r.symbol && <small className="ui-muted"> {r.name}</small>}</> },
-    { key: 'status', header: 'Status', sortValue: (r) => STATUS_OF[r.bucket]?.order ?? 9, render: (r) => <Chip tone={STATUS_OF[r.bucket]?.tone ?? 'neutral'}>{STATUS_OF[r.bucket]?.label ?? r.bucket}</Chip> },
+    { key: 'status', header: 'Status', sortValue: (r) => STATUS_OF[r.bucket]?.order ?? 9, render: (r) => <><Chip tone={STATUS_OF[r.bucket]?.tone ?? 'neutral'}>{STATUS_OF[r.bucket]?.label ?? r.bucket}</Chip><CallChips calls={r.calls} /></> },
     { key: 'close', header: 'Last close', align: 'right', sortValue: (r) => (r.last_close == null ? null : Number(r.last_close)), render: (r) => inr(r.last_close) },
     ...HORIZONS.map((h): Column<Row> => ({ key: h, header: HORIZON_NAME[h], sortValue: (r) => r.engine?.horizons?.[h]?.confidence ?? r.horizons[h]?.score, firstSort: 'desc', render: (r) => {
       const e = r.engine?.horizons?.[h];
@@ -287,6 +313,51 @@ function OtherStocks({ rows, title, onOpen }: { rows: Row[]; title: string; onOp
         <label><input type="checkbox" checked={heldOnly} onChange={(e) => setHeldOnly(e.target.checked)} /> Only stocks I hold</label></div>
     </div>
     <DataTable caption={title} columns={columns} rows={shown} rowKey={(r) => r.instrument_id} onRowClick={onOpen} virtualiseAbove={100} empty={rows.length ? 'No stock matches these filters.' : 'Nothing here right now.'} />
+  </section>;
+}
+
+/** The mark on a stock we called a buy: stays while the call is open, whatever today's bucket says. */
+export function CallChips({ calls }: { calls?: Call[] }) {
+  if (!calls?.length) return null;
+  return <>{calls.map((c) => <span key={c.horizon} className={`rt-chip ${c.status === 'open' ? 'rt-chip-ok' : 'rt-chip-call'}`} title={[`${HORIZON_NAME[c.horizon] ?? c.horizon} call of ${dayText(c.called_on)}`, c.entry != null ? `entry ${inr(c.entry)}` : null, c.stop != null ? `stop ${inr(c.stop)}` : null, c.target != null ? `target ${inr(c.target)}` : null, timingText(c.timing)].filter(Boolean).join(' · ')}>
+    Called {dayText(c.called_on)} · {c.status_text}{c.status === 'open' && c.return_pct != null ? ` ${c.return_pct > 0 ? '+' : ''}${c.return_pct}%` : ''}</span>)}</>;
+}
+
+const CALL_TONE: Record<Call['result'], 'positive' | 'negative' | 'info' | 'neutral'> = { right: 'positive', wrong: 'negative', open: 'info', no_trade: 'neutral' };
+const CALL_FILTERS: { key: string; label: string; pick: (c: Call) => boolean }[] = [
+  { key: 'open', label: 'Open', pick: (c) => c.result === 'open' }, { key: 'right', label: 'Went right', pick: (c) => c.result === 'right' }, { key: 'wrong', label: 'Went wrong', pick: (c) => c.result === 'wrong' },
+  { key: 'no_trade', label: 'No trade', pick: (c) => c.result === 'no_trade' }, { key: 'all', label: 'All', pick: () => true },
+];
+
+/** Every buy call of the last six months, followed on the daily bars after it, so anyone can check whether our calls are going right. */
+export function OurCalls({ tracked, onOpen }: { tracked: Tracked; onOpen: (c: Call) => void }) {
+  const [filter, setFilter] = useState('open');
+  const [query, setQuery] = useState('');
+  const term = query.trim().toUpperCase();
+  const pick = CALL_FILTERS.find((f) => f.key === filter)?.pick ?? (() => true);
+  const shown = tracked.calls.filter((c) => pick(c) && (!term || (c.symbol ?? '').toUpperCase().includes(term) || (c.name ?? '').toUpperCase().includes(term)));
+  const s = tracked.summary;
+  const columns: Column<Call>[] = [
+    { key: 'symbol', header: 'Stock', sticky: true, sortValue: (c) => c.symbol, render: (c) => <><strong>{c.symbol}</strong>{c.venue === 'BSE' && <small className="ui-muted"> BSE</small>}</> },
+    { key: 'horizon', header: 'Horizon', sortValue: (c) => c.horizon, render: (c) => HORIZON_NAME[c.horizon] ?? c.horizon },
+    { key: 'called', header: 'Called on', sortValue: (c) => c.called_on, firstSort: 'desc', render: (c) => <span title={c.last_buy_on && c.last_buy_on !== c.called_on ? `Still a buy on ${dayText(c.last_buy_on)}` : undefined}>{dayText(c.called_on)} <small className="ui-muted">{VERDICT_TEXT[c.verdict] ?? c.verdict}</small></span> },
+    { key: 'entry', header: 'Entry', align: 'right', sortValue: (c) => c.entry ?? null, render: (c) => <span title={c.filled_on ? `Filled on ${dayText(c.filled_on)}` : 'Not filled yet'}>{inr(c.entry)}</span> },
+    { key: 'stop', header: 'Stop', align: 'right', sortValue: (c) => c.stop ?? null, render: (c) => <span title={c.timing?.stop.sessions != null ? `Expected in about ${c.timing.stop.sessions} sessions (${c.timing.stop.chance_pct}% of similar moves)` : undefined}>{inr(c.stop)}</span> },
+    { key: 'target', header: 'Target', align: 'right', sortValue: (c) => c.target ?? null, render: (c) => inr(c.target) },
+    { key: 'expected', header: 'Expected by', sortValue: (c) => c.timing?.target.by ?? null, render: (c) => (c.timing?.target.by ? <span title={timingText(c.timing) ?? undefined}>{dayText(c.timing.target.by)} <small className="ui-muted">{c.timing.target.chance_pct}%</small></span> : '—') },
+    { key: 'status', header: 'Status', sortValue: (c) => c.status_text, render: (c) => <Chip tone={CALL_TONE[c.result]} title={c.exit_on ? `Closed on ${dayText(c.exit_on)} after ${c.sessions} sessions` : c.time_up_by ? `Time up on ${dayText(c.time_up_by)}` : undefined}>{c.status_text}</Chip> },
+    { key: 'return', header: 'Return', align: 'right', firstSort: 'desc', sortValue: (c) => c.return_pct ?? null, render: (c) => (c.return_pct == null ? '—' : <span className={c.return_pct >= 0 ? 'rt-up' : 'rt-down'}>{c.return_pct > 0 ? '+' : ''}{c.return_pct}%</span>) },
+    { key: 'today', header: 'Today', sortValue: (c) => c.today_verdict ?? null, render: (c) => (c.today_verdict ? <Chip tone={BUY_VERDICTS.has(c.today_verdict) ? 'positive' : 'neutral'}>{VERDICT_TEXT[c.today_verdict] ?? c.today_verdict}</Chip> : '—') },
+  ];
+  return <section className="rt-section" aria-label="Our calls">
+    <div className="rt-section-head">
+      <h3 className="rt-h">Our calls <b className="rt-count">{shown.length}</b> <small>{s && s.resolved > 0 ? `${s.right} of ${s.resolved} closed calls went right (${s.hit_rate_pct}%)` : 'every buy call, followed after it was made'}</small></h3>
+      <div className="rt-v2-bar"><input type="search" placeholder="Search symbol or name" aria-label="Search our calls" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <select aria-label="Show calls" value={filter} onChange={(e) => setFilter(e.target.value)}>{CALL_FILTERS.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</select></div>
+    </div>
+    {s?.rule && <p className="rt-note">{s.rule} Expected dates come from how long moves of the same size took in the stock&apos;s own history.</p>}
+    <DataTable caption="Our calls" columns={columns} rows={shown} rowKey={(c) => `${c.instrument_id}-${c.horizon}-${c.called_on}`} onRowClick={onOpen} virtualiseAbove={100} empty={tracked.calls.length ? 'No call matches these filters.' : 'No buy call has been made yet.'} />
+    {tracked.disclaimer && <p className="rt-note">{tracked.disclaimer}</p>}
   </section>;
 }
 
@@ -318,7 +389,7 @@ function CardSection({ title, hint, empty, rows, onOpen, waiting = false }: { ti
 export function DailyReport({ onOpen }: { onOpen: (instrument: Instrument) => void }) {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<Bucket | 'all'>('all');
+  const [tab, setTab] = useState<Bucket | 'all' | 'calls'>('all');
   const load = useCallback(() => apiRequest<Report>('/research/daily-report').then((r) => { setReport(r); setError(''); }).catch(() => setError('The daily report could not be loaded. Retrying automatically.')), []);
   const researching = (report?.researching?.length ?? 0) > 0;
   useEffect(() => {
@@ -329,7 +400,7 @@ export function DailyReport({ onOpen }: { onOpen: (instrument: Instrument) => vo
     return () => { window.clearInterval(timer); window.removeEventListener('focus', onFocus); };
   }, [load, researching]);
   const open = (row: Row) => onOpen({ id: row.instrument_id, symbol: row.symbol, display_name: row.name, venue: 'NSE', is_synthetic: false, card_researched_at: row.researched_at });
-  const rows = useMemo(() => (report ? (tab === 'all' ? (Object.values(report.buckets).flat() as Row[]) : (report.buckets[tab] ?? [])) : []), [report, tab]);
+  const rows = useMemo(() => (report && tab !== 'calls' ? (tab === 'all' ? (Object.values(report.buckets).flat() as Row[]) : (report.buckets[tab] ?? [])) : []), [report, tab]);
   if (!report) return <section className="rt-card rt-daily" aria-label="Daily report">{error ? <p className="rt-alert rt-alert-error" role="alert">{error}</p> : <div className="rt-skel-block" aria-busy="true">Loading the daily report…</div>}</section>;
   const total = Object.values(report.counts).reduce((a, b) => a + b, 0);
   const candidates = [...report.buckets.buy, ...(report.buckets.setup_waiting ?? [])];     // split here, on the price each tile shows now
@@ -352,11 +423,13 @@ export function DailyReport({ onOpen }: { onOpen: (instrument: Instrument) => vo
       <p className="rt-note"><b>Universe:</b> {report.coverage.universe_rule}</p><p className="rt-note"><b>Schedule:</b> {report.coverage.schedule}</p>
       <p className="rt-note">Every stock in the universe is listed below, including any that failed or are still waiting. Nothing is hidden.</p></details>}
     <div className="rt-tiles">{tiles.map((t) => <button key={t.key} type="button" className={`rt-tile rt-tile-${t.key}${tab === t.key ? ' active' : ''}`} onClick={() => setTab(tab === t.key ? 'all' : t.key)}><b>{counts[t.key] ?? 0}</b><span>{t.label}</span><small>{t.hint}</small></button>)}</div>
-    <div className="rt-seg rt-seg-wide" role="tablist" aria-label="Filter">{TABS.map((t) => <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={tab === t.key ? 'active' : ''} onClick={() => setTab(t.key)}>{t.label}</button>)}</div>
+    <div className="rt-seg rt-seg-wide" role="tablist" aria-label="Filter">{TABS.map((t) => <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={tab === t.key ? 'active' : ''} onClick={() => setTab(t.key)}>{t.label}</button>)}
+      {report.tracked_calls && <button type="button" role="tab" aria-selected={tab === 'calls'} className={tab === 'calls' ? 'active' : ''} onClick={() => setTab('calls')}>Our calls</button>}</div>
+    {tab === 'calls' && report.tracked_calls && <OurCalls tracked={report.tracked_calls} onOpen={(c) => onOpen({ id: c.instrument_id, symbol: c.symbol ?? '', display_name: c.name ?? c.symbol ?? '', venue: c.venue ?? 'NSE', is_synthetic: false, card_researched_at: null })} />}
     {total === 0 && <div className="rt-card rt-empty-state"><h3>Nothing to report yet</h3><p>Add a stock to a watchlist or record a holding. It is researched automatically and appears here within a minute or two.</p></div>}
     {total > 0 && (tab === 'all' || tab === 'buy') && <CardSection title="Buy now" hint="price is inside the buy range" empty="No stock is inside its buy range right now." rows={inRange} onOpen={open} />}
     {total > 0 && (tab === 'all' || tab === 'setup_waiting') && <CardSection title="Wait for entry" hint="a buy signal, but the price is outside the range" empty="No stock is waiting for an entry." rows={waiting} onOpen={open} waiting />}
-    {total > 0 && tab !== 'buy' && tab !== 'setup_waiting' && <OtherStocks key={tab} title={otherTitle} rows={others} onOpen={open} />}
+    {total > 0 && tab !== 'buy' && tab !== 'setup_waiting' && tab !== 'calls' && <OtherStocks key={tab} title={otherTitle} rows={others} onOpen={open} />}
     <p className="rt-disclaimer">{report.disclaimer}</p>
   </section>;
 }

@@ -350,6 +350,11 @@ def run_universe(db: Any, user_id: Any, *, now: Any = None, store: bool = True, 
             mb = None if row is None else {**(row.checks or {}), "class": row.klass, "scores": {"Q": row.q, "G": row.g, "V": row.v, "T": row.t, "X": row.x}, "rank": row.rank}
             res = compose(sections=sections, ev=ev, mb=mb, daily=gates_v2.drop_forming_bar(frame, now) if frame is not None and len(frame) else frame, bench=bench, regime=regime, governance=None, now=now, calibration=calibration, index_close=nifty)
             res["symbol"] = inst.symbol
+            from app.services import call_tracker
+            done = gates_v2.drop_forming_bar(frame, now) if frame is not None and len(frame) else None
+            for h, d in (res.get("horizons") or {}).items():          # every buy call's target and stop get an expected time to be hit (owner ask, 15 Dec 2026)
+                if d.get("verdict") in ("buy_now", "buy_on_trigger") and isinstance(d.get("levels"), dict):
+                    d["levels"]["timing"] = call_tracker.timing_for_levels(done, d["levels"], h, start=now.date())
             results.append(res)
             if store:
                 _store(db, user_id, inst, res, now)

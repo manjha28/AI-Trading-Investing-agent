@@ -831,7 +831,7 @@ def get_fundamentals_gaps(
             "disclaimer": DISCLAIMER}
 
 
-LEVEL_KEEP = ("status", "reason", "entry_zone", "stop", "targets", "entry_status", "entry_label", "reference_close", "prior_high_reference", "ready_to_buy", "event_gate", "selected_setup", "direction", "watch_band", "pivot_support", "pivot_resistance", "gates", "breakout_trigger")
+LEVEL_KEEP = ("status", "reason", "entry_zone", "stop", "targets", "entry_status", "entry_label", "reference_close", "prior_high_reference", "ready_to_buy", "event_gate", "selected_setup", "direction", "watch_band", "pivot_support", "pivot_resistance", "gates", "breakout_trigger", "timing")
 HEAVY_CONFIDENCE_KEYS = ("parts", "setup", "note")
 
 

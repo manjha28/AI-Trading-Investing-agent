@@ -548,3 +548,4 @@
   .fd-score li { grid-template-columns: 110px minmax(60px, 1fr) 28px; }
   .fd-score li small { grid-column: 1 / -1; margin-top: -4px; }
 }
+.rt-chip-call { border-color: var(--link); color: var(--link); } .rt-timing { margin-top: 4px; }

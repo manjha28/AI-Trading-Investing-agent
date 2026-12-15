@@ -5,6 +5,7 @@ long-term only. Intraday is a separate system. Missing or stale research is repo
 """
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -20,7 +21,10 @@ from app.research_daily import user_universe
 from app.services import engine_v4, research_alerts, research_confidence, research_pipeline
 from app.services.research_levels import PARAMS
 
+logger = logging.getLogger(__name__)
+
 HORIZONS = tuple(PARAMS)            # swing, positional, long_term
+VERDICT_KEEP_DAYS = timedelta(days=6)     # a stock's newest stock verdict stays in use for up to this long when a later nightly run has not reached it yet
 STALE_GRACE = timedelta(hours=8)    # after a session's candle is published the nightly run (16:30 IST) works through the list; until then the previous session's run is still current
 BUCKETS = ("buy", "radar", "hold", "no_new_entry", "stale_data", "not_enough_data")
 BUCKETS_V2 = ("buy", "setup_waiting", "radar", "hold", "no_new_entry", "stale_data", "not_enough_data")      # Nexus v2: "Ready to buy" holds only in-band / enter-now cards
@@ -292,16 +296,31 @@ def wide_candidates(db: Session, user_id: UUID, base_ids: set[Any], v3_buy: set[
     return out
 
 
+def latest_verdicts(db: Session, user_id: UUID) -> tuple[list[Any], dict[Any, date]]:
+    """Each stock's OWN newest stock verdict of the last ``VERDICT_KEEP_DAYS``, not only the rows of the newest day. The nightly run stores stock by stock, so while it is
+    still running (or after it stopped part-way, e.g. a restart) the newest day holds only some stocks; the rest used to drop out of Ready to buy / Set up waiting until the
+    next full run, then come back. -> (verdict rows to use, instrument -> the day of the verdict used)."""
+    from app.models.stock_verdict import StockVerdict
+    latest_day = db.scalar(select(func.max(StockVerdict.as_of)).where(StockVerdict.user_id == user_id))
+    if latest_day is None:
+        return [], {}
+    recent = list(db.scalars(select(StockVerdict).where(StockVerdict.user_id == user_id, StockVerdict.as_of >= latest_day - VERDICT_KEEP_DAYS)))
+    day: dict[Any, date] = {}
+    for v in recent:
+        if v.instrument_id not in day or v.as_of > day[v.instrument_id]:
+            day[v.instrument_id] = v.as_of
+    return [v for v in recent if v.as_of == day[v.instrument_id]], day
+
+
 def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     verdict_by_instrument: dict[Any, dict[str, str]] = {}
     win_by_instrument: dict[Any, dict[str, dict[str, Any]]] = {}
     v3_by_instrument: dict[Any, dict[str, dict[str, Any]]] = {}
     eng_v3: dict[Any, dict[str, dict[str, Any]]] = {}        # engine v4 reads the nightly stock verdict whatever the display flag says
-    from app.models.stock_verdict import StockVerdict
-    latest_day = db.scalar(select(func.max(StockVerdict.as_of)).where(StockVerdict.user_id == user_id))
-    if latest_day is not None:
-        for v in db.scalars(select(StockVerdict).where(StockVerdict.user_id == user_id, StockVerdict.as_of == latest_day)):
+    verdicts, verdict_day = latest_verdicts(db, user_id)
+    if verdicts:
+        for v in verdicts:
             if settings.stock_verdict_enabled:
                 verdict_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = v.verdict
                 v3_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {"verdict": v.verdict, "evidence_score": v.evidence_score, "grade": (v.reasons or {}).get("grade"), "levels": (v.reasons or {}).get("levels")}
@@ -334,6 +353,14 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     from app.services import engine_v4_wide
     wide_ml = engine_v4_wide.score_universe(db, [i.id for i in universe])   # {} until the wider model has been trained on the server
     completed = last_completed_session(now)
+    from app.services import call_tracker
+    try:
+        tracked = call_tracker.build(db, user_id, now, latest_verdicts={iid: {h: d.get("verdict") for h, d in hv.items()} for iid, hv in eng_v3.items()})
+    except Exception as exc:  # noqa: BLE001 - the report never fails for the calls list
+        db.rollback()
+        logger.warning("call_tracker_failed error_class=%s", type(exc).__name__)
+        tracked = {"calls": [], "summary": None}
+    open_calls = call_tracker.open_by_instrument(tracked)
     for instrument in universe:
         latest = research_pipeline.latest_brief(db, user_id, instrument.id)
         row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name, "venue": instrument.venue, "wider_market": instrument.id not in base_ids,
@@ -410,7 +437,9 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             row["bucket"], row["action"] = "radar", "On radar: a buy signal exists, but the overall confidence is not strong enough yet."
             row["radar_reasons"] = [f"{h.replace('_', '-').title()}: confidence {row['engine']['horizons'][h]['confidence']}" for h in HORIZONS if row["engine"]["horizons"][h]["confidence"] is not None and row["engine"]["horizons"][h] is first]
         win = row.pop("_win", {})
-        if instrument.id not in base_ids and row["bucket"] not in WIDE_SHOWN_BUCKETS:
+        row["calls"] = open_calls.get(str(instrument.id)) or []          # a stock we called a buy stays marked while the call is open, whatever today's bucket
+        row["verdict_as_of"] = verdict_day[instrument.id].isoformat() if instrument.id in verdict_day else None
+        if instrument.id not in base_ids and row["bucket"] not in WIDE_SHOWN_BUCKETS and not row["calls"]:
             continue
         for h, hv in row["horizons"].items():
             if isinstance(hv.get("buy_confidence"), dict) and win.get(h):
@@ -436,6 +465,6 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     order = {b: i for i, b in enumerate(buckets_all)}
     rows.sort(key=lambda r: (order[r["bucket"]], -((r.get("confidence") or {}).get("score") or ((r.get("horizons") or {}).get("positional") or {}).get("score") or 0), r["symbol"]))
     return {"as_of": now.isoformat(), "buckets": {b: [r for r in rows if r["bucket"] == b] for b in buckets_all},
-            "counts": {b: sum(r["bucket"] == b for r in rows) for b in buckets_all}, "coverage": coverage,
+            "counts": {b: sum(r["bucket"] == b for r in rows) for b in buckets_all}, "coverage": coverage, "tracked_calls": tracked,
             "scope": "Swing, positional and long-term only. Intraday scanning is separate.",
             "disclaimer": "Decision support, not investment advice. Levels are computed from completed daily bars and are not orders."}
