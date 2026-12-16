@@ -26,6 +26,15 @@ def _store_kinds() -> None:
             logger.info("instrument_kind_sync %s", instrument_kind.sync_kinds(db))
     except Exception:  # noqa: BLE001 - classification must never break the warm-up
         logger.warning("instrument_kind_sync_failed", exc_info=True)
+    try:
+        from sqlalchemy.orm import Session
+
+        from app.db import engine
+        from app.services.isin_links import sync_instrument_isins
+        with Session(engine) as db:                       # ISINs let exchange filings follow a company through a symbol change
+            logger.info("instrument_isin_sync %s", sync_instrument_isins(db))
+    except Exception:  # noqa: BLE001 - must never break the warm-up
+        logger.warning("instrument_isin_sync_failed", exc_info=True)
 
 
 def warm_once() -> str:

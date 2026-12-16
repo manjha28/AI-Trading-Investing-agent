@@ -14,7 +14,9 @@ sys.path.insert(0, ".")
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.db import engine  # noqa: E402
+from app.broker_adapters import DhanAdapter  # noqa: E402
 from app.news_ingestion import _external_id, _link_nse_news, _stamp, _store  # noqa: E402
+from app.services.isin_links import issuer_key, payload_isin, sync_instrument_isins, unresolved  # noqa: E402
 from app.services.nse_coverage import ANNOUNCEMENTS, covered_runs, covered_since, is_covered, open_gaps, record_window  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -67,7 +69,8 @@ with Session(engine) as db:
             if stamp is None or not headline:
                 continue
             n += _store(db, source="nse", external_id=_external_id("nse:announcements", data.get("seq_id"), data), payload=data, published=stamp,
-                        headline=str(headline), symbol=data.get("symbol"), url=data.get("attchmntFile"), category=str(data.get("desc") or "announcements"))
+                        headline=str(headline), symbol=data.get("symbol"), url=data.get("attchmntFile"), category=str(data.get("desc") or "announcements"),
+                        isin=payload_isin(data))
         db.commit()
         record_window(db, ANNOUNCEMENTS, day, end, True, records=len(records))
         added += n
@@ -75,10 +78,25 @@ with Session(engine) as db:
         print(f"{day}..{end}: {len(records)} announcements, {n} new", flush=True)
         day = end + timedelta(days=1)
         time.sleep(a.pause)
+    try:                                                 # ISINs from the Dhan master (public instrument list), so filings made under an old symbol still match
+        DhanAdapter._scrip_master(force=False)
+        print(f"isins: {sync_instrument_isins(db)}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"isins: not updated ({type(exc).__name__}); filings are matched by symbol only until the master loads", flush=True)
     _link_nse_news(db)
     since = covered_since(db, ANNOUNCEMENTS, today)
     gaps = open_gaps(db, ANNOUNCEMENTS, start, today)
+    unmatched_own = 0
+    if since is not None:
+        from sqlalchemy import select
+
+        from app.models import Instrument
+        keys, syms = unresolved(db, datetime.combine(since, datetime.min.time(), tzinfo=timezone.utc))
+        listed = db.execute(select(Instrument.symbol, Instrument.isin).where(Instrument.venue == "NSE")).all()
+        unmatched_own = sum(1 for sym, isin in listed if (isin and issuer_key(isin) in keys) or (sym or "").upper() in syms)
 print(f"done: {seen} read, {added} new, {skipped} windows already fetched, {failed} failed this run, {time.time() - t0:.0f}s, "
       f"at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC", flush=True)
+print(f"matching: {unmatched_own} NSE companies have filings in the covered period that could not be matched to them "
+      f"(V5 treats their governance as unknown)", flush=True)
 print(f"coverage: unbroken from {since.isoformat() if since else 'none'} to today; open gaps: {len(gaps)}"
       + (" (first " + ", ".join(f"{s}..{e}" for s, e in gaps[:5]) + ")" if gaps else ""), flush=True)

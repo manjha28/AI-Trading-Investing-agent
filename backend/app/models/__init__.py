@@ -191,6 +191,7 @@ class Instrument(Base):
             postgresql_nulls_not_distinct=True,
         ),
         Index("ix_instruments_name", "display_name"),
+        Index("ix_instruments_isin", "isin"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -208,6 +209,7 @@ class Instrument(Base):
     is_synthetic: Mapped[bool] = mapped_column(default=False, nullable=False)
     relink_required: Mapped[bool] = mapped_column(default=False, nullable=False)
     instrument_kind: Mapped[str | None] = mapped_column(String(8))  # 'stock' | 'fund' from the Dhan master ISIN at sync; NULL = not classified yet
+    isin: Mapped[str | None] = mapped_column(String(12))  # from the Dhan master through the Dhan security id; NULL = not known yet
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     provider_identifiers: Mapped[list["InstrumentProviderIdentifier"]] = relationship(
         back_populates="instrument", cascade="all, delete-orphan"
@@ -462,13 +464,15 @@ class NewsItem(Base):
     __tablename__ = "news_items"
     __table_args__ = (UniqueConstraint("source", "external_id", name="uq_news_items_source_external_id"),
                       Index("ix_news_items_published", "published_at"),
-                      Index("ix_news_items_instrument_published", "instrument_id", "published_at"))
+                      Index("ix_news_items_instrument_published", "instrument_id", "published_at"),
+                      Index("ix_news_items_source_isin", "source", "isin"))
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     external_id: Mapped[str] = mapped_column(String(256), nullable=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False)
     source_url: Mapped[str | None] = mapped_column(String(2048))
     instrument_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("instruments.id", ondelete="SET NULL"))
     symbol_raw: Mapped[str | None] = mapped_column(String(96))
+    isin: Mapped[str | None] = mapped_column(String(12))  # the filing company's ISIN as the exchange sent it (NSE: sm_isin), for matching after a symbol change
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     publisher: Mapped[str | None] = mapped_column(String(200))

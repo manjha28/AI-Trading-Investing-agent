@@ -45,9 +45,11 @@ class V5Config:
     pledge_max_age_days: int = 200                 # a shareholding filing older than this (two quarters and the filing lag) is too old to rely on for the pledge
     governance_years: int = 2                      # auditor resignations and regulator orders filed within this many years
     interest_cover_min: float = 2.0                # 3-year total operating profit over total interest (non-lenders)
+    material_debt_to_equity: float = 0.10          # debt at or above this share of equity in any of the last three years needs interest cover checked
     cfo_pat_min: float = 0.60                      # 5-year operating cash flow over 5-year profit (non-lenders)
     # long-term quality
     min_peers: int = 6
+    max_quarter_age_days: int = 165                # the latest quarter compared must have ended within this (90 days plus the 60-day March filing limit, and slack)
     min_quality_weight: float = 0.70               # share of the quality weights that must be measurable
     strong_buy_quality: float = 75.0
     buy_quality: float = 65.0
@@ -164,7 +166,7 @@ def quarterly_rows(rows: Iterable[Any]) -> list[dict[str, Any]]:
         g = (lambda k: r.get(k)) if isinstance(r, dict) else (lambda k: getattr(r, k, None))
         if g("period_type") != "quarterly" or g("period_end") is None:
             continue
-        out.append({"period_end": g("period_end"), "basis": g("statement_basis"), "revenue": _f(g("revenue")), "pat": _f(g("net_income"))})
+        out.append({"period_end": g("period_end"), "basis": g("statement_basis"), "revenue": _f(g("revenue")), "pat": _f(g("net_income")), "filed_on": g("filed_on")})
     return sorted(out, key=lambda d: d["period_end"])
 
 
@@ -407,7 +409,7 @@ LT_EXITS = ["Sell if a red flag appears: equity turns negative, the promoter ple
 
 def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, shares: float | None, as_of: date, pledge_pct: float | None = None,
               pledge_history: Sequence[float] = (), governance_events: list[dict[str, Any]] | None = None, peers: list[dict[str, float | None]] | None = None,
-              governance_since: date | None = None, pledge_note: str | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
+              governance_since: date | None = None, pledge_note: str | None = None, governance_note: str | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
     years = last_years(annual, cfg.years)
     flags: list[str] = []
     warnings: list[str] = []
@@ -422,8 +424,16 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
     if not lender and len(years) >= 3:
         last3 = years[-3:]
         ints, ebits = [r["interest"] for r in last3], [r["ebit"] for r in last3]
-        if None not in ints and None not in ebits and sum(ints) > 0 and sum(ebits) / sum(ints) < cfg.interest_cover_min:
-            flags.append("Operating profit has not covered interest comfortably over the last three years.")
+        # debt is material when unknown, when equity is not positive, or when it is a real share of equity; a debt-free company needs no cover check
+        material = any(r["debt"] is None or (r["debt"] > 0 and (r["equity"] is None or r["equity"] <= 0 or r["debt"] / r["equity"] >= cfg.material_debt_to_equity))
+                       for r in last3)
+        if None not in ints and None not in ebits and sum(ints) > 0:
+            if sum(ebits) / sum(ints) < cfg.interest_cover_min:
+                flags.append("Operating profit has not covered interest comfortably over the last three years.")
+        elif material and (None in ints or None in ebits):
+            warnings.append("Interest cost or operating profit is missing for the last three years although the company has debt, so interest cover could not be checked.")
+        elif material:
+            warnings.append("No interest cost is stored for the last three years although the company has debt, so interest cover could not be checked.")
     for e in governance_events or []:
         if e.get("kind") == "auditor_resignation" and "The auditor resigned in the last two years." not in flags:
             flags.append("The auditor resigned in the last two years.")
@@ -443,9 +453,11 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
             warnings.append("Profits have not been turning into cash: operating cash flow is well below reported profit.")
     # unknown governance is not a clean record: it caps the call at Watch (a known red flag above still means Avoid)
     if governance_events is None or governance_since is None:
-        warnings.append("Auditor and regulator filings for this stock are not stored, so its governance could not be checked.")
+        warnings.append(governance_note or "Auditor and regulator filings for this stock are not stored, so its governance could not be checked.")
     elif (as_of - governance_since).days < 365 * cfg.governance_years:
         warnings.append(f"Auditor and regulator filings for this stock are stored only from {governance_since.strftime('%d %b %Y')}, not the full two years.")
+    if kind == "lender":
+        warnings.append("Bad-loan and capital adequacy figures are not stored for lenders, so asset quality could not be checked.")
     if pledge_pct is None:
         warnings.append(pledge_note or "Promoter pledge data is not stored for this stock, so the pledge could not be checked.")
     sell_triggers: list[str] = list(flags)
@@ -547,22 +559,68 @@ def weekly(daily: Any) -> Any:
     return daily.resample("W-FRI").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna(subset=["close"])
 
 
-def quarterly_growth(quarters: list[dict[str, Any]]) -> dict[str, Any]:
-    """Year-on-year change for each of the last four quarters (same quarter a year earlier, same known statement basis). up counts are of the comparisons
-    that could be made."""
-    comps = []
+def quarterly_growth(quarters: list[dict[str, Any]], as_of: date | None = None, cfg: "V5Config | None" = None) -> dict[str, Any]:
+    """Year-on-year change for each of the latest four consecutive quarters on the latest quarter's statement basis, each against the same quarter a
+    year earlier on that basis. Revenue and profit are counted separately, and only where both quarters have the figure: a missing figure is an unknown
+    comparison, never a fall. Nothing is compared when the basis is unknown, the four quarters are not consecutive, or the latest is out of date."""
+    cfg = cfg or CFG
+    none = {"comparisons": 0, "revenue_comparisons": 0, "profit_comparisons": 0, "revenue_up": 0, "profit_up": 0}
     basis = quarters[-1].get("basis") if quarters else None
     if basis is None:                                   # the basis of the latest quarter is not known: no like-for-like comparison can be made
-        return {"comparisons": 0, "revenue_up": 0, "profit_up": 0}
-    # the basis is chosen first (the latest quarter's), then the last four distinct quarters on it, each against the same quarter a year earlier on it
+        return none
     same = sorted({q["period_end"]: q for q in quarters if q.get("basis") == basis}.values(), key=lambda q: q["period_end"])
-    for q in same[-4:]:
+    last4 = same[-4:]
+    if len(last4) < 4 or any(not 60 <= (b["period_end"] - a["period_end"]).days <= 120 for a, b in zip(last4, last4[1:])):
+        return none
+    if as_of is not None and (as_of - last4[-1]["period_end"]).days > cfg.max_quarter_age_days:
+        return none
+    rev_c = pat_c = rev_up = pat_up = 0
+    for q in last4:
         prev = next((p for p in same if 350 <= (q["period_end"] - p["period_end"]).days <= 380), None)
-        if prev is not None:
-            comps.append((q, prev))
-    rev_up = sum(1 for q, p in comps if q["revenue"] is not None and p["revenue"] is not None and q["revenue"] > p["revenue"])
-    pat_up = sum(1 for q, p in comps if q["pat"] is not None and p["pat"] is not None and q["pat"] > p["pat"])
-    return {"comparisons": len(comps), "revenue_up": rev_up, "profit_up": pat_up}
+        if prev is None:
+            continue
+        if q["revenue"] is not None and prev["revenue"] is not None:
+            rev_c += 1
+            rev_up += q["revenue"] > prev["revenue"]
+        if q["pat"] is not None and prev["pat"] is not None:
+            pat_c += 1
+            pat_up += q["pat"] > prev["pat"]
+    return {"comparisons": min(rev_c, pat_c), "revenue_comparisons": rev_c, "profit_comparisons": pat_c, "revenue_up": rev_up, "profit_up": pat_up}
+
+
+def _quarter_end(d: date) -> date:
+    """The latest calendar quarter end on or before d."""
+    m = ((d.month - 1) // 3) * 3
+    return date(d.year - 1, 12, 31) if m == 0 else date(d.year, m, 30 if m in (6, 9) else 31)
+
+
+def _next_quarter_end(q: date) -> date:
+    return {3: date(q.year, 6, 30), 6: date(q.year, 9, 30), 9: date(q.year, 12, 31), 12: date(q.year + 1, 3, 31)}[q.month]
+
+
+def results_risk(quarters: list[dict[str, Any]], as_of: date | None, hold_days: int, results_in_sessions: int | None, window_sessions: int,
+                 filings_matched: bool) -> str | None:
+    """Why results may fall inside a trade started now, or None when they can be ruled out. Listed companies must publish quarterly results within
+    45 days of the quarter's end (60 for the March quarter) and announce the board meeting at least five days ahead, so: an announced meeting inside
+    the window, results for the last quarter not out yet, the next results expected inside the hold (judged by when the company reported the same
+    quarter a year earlier), or filings that are not provably matched to the stock (an announcement could be missed) all count as a risk."""
+    if results_in_sessions is not None and results_in_sessions <= window_sessions:
+        return "Results are due within the holding period; wait until they are out."
+    if as_of is None or not quarters:
+        return "Quarterly results are not stored, so the next results date could not be checked."
+    if not filings_matched:
+        return "This stock's exchange filings are not all matched to it, so an announced results date cannot be ruled out."
+    q = _quarter_end(as_of)
+    if max(r["period_end"] for r in quarters) < q:
+        due = q + timedelta(days=60 if q.month == 3 else 45)
+        return f"Results for the quarter ended {q.strftime('%d %b %Y')} are not out yet (due by {due.strftime('%d %b %Y')}); wait until they are."
+    nq = _next_quarter_end(q)
+    year_ago = next((r for r in quarters if r.get("filed_on") and abs((nq - r["period_end"]).days - 365) <= 10), None)
+    if year_ago is not None:
+        expected = nq + (year_ago["filed_on"] - year_ago["period_end"])
+        if expected - timedelta(days=7) <= as_of + timedelta(days=hold_days):
+            return f"Results are expected around {expected.strftime('%d %b %Y')}, going by when it reported a year earlier; that is inside the holding period."
+    return None
 
 
 def _levels(entry: float, stop: float, rr: float, rr2: float, low: float, high: float, price: float, trigger: str | None = None) -> dict[str, Any]:
@@ -605,8 +663,17 @@ POS_EXITS = ["Exit after 26 weeks if neither the target nor the stop has been re
              "Trail the rest under the 10-week average; exit on a weekly close below the 30-week average."]
 
 
+def _as_of(daily: Any, as_of: date | None) -> date | None:
+    if as_of is not None:
+        return as_of
+    try:
+        return daily.index[-1].date()
+    except Exception:  # noqa: BLE001 - a frame without dates gives no date
+        return None
+
+
 def positional(daily: Any, *, rs_pct: float | None, bench: Any = None, quarters: list[dict[str, Any]], long_term_decision: str | None, results_in_sessions: int | None,
-               held: bool = False, event_feed_stale: bool = False, cfg: V5Config = CFG) -> dict[str, Any]:
+               held: bool = False, event_feed_stale: bool = False, filings_matched: bool = False, as_of: date | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
     if daily is None or len(daily) < 200:
         return _result("not_assessable", ["Needs about 40 weeks of daily prices."], None, exits=POS_EXITS)
     w = weekly(daily)
@@ -619,8 +686,9 @@ def positional(daily: Any, *, rs_pct: float | None, bench: Any = None, quarters:
     broken = close < s30 and s30 < s30_prev
     # relative strength must be the stock's rank in the universe; beating the index alone is not the same test, so no rank means no positional buy
     rs_ok = None if rs_pct is None else rs_pct >= cfg.pos_rs_pct
-    qg = quarterly_growth(quarters)
-    biz_ok = None if qg["comparisons"] < 4 else (qg["revenue_up"] >= 3 and qg["profit_up"] >= 3)
+    as_of = _as_of(daily, as_of)
+    qg = quarterly_growth(quarters, as_of, cfg)
+    biz_ok = None if qg["revenue_comparisons"] < 4 or qg["profit_comparisons"] < 4 else (qg["revenue_up"] >= 3 and qg["profit_up"] >= 3)
     lt_bad = long_term_decision in ("avoid",)
     base = w.iloc[-(cfg.pos_base_weeks + 1):-1]
     base_high, base_low = float(base["high"].max()), float(base["low"].min())
@@ -650,7 +718,7 @@ def positional(daily: Any, *, rs_pct: float | None, bench: Any = None, quarters:
     conf = _checks_confidence(checks)
     notes: list[str] = []
     if biz_ok is None:
-        notes.append("Quarterly results for the last two years are not all stored, so sales and profit growth could not be checked.")
+        notes.append("Sales and profit for the latest four quarters and the same quarters a year earlier are not all stored, so growth could not be checked.")
     held_exit = held and broken
     if lt_bad:
         return _result("review_exit" if held else "avoid", ["The long-term check found a red flag or weak business, so no positional entry."], 100.0 - conf, exits=POS_EXITS, notes=notes)
@@ -677,8 +745,9 @@ def positional(daily: Any, *, rs_pct: float | None, bench: Any = None, quarters:
         why.append("The stock's relative strength rank is not available today, so strength could not be checked.")
     if why or biz_ok is None:
         return _result("watch", why or ["Sales and profit growth could not be checked."], conf, exits=POS_EXITS, notes=notes)
-    if results_in_sessions is not None and results_in_sessions <= cfg.pos_results_sessions:
-        return _result("watch", ["Results are due within two weeks; wait until they are out."], conf, exits=POS_EXITS, notes=notes)
+    risk = results_risk(quarters, as_of, 14, results_in_sessions, cfg.pos_results_sessions, filings_matched)
+    if risk:
+        return _result("watch", [risk], conf, exits=POS_EXITS, notes=notes)
     if event_feed_stale:
         return _result("watch", ["The results calendar has not updated recently, so a results date cannot be ruled out."], conf, exits=POS_EXITS, notes=notes)
     good = {"breakout": "The price has broken out of a tight base.", "near_breakout": "A tight base is forming; buy only on a weekly close above it.",
@@ -693,7 +762,7 @@ SWING_EXITS = ["Exit after 15 sessions if neither the target nor the stop has be
 
 
 def swing(daily: Any, *, bench: Any, long_term_decision: str | None, results_in_sessions: int | None, event_feed_stale: bool = False, held: bool = False,
-          cfg: V5Config = CFG) -> dict[str, Any]:
+          quarters: list[dict[str, Any]] | None = None, filings_matched: bool = False, as_of: date | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
     if daily is None or len(daily) < 60:
         return _result("not_assessable", ["Needs about three months of daily prices."], None, exits=SWING_EXITS)
     c, h, low, v = daily["close"], daily["high"], daily["low"], daily["volume"]
@@ -756,8 +825,9 @@ def swing(daily: Any, *, bench: Any, long_term_decision: str | None, results_in_
         why.append("Too little history to check whether these levels have worked for this stock.")
     if why:
         return _result("watch", why, conf, exits=SWING_EXITS, notes=notes)
-    if results_in_sessions is not None and results_in_sessions <= cfg.swing_results_sessions:
-        return _result("watch", ["Results are due within the next three weeks, inside a swing trade's hold; wait until they are out."], conf, exits=SWING_EXITS, notes=notes)
+    risk = results_risk(quarters or [], _as_of(daily, as_of), 21, results_in_sessions, cfg.swing_results_sessions, filings_matched)
+    if risk:
+        return _result("watch", [risk], conf, exits=SWING_EXITS, notes=notes)
     if event_feed_stale:
         return _result("watch", ["The results calendar has not updated recently, so a results date cannot be ruled out."], conf, exits=SWING_EXITS, notes=notes)
     good = {"breakout": "The price broke above its 20-day high on strong volume.", "pullback": "The price pulled back to a rising 20-day average and held.",
@@ -778,18 +848,21 @@ def assess(*, annual: list[dict[str, Any]], quarters: list[dict[str, Any]], kind
            pledge_pct: float | None = None, pledge_history: Sequence[float] = (), governance_events: list[dict[str, Any]] | None = None,
            peers: list[dict[str, float | None]] | None = None, rs_pct: float | None = None, results_in_sessions: int | None = None,
            event_feed_stale: bool = False, held: bool = False, governance_since: date | None = None, pledge_note: str | None = None,
-           cfg: V5Config = CFG) -> dict[str, Any]:
+           governance_note: str | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
     price = None if daily is None or len(daily) == 0 else float(daily["close"].iloc[-1])
     lt = long_term(annual, kind=kind, price=price, shares=shares, as_of=as_of, pledge_pct=pledge_pct, pledge_history=pledge_history,
-                   governance_events=governance_events, peers=peers, governance_since=governance_since, pledge_note=pledge_note, cfg=cfg)
+                   governance_events=governance_events, peers=peers, governance_since=governance_since, pledge_note=pledge_note,
+                   governance_note=governance_note, cfg=cfg)
     if held and lt["decision"] == "avoid":
         lt.update(decision="review_exit", label=LABELS["review_exit"])
     if held and lt.get("sell_triggers") and lt["decision"] not in ("not_assessable",):
         lt.update(decision="review_exit", label=LABELS["review_exit"], why=(lt.get("sell_triggers") or [])[:2] + lt["why"][:2])
     lt_dec = "avoid" if lt.get("flags") or (lt["decision"] in ("avoid", "review_exit") and lt.get("quality") == "Weak") else lt["decision"]
+    matched = governance_note is None and governance_events is not None       # the stock's exchange filings are provably matched to it
     pos = positional(daily, rs_pct=rs_pct, bench=bench, quarters=quarters, long_term_decision=lt_dec, results_in_sessions=results_in_sessions, held=held,
-                     event_feed_stale=event_feed_stale, cfg=cfg)
-    sw = swing(daily, bench=bench, long_term_decision=lt_dec, results_in_sessions=results_in_sessions, event_feed_stale=event_feed_stale, held=held, cfg=cfg)
+                     event_feed_stale=event_feed_stale, filings_matched=matched, as_of=as_of, cfg=cfg)
+    sw = swing(daily, bench=bench, long_term_decision=lt_dec, results_in_sessions=results_in_sessions, event_feed_stale=event_feed_stale, held=held,
+               quarters=quarters, filings_matched=matched, as_of=as_of, cfg=cfg)
     hz = {"swing": sw, "positional": pos, "long_term": lt}
     return {"version": VERSION, "as_of": as_of.isoformat(), "horizons": hz, "headline": headline(hz)}
 
@@ -889,27 +962,43 @@ def pledge_state(snaps: Sequence[Any], today: date, cfg: V5Config = CFG) -> tupl
     return now, history, None
 
 
-def _governance(db: Any, instrument_id: Any, today: date, cfg: V5Config = CFG) -> tuple[list[dict[str, Any]] | None, date | None]:
-    """Governance events from this stock's stored NSE announcements, and the date from which the check is complete (None: not checked).
-    The announcements feed lists every company, so the period covered is the unbroken run of fetched feed windows up to today (a failed window
-    breaks it); within that period the stock must also have announcements linked to it, or its filings may not be matched to it."""
+_UNRESOLVED_CACHE: dict[tuple[date, date], tuple[set[str], set[str]]] = {}
+
+
+def _governance(db: Any, instrument: Any, today: date, cfg: V5Config = CFG) -> tuple[list[dict[str, Any]] | None, date | None, str | None]:
+    """Governance events from this stock's stored NSE announcements, the date from which the check is complete, and why it is not (None, None, reason).
+    The announcements feed lists every company, so the period covered is the unbroken run of fetched feed windows up to today (a failed window breaks
+    it). Within that period the stock's filings must be provably matched to it: its ISIN must be known (filings are matched by ISIN, so a renamed
+    company keeps its history), it must have filings linked to it, and no unmatched filing may carry its ISIN or, lacking an ISIN, its symbol."""
     from datetime import datetime, time, timezone
 
     from sqlalchemy import func, select
 
     from app.models import NewsItem
+    from app.services.isin_links import issuer_key, unresolved
     from app.services.nse_coverage import ANNOUNCEMENTS, covered_since
     since = covered_since(db, ANNOUNCEMENTS, today)
     if since is None:
-        return None, None
+        return None, None, "Auditor and regulator filings are not stored for a continuous recent period, so governance could not be checked."
+    key = issuer_key(getattr(instrument, "isin", None))
+    if key is None:
+        return None, None, "This stock's ISIN is not stored yet, so its exchange filings cannot be confirmed as matched to it and governance could not be checked."
     lo = datetime.combine(since, time.min, tzinfo=timezone.utc)
-    linked = db.scalar(select(func.count()).select_from(NewsItem).where(NewsItem.instrument_id == instrument_id, NewsItem.source == "nse", NewsItem.published_at >= lo))
+    linked = db.scalar(select(func.count()).select_from(NewsItem).where(NewsItem.instrument_id == instrument.id, NewsItem.source == "nse", NewsItem.published_at >= lo))
     if not linked:
-        return None, None
+        return None, None, "No exchange filings are matched to this stock, so its governance could not be checked."
+    ck = (today, since)
+    if ck not in _UNRESOLVED_CACHE:
+        if len(_UNRESOLVED_CACHE) > 8:
+            _UNRESOLVED_CACHE.clear()
+        _UNRESOLVED_CACHE[ck] = unresolved(db, lo)
+    keys, symbols = _UNRESOLVED_CACHE[ck]
+    if key in keys or (getattr(instrument, "symbol", "") or "").strip().upper() in symbols:
+        return None, None, "Some exchange filings that may belong to this stock could not be matched to it, so its governance could not be fully checked."
     start = datetime.combine(max(since, today - timedelta(days=365 * cfg.governance_years)), time.min, tzinfo=timezone.utc)
     rows = db.execute(select(NewsItem.headline, NewsItem.category, NewsItem.published_at).where(
-        NewsItem.instrument_id == instrument_id, NewsItem.source == "nse", NewsItem.published_at >= start)).all()
-    return governance_events_from((h, c, p.date()) for h, c, p in rows), since
+        NewsItem.instrument_id == instrument.id, NewsItem.source == "nse", NewsItem.published_at >= start)).all()
+    return governance_events_from((h, c, p.date()) for h, c, p in rows), since, None
 
 
 def build_section(db: Any, instrument: Any, sections: dict[str, Any], frame: Any, bench: Any, today: date) -> dict[str, Any]:
@@ -945,10 +1034,10 @@ def build_section(db: Any, instrument: Any, sections: dict[str, Any], frame: Any
         if g.get("key") == "relative_strength" and g.get("percentile") is not None:
             rs = float(g["percentile"])
     feed = (sections.get("gates_v2") or {}).get("event_feed") or {}
-    gov, gov_since = _governance(db, instrument.id, today)
+    gov, gov_since, gov_note = _governance(db, instrument, today)
     return assess(annual=annual, quarters=quarters, kind=kind, daily=frame, bench=bench, as_of=today, shares=shares,
                   pledge_pct=pledge_now, pledge_history=pledges[-4:], pledge_note=pledge_note, governance_events=gov, governance_since=gov_since,
-                  peers=_industry_peers(db, industry, kind, instrument.id, today), rs_pct=rs,
+                  governance_note=gov_note, peers=_industry_peers(db, industry, kind, instrument.id, today), rs_pct=rs,
                   results_in_sessions=_results_in_sessions(db, instrument.id, today, max(CFG.pos_results_sessions, CFG.swing_results_sessions)), event_feed_stale=bool(feed.get("stale")))
 
 

@@ -60,7 +60,8 @@ for h in [x.strip() for x in a.horizons.split(",") if x.strip()]:
     rows = rx.cross_rank(rows, ["sue", "rev_yoy", "ep", "event_score"])
     cover = {c: round(float(rows[c].notna().mean()) * 100, 1) for c in ("sue", "rev_yoy", "ep", "event_score")}
     say(f"\n{h}: {len(rows):,} rows with a known outcome, {rows['d'].min().date()} .. {rows['d'].max().date()}; share of rows with each input (%): {cover}")
-    base = None
+    base = prev = None
+    pct = lambda v: None if v is None else round(v * 100, 2)  # noqa: E731
     for name, cols, kind, seeds, neutral in rx.steps(rows):
         s = rx.walk_forward(rows, h, cols, kind, seeds, neutral)
         if base is None:
@@ -68,13 +69,22 @@ for h in [x.strip() for x in a.horizons.split(",") if x.strip()]:
             verdict = "baseline"
         else:
             verdict = "PASSES" if rx.passes(s, base) else "below the bar"
-        pct = lambda v: None if v is None else round(v * 100, 2)  # noqa: E731
-        years = "  ".join(f"{y}: IC {v['ic']:+.3f} top vs median {v['top_excess'] * 100:+.2f}%/trade, top fifth {pct(v['top_return'])}% in the year, "
-                          f"vs median {pct(v['excess_total'])}%" for y, v in s["years"].items())
+            better = prev is not None and all(s.get(k) is not None and prev.get(k) is not None for k in ("ic", "top_excess")) \
+                and s["ic"] > prev["ic"] and s["top_excess"] > prev["top_excess"]
+            verdict += ", adds over the step before" if better else ", adds nothing over the step before"
+        prev = s
+        years = "  ".join(f"{y}: IC {v['ic']:+.3f} top vs median {v['top_excess'] * 100:+.2f}%/trade, top fifth {pct(v['top_return'])}% vs median stock "
+                          f"{pct(v['median_return'])}% in the year ({pct(v['excess_total'])}% ahead)" for y, v in s["years"].items())
         say(f"  {name:40s} IC {s['ic']}  t {s['t']}  top fifth vs median after costs {pct(s['top_excess'])}%/trade  "
             f"top minus bottom {pct(s['spread'])}%  turnover {None if s['turnover'] is None else round(s['turnover'] * 100)}%  "
-            f"worst fall {pct(s['drawdown'])}% (vs median {pct(s['excess_drawdown'])}%)  [{verdict}]")
+            f"ahead of the median stock overall {pct(s['excess_total'])}%  worst fall {pct(s['drawdown'])}% (against the median stock "
+            f"{pct(s['excess_drawdown'])}%)  [{verdict}]")
         say(f"      {years}")
-say(f"\ndone. Trades enter at the next session's close; costs {rx.COST * 100:.2f}% round trip incl. slippage. The bar: rank correlation >= "
-    f"{rx.PASS['min_ic']}, t >= {rx.PASS['min_t']}, positive and top fifth ahead of the median after costs in every test year, and better than the "
-    "straight-line baseline on rank correlation, top-fifth excess and top-minus-bottom spread. Nothing in the app changes either way.")
+P = rx.PASS
+say(f"\ndone. Trades enter at the next session's close; costs {rx.COST * 100:.2f}% round trip incl. slippage; returns are compounded over one "
+    f"non-overlapping holding at a time. The bar (fails if any figure is missing): rank correlation >= {P['min_ic']}, t >= {P['min_t']}, at least "
+    f"{P['min_years']} test years, every test year positive on rank correlation, per-trade excess and compounded excess, worst fall against the median "
+    f"stock at most {P['max_excess_drawdown'] * 100:.0f}%, and better than the straight-line baseline on rank correlation, top-fifth excess and "
+    f"top-minus-bottom spread, with the fall against the median at most {P['max_drawdown_vs_baseline'] * 100:.0f} points and turnover at most "
+    f"{P['max_turnover_vs_baseline'] * 100:.0f} points above the baseline's. Stocks that left before their bars were stored are missing, so results "
+    "lean optimistic. Nothing in the app changes either way.")

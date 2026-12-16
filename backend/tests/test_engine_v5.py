@@ -102,7 +102,12 @@ def test_yearly_and_quarterly_comparisons_never_mix_statement_bases():
          {"period_end": date(2026, 6, 30), "basis": "standalone", "revenue": 12.0, "pat": 2.0}]
     assert v5.quarterly_growth(q)["comparisons"] == 0
     q[1]["basis"] = "consolidated"
-    assert v5.quarterly_growth(q) == {"comparisons": 1, "revenue_up": 1, "profit_up": 1}
+    assert v5.quarterly_growth(q)["comparisons"] == 0          # not four consecutive quarters: nothing compared
+    q4 = [{"period_end": d, "basis": "consolidated", "revenue": 10.0 + i, "pat": None if i == 7 else 1.0 + i}
+          for i, d in enumerate([date(2025, 3, 31), date(2025, 6, 30), date(2025, 9, 30), date(2025, 12, 31),
+                                 date(2026, 3, 31), date(2026, 6, 30), date(2026, 9, 30), date(2026, 12, 31)])]
+    got = v5.quarterly_growth(q4)
+    assert got["revenue_comparisons"] == 4 and got["profit_comparisons"] == 3 and got["comparisons"] == 3   # a missing profit is unknown, not a fall
 
 
 def test_industry_peers_replace_fixed_anchors_when_there_are_enough():
@@ -329,7 +334,7 @@ def test_governance_counts_only_the_unbroken_run_of_fetched_feed_windows():
             inst = Instrument(symbol="AAA", display_name="AAA", asset_class="equity", venue="NSE", currency="INR", country="IN", timezone="Asia/Kolkata", created_at=now)
             db.add(inst)
             db.commit()
-            assert v5._governance(db, inst.id, AS_OF) == (None, None)                    # nothing fetched: unknown
+            assert v5._governance(db, inst, AS_OF)[:2] == (None, None)                   # nothing fetched: unknown
             start = date(2024, 1, 1)
             day = start
             while day <= AS_OF:
@@ -338,12 +343,20 @@ def test_governance_counts_only_the_unbroken_run_of_fetched_feed_windows():
                 day = end + timedelta(days=1)
             assert covered_since(db, ANNOUNCEMENTS, AS_OF) > date(2025, 5, 1)             # the failed week breaks the run
             assert len(open_gaps(db, ANNOUNCEMENTS, start, AS_OF)) == 1
-            assert v5._governance(db, inst.id, AS_OF) == (None, None)                    # covered, but nothing linked to this stock: unknown
+            assert "ISIN" in v5._governance(db, inst, AS_OF)[2]                          # ISIN not known: filings can't be confirmed as matched
+            inst.isin = "INE000A01011"
+            db.commit()
+            assert v5._governance(db, inst, AS_OF)[:2] == (None, None)                   # covered, but nothing linked to this stock: unknown
             db.add(NewsItem(external_id="nse:x", source="nse", instrument_id=inst.id, published_at=now - timedelta(days=30), retrieved_at=now,
                             category="Change in Auditors", headline="Resignation of Statutory Auditors", raw_payload={}))
             db.commit()
-            ev, since = v5._governance(db, inst.id, AS_OF)
-            assert since > date(2025, 5, 1) and [e["kind"] for e in ev] == ["auditor_resignation"]
+            ev, since, note = v5._governance(db, inst, AS_OF)
+            assert since > date(2025, 5, 1) and [e["kind"] for e in ev] == ["auditor_resignation"] and note is None
+            db.add(NewsItem(external_id="nse:y", source="nse", isin="INE000A01029", published_at=now - timedelta(days=3), retrieved_at=now,
+                            category="Updates", headline="Unmatched filing", raw_payload={}))
+            db.commit()
+            v5._UNRESOLVED_CACHE.clear()
+            assert "could not be matched" in v5._governance(db, inst, AS_OF)[2]          # an unmatched filing with its issuer key: unknown
             record_window(db, ANNOUNCEMENTS, date(2025, 4, 28), date(2025, 5, 14), ok=True)  # a later fetch of the failed dates closes the gap
             assert covered_since(db, ANNOUNCEMENTS, AS_OF) == start and open_gaps(db, ANNOUNCEMENTS, start, AS_OF) == []
     finally:

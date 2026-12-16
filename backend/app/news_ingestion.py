@@ -16,12 +16,13 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models import Instrument, InstrumentProviderIdentifier, MarketBar, NewsIngestionFailure, NewsItem, NewsSourcePoll, WatchlistInstrument
 from app.services.source_registry import _reserve_host_request
+from app.services.isin_links import payload_isin
 from app.services.nse_coverage import ANNOUNCEMENTS, record_window
 
 logger = logging.getLogger(__name__)
@@ -51,13 +52,29 @@ def _story_key(headline: str, published: datetime) -> str:
     return hashlib.sha256(f"{day}:{normalized}".encode()).hexdigest()
 
 
-def _resolve_nse_instrument(db: Session, symbol: str | None) -> Instrument | None:
+def _resolve_nse_instrument(db: Session, symbol: str | None, isin: str | None = None) -> Instrument | None:
+    """The one NSE instrument this filing belongs to: by the filing's ISIN (issuer key, so a renamed or split company still matches), else by symbol.
+    A symbol match is refused when both ISINs are known and differ (a reused symbol). Ambiguous matches stay unlinked."""
+    from app.services.isin_links import issuer_key, key_bounds
+    key = issuer_key(isin)
+    if key:
+        lo, hi = key_bounds(key)
+        by_isin = db.scalars(select(Instrument).where(Instrument.venue == "NSE", Instrument.isin >= lo, Instrument.isin <= hi)).all()
+        by_isin = [i for i in by_isin if issuer_key(i.isin) == key]
+        if len(by_isin) == 1:
+            return by_isin[0]
+        if len(by_isin) > 1:
+            return None
     if not symbol:
         return None
     matches = db.scalars(select(Instrument).where(
         func.upper(Instrument.symbol) == symbol.upper(), Instrument.venue == "NSE"
     )).all()
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) != 1:
+        return None
+    if key and matches[0].isin and issuer_key(matches[0].isin) != key:
+        return None
+    return matches[0]
 
 
 def _parse_rss(body: bytes, *, source: str) -> list[dict[str, Any]]:
@@ -171,13 +188,13 @@ def _external_id(source: str, value: Any, payload: dict) -> str:
 
 def _store(db: Session, *, source: str, external_id: str, payload: dict, published: datetime,
            headline: str, symbol: str | None, url: str | None = None, publisher: str | None = None,
-           category: str | None = None, body: str | None = None) -> int:
-    instrument = _resolve_nse_instrument(db, symbol)
+           category: str | None = None, body: str | None = None, isin: str | None = None) -> int:
+    instrument = _resolve_nse_instrument(db, symbol, isin)
     payload = {**payload, "story_key": _story_key(headline, published),
                "full_text_status": "unavailable", "body_kind": "feed_description" if body else None}
     stmt = insert(NewsItem).values(
         external_id=external_id, source=source, source_url=url, instrument_id=instrument.id if instrument else None,
-        symbol_raw=symbol, published_at=published, retrieved_at=datetime.now(timezone.utc), publisher=publisher,
+        symbol_raw=symbol, isin=isin, published_at=published, retrieved_at=datetime.now(timezone.utc), publisher=publisher,
         category=category, headline=headline[:1000], body=body, raw_payload=payload,
     ).on_conflict_do_nothing(index_elements=["source", "external_id"])
     result = db.execute(stmt.returning(NewsItem.id))
@@ -200,21 +217,44 @@ def _in_source_cooldown(db: Session, source: str, now: datetime) -> bool:
 
 
 def _link_nse_news(db: Session) -> None:
-    """Attach NSE items to the one NSE instrument with that symbol. Resolved once per symbol: the former correlated subquery scanned the
-    instruments table for every unmapped item (13 s per run on the VM)."""
-    waiting = (NewsItem.source == "nse", NewsItem.instrument_id.is_(None), NewsItem.symbol_raw.is_not(None))
+    """Attach unlinked NSE filings to their company: first by the filing's ISIN (issuer key, so filings made under an old symbol or before a split still
+    match), then by symbol for filings whose ISIN matched no instrument, refusing a symbol whose instrument has a different known ISIN. Resolved once per
+    ISIN and per symbol (the former correlated subquery scanned the instruments table for every unmapped item: 13 s per run on the VM). An ambiguous
+    match stays unlinked."""
+    from app.services.isin_links import issuer_key, key_bounds
+    waiting = (NewsItem.source == "nse", NewsItem.instrument_id.is_(None))
+    isins = [i for i in db.scalars(select(NewsItem.isin).where(*waiting, NewsItem.isin.is_not(None)).distinct())]
+    if isins:
+        by_key: dict[str, list[Any]] = {}
+        for iid, isin in db.execute(select(Instrument.id, Instrument.isin).where(Instrument.venue == "NSE", Instrument.isin.is_not(None))):
+            by_key.setdefault(issuer_key(isin), []).append(iid)
+        groups: dict[str, list[str]] = {}
+        for isin in isins:
+            groups.setdefault(issuer_key(isin), []).append(isin)
+        for key, members in groups.items():
+            ids = by_key.get(key) or []
+            if len(ids) == 1:
+                db.execute(update(NewsItem).where(*waiting, NewsItem.isin.in_(members)).values(instrument_id=ids[0]))
+        db.commit()
     wanted: dict[str, list[str]] = {}
-    for raw in db.scalars(select(NewsItem.symbol_raw).where(*waiting).distinct()):
+    for raw in db.scalars(select(NewsItem.symbol_raw).where(*waiting, NewsItem.symbol_raw.is_not(None)).distinct()):
         wanted.setdefault(raw.upper(), []).append(raw)
     if not wanted:
         return
-    found: dict[str, list[Any]] = {}
-    for instrument_id, symbol in db.execute(select(Instrument.id, Instrument.symbol).where(
+    found: dict[str, list[tuple[Any, str | None]]] = {}
+    for instrument_id, symbol, isin in db.execute(select(Instrument.id, Instrument.symbol, Instrument.isin).where(
             Instrument.venue == "NSE", func.upper(Instrument.symbol).in_(list(wanted)))):
-        found.setdefault(symbol.upper(), []).append(instrument_id)
-    for symbol, ids in found.items():
-        if len(ids) == 1:          # an ambiguous symbol stays unlinked
-            db.execute(update(NewsItem).where(*waiting, NewsItem.symbol_raw.in_(wanted[symbol])).values(instrument_id=ids[0]))
+        found.setdefault(symbol.upper(), []).append((instrument_id, isin))
+    for symbol, matches in found.items():
+        if len(matches) != 1:          # an ambiguous symbol stays unlinked
+            continue
+        iid, isin = matches[0]
+        cond = [*waiting, NewsItem.symbol_raw.in_(wanted[symbol])]
+        key = issuer_key(isin)
+        if key:                        # the instrument's ISIN is known: only filings without an ISIN, or with the same issuer, take the symbol match
+            lo, hi = key_bounds(key)
+            cond.append(or_(NewsItem.isin.is_(None), and_(NewsItem.isin >= lo, NewsItem.isin <= hi)))
+        db.execute(update(NewsItem).where(*cond).values(instrument_id=iid))
     db.commit()
 
 
@@ -259,7 +299,8 @@ def ingest(db: Session, filings_days: int = 30, news_days: int = 2) -> dict[str,
                         continue
                     eid = _external_id("nse:" + endpoint, data.get(id_key), data)
                     inserted = _store(db, source="nse", external_id=eid, payload=data, published=stamp,
-                        headline=str(headline), symbol=symbol, url=data.get("attchmntFile") or data.get("xbrl"), category=str(data.get(category_key) or endpoint))
+                        headline=str(headline), symbol=symbol, url=data.get("attchmntFile") or data.get("xbrl"), category=str(data.get(category_key) or endpoint),
+                        isin=payload_isin(data))
                     counts["nse"] += inserted
                     duplicates["nse"] += int(not inserted)
                 db.commit()

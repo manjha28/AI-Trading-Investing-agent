@@ -14,8 +14,8 @@ def _fund(basis_switch=False):
     for k in range(12):
         pe = pd.Timestamp(2022, 3, 31) + pd.offsets.QuarterEnd(k)
         rows.append({"instrument_id": "A", "period_end": pe.date(), "filed_on": (pe + pd.Timedelta(days=40)).date(),
-                     "basis": "standalone" if basis_switch and k == 11 else "consolidated", "revenue": 100.0 + 5 * k, "net_income": 10.0 + k + (k % 2),
-                     "eps": 1.0 + 0.1 * k + 0.05 * (k % 2)})
+                     "basis": "standalone" if basis_switch and k == 11 else "consolidated", "revenue": 100.0 + 5 * k, "net_income": 10.0 + k + (k % 3),
+                     "eps": 1.0 + 0.1 * k + 0.05 * (k % 3)})
     return pd.DataFrame(rows)
 
 
@@ -86,9 +86,10 @@ def _panel(signal: float, years=5, n_stocks=60, seed=3):
 def test_walk_forward_finds_a_planted_signal_and_rejects_noise(kind):
     pytest.importorskip("sklearn")
     strong = rx.walk_forward(_panel(3.0), "swing", ["x_pct", "noise_pct"], kind)
-    assert strong["ic"] > 0.1 and min(strong["years"]) >= 2022 and rx.passes(strong)
+    assert strong["ic"] > 0.1 and min(strong["years"]) >= 2022 and rx.meets_bar(strong)
+    assert not rx.passes(strong, None)                   # no baseline to beat: fails closed
     noise = rx.walk_forward(_panel(0.0), "swing", ["x_pct", "noise_pct"], kind)
-    assert not rx.passes(noise)
+    assert not rx.meets_bar(noise)
 
 
 def test_training_never_sees_an_outcome_from_the_test_year():
@@ -141,12 +142,65 @@ def test_trades_enter_at_the_next_sessions_close():
     assert first["fwd_ret"] == pytest.approx((101.0 + n) / 101.0 - 1.0)
 
 
+def _card(**kw):
+    years = {y: {"ic": 0.05, "top_excess": 0.004, "excess_total": 0.05} for y in (2023, 2024, 2025)}
+    return {"ic": 0.05, "t": 3.2, "top_excess": 0.004, "spread": 0.006, "turnover": 0.5, "excess_drawdown": 0.10, "excess_total": 0.16, "years": years} | kw
+
+
 def test_the_bar_needs_the_money_to_beat_the_baseline_too():
-    years = {y: {"ic": 0.05, "top_excess": 0.004} for y in (2023, 2024, 2025)}
-    model = {"ic": 0.05, "t": 3.0, "top_excess": 0.004, "spread": 0.006, "years": years}
-    assert rx.passes(model, {"ic": 0.03, "top_excess": 0.003, "spread": 0.005})
-    assert not rx.passes(model, {"ic": 0.03, "top_excess": 0.005, "spread": 0.005})     # better ranking, but the baseline's top fifth earned more
-    assert not rx.passes(model, {"ic": 0.03, "top_excess": 0.003, "spread": 0.007})
+    model = _card()
+    base = {"ic": 0.03, "top_excess": 0.003, "spread": 0.005, "turnover": 0.45, "excess_drawdown": 0.08}
+    assert rx.passes(model, base)
+    assert not rx.passes(model, base | {"top_excess": 0.005})       # better ranking, but the baseline's top fifth earned more
+    assert not rx.passes(model, base | {"spread": 0.007})
+    # a zero baseline is a number to beat, not a missing one
+    assert rx.passes(model, base | {"top_excess": 0.0}) and not rx.passes(model | {"top_excess": -0.001}, base | {"top_excess": 0.0})
+
+
+def test_the_bar_fails_closed_and_limits_the_fall_and_the_trading():
+    base = {"ic": 0.03, "top_excess": 0.003, "spread": 0.005, "turnover": 0.45, "excess_drawdown": 0.08}
+    assert not rx.passes(_card(), None) and not rx.passes(_card(), base | {"ic": None}) and not rx.passes(_card(), base | {"turnover": None})
+    assert not rx.passes(_card(turnover=None), base) and not rx.passes(_card(excess_drawdown=None), base)
+    assert not rx.passes(_card(t=2.5), base)                           # t below 3: several models are tried on the same data
+    assert not rx.passes(_card(excess_drawdown=0.35), base | {"excess_drawdown": 0.34})     # deeper than the absolute limit
+    assert not rx.passes(_card(excess_drawdown=0.20), base)            # 12 points deeper than the baseline's fall
+    assert not rx.passes(_card(turnover=0.70), base)                   # far more trading than the baseline
+    two = _card(years={y: {"ic": 0.05, "top_excess": 0.004, "excess_total": 0.05} for y in (2024, 2025)})
+    assert not rx.passes(two, base)                                    # too few test years
+    bad_year = _card(years={**_card()["years"], 2025: {"ic": 0.05, "top_excess": 0.004, "excess_total": -0.01}})
+    assert not rx.passes(bad_year, base)                               # behind the median stock once compounded in one year
+    missing = _card(years={**_card()["years"], 2025: {"ic": 0.05, "top_excess": None, "excess_total": 0.05}})
+    assert not rx.passes(missing, base)
+
+
+def test_excess_and_the_worst_fall_are_compounded_against_the_median_stock():
+    top, med = [0.10, -0.10, 0.10, -0.10], [0.05, 0.05, -0.05, 0.05]
+    days = pd.DataFrame({"d": pd.to_datetime(["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"]), "ic": [0.1, 0.2, 0.1, 0.2], "top_ret": top,
+                         "med_ret": med, "top_excess": 0.0, "spread": 0.0, "top_set": [frozenset({"A"})] * 4})
+    s = rx.summarise(days.assign(d=days["d"]), "swing") if round(rx.w.HORIZON_DAYS["swing"] / rx.w.SAMPLE_EVERY["swing"]) == 3 else None
+    rel = np.cumprod(1 + np.array(top)) / np.cumprod(1 + np.array(med))
+    curve = rx._curve(pd.Series(top)) / rx._curve(pd.Series(med))
+    assert curve.iloc[-1] - 1.0 == pytest.approx(rel[-1] - 1.0)
+    assert rx._drawdown(curve) == pytest.approx(float(np.max(1.0 - rel / np.maximum.accumulate(rel))))
+    assert rel[-1] - 1.0 != pytest.approx(sum(np.array(top) - np.array(med)))           # compounded, not a simple sum
+    if s is not None:                                                                   # every third test day is one holding: days 1 and 4
+        r2 = (1.10 * 0.90) / (1.05 * 1.05)
+        assert s["excess_total"] == pytest.approx(r2 - 1.0, abs=1e-4) and s["years"][2024]["excess_total"] == pytest.approx(r2 - 1.0, abs=1e-4)
+
+
+def test_a_surprise_uses_only_quarters_filed_by_its_own_filing_date():
+    f = _fund()
+    late = (pd.Timestamp(f.loc[f.index[11], "filed_on"]) + pd.Timedelta(days=30)).date()
+    f.loc[f.index[7], "filed_on"] = late                 # quarter 7 (the year-ago of quarter 11) restated after quarter 11 was filed
+    got = rx.result_rows(f)
+    assert pd.isna(got["rev_yoy"].iloc[11]) and pd.isna(got["eps_ttm"].iloc[8:11]).all()
+    assert got["rev_yoy"].iloc[10] == pytest.approx((100.0 + 50) / (100.0 + 30) - 1.0)
+
+
+def test_a_surprise_is_unknown_when_past_changes_do_not_vary():
+    f = _fund()
+    f["net_income"], f["eps"] = 10.0 + np.arange(12), np.nan             # the same change every year: no spread to judge a surprise by
+    assert rx.result_rows(f)["sue"].isna().all()
 
 
 def test_scorecard_reports_turnover_and_the_worst_fall():

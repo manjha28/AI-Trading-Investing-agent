@@ -1,7 +1,7 @@
 """Ranking experiment: does a tree model that ranks stocks against each other beat simple rules on the server's own stored data?
 
 Offline research only. Nothing here is read by the app, the verdict engines or the call book; the script that runs it (scripts/ranking_experiment.py)
-reads the database and prints a scorecard. A model is worth wiring in only when it passes ``passes`` on every test year.
+reads the database and prints a scorecard. A model is worth wiring in only when ``passes`` says so against the straight-line baseline.
 
 Inputs, all point in time (a value is used only from the session after it was public):
 - price features: the wider model's ranked features (engine_v4_wide.ranked_features)
@@ -22,7 +22,7 @@ import pandas as pd
 
 from app.services import engine_v4_wide as w
 
-VERSION = "ranking-exp-0.2.0"
+VERSION = "ranking-exp-0.3.0"
 HORIZONS = ("swing", "positional")
 SLIPPAGE = 0.001                               # per side: the fill is assumed this much worse than the session's close
 COST = w.COST + 2 * SLIPPAGE                   # round trip with slippage, as a fraction of the price
@@ -38,7 +38,8 @@ EVENT_LOOKBACK = {"swing": 10, "positional": 30}
 NEUTRAL_COLUMNS = ("mom_12_1_pct", "vol_63d_pct")
 NEUTRAL_SHARE = 0.5
 SEEDS = (0, 1, 2)
-PASS = {"min_ic": 0.02, "min_t": 2.0}
+# the bar a model must clear before it may be wired in; t of 3 rather than 2 because several models are tried on the same data
+PASS = {"min_ic": 0.02, "min_t": 3.0, "min_years": 3, "max_excess_drawdown": 0.30, "max_drawdown_vs_baseline": 0.05, "max_turnover_vs_baseline": 0.10}
 
 PRICE_COLUMNS = list(w.RANKED) + list(w.REGIME)
 RESULT_COLUMNS = ["sue_pct", "rev_yoy_pct", "ep_pct", "days_since_result"]
@@ -47,7 +48,8 @@ EVENT_COLUMNS = ["event_score_pct", "event_count"]
 
 # ───────────────────────── quarterly results ─────────────────────────
 def result_rows(fund: pd.DataFrame) -> pd.DataFrame:
-    """Per filed quarter: the surprise, sales growth and trailing EPS, known from the session after filing.
+    """Per filed quarter: the surprise, sales growth and trailing EPS, known from the session after filing. Point in time: a quarter's figures use only
+    quarters filed on or before its own filing date (a year-ago quarter or a surprise history filed later, such as a restatement, is not used).
     fund columns: instrument_id, period_end, filed_on, basis, revenue, net_income, eps (quarterly rows only)."""
     cols = ["instrument_id", "known_from", "sue", "rev_yoy", "eps_ttm"]
     if fund.empty:
@@ -60,13 +62,14 @@ def result_rows(fund: pd.DataFrame) -> pd.DataFrame:
     out: list[dict[str, Any]] = []
     for iid, g in f.sort_values(["instrument_id", "period_end"]).groupby("instrument_id", sort=False):
         g = g.reset_index(drop=True)
-        changes: dict[tuple[str, str], list[float]] = {}     # earlier year-on-year changes, oldest first, kept apart per statement basis and measure
+        # earlier year-on-year changes per (statement basis, measure): (date the change became known, change), so a surprise only uses changes known by then
+        changes: dict[tuple[str, str], list[tuple[pd.Timestamp, float]]] = {}
         for k in range(len(g)):
             r = g.iloc[k]
             sue = rev_yoy = eps_ttm = None
             if r["basis"] is not None and pd.notna(r["basis"]):
-                # the basis is chosen first (this quarter's); every comparison and the trailing sum use only quarters on that basis
-                same = g[(g["basis"] == r["basis"]) & (g["period_end"] <= r["period_end"])]
+                # the basis is chosen first (this quarter's); every comparison and the trailing sum use only quarters on that basis, filed by this filing
+                same = g[(g["basis"] == r["basis"]) & (g["period_end"] <= r["period_end"]) & (g["filed_on"] <= r["filed_on"])]
                 prev = same[(r["period_end"] - same["period_end"]).between(pd.Timedelta(days=350), pd.Timedelta(days=380))]
                 if len(prev):
                     p = prev.iloc[-1]
@@ -74,11 +77,13 @@ def result_rows(fund: pd.DataFrame) -> pd.DataFrame:
                     now_e, then_e = r[measure], p[measure]
                     if pd.notna(now_e) and pd.notna(then_e):
                         change = float(now_e - then_e)
-                        hist = changes.setdefault((str(r["basis"]), measure), [])[-SUE_HISTORY:]
+                        key = (str(r["basis"]), measure)
+                        hist = [c for known, c in changes.get(key, []) if known <= r["filed_on"]][-SUE_HISTORY:]
                         if len(hist) >= SUE_MIN_HISTORY:
                             sd = float(np.std(hist, ddof=1))
-                            sue = change / sd if sd > 0 else None
-                        changes[(str(r["basis"]), measure)].append(change)
+                            # changes that barely vary (rounding noise) give no spread to judge a surprise by
+                            sue = change / sd if sd > 1e-9 * max(1.0, abs(float(np.mean(hist)))) else None
+                        changes.setdefault(key, []).append((max(r["filed_on"], p["filed_on"]), change))
                     if pd.notna(r["revenue"]) and pd.notna(p["revenue"]) and p["revenue"] > 0:
                         rev_yoy = float(r["revenue"] / p["revenue"] - 1.0)
                 last4 = same.tail(4)
@@ -291,26 +296,31 @@ def day_scores(rows: pd.DataFrame, pred: np.ndarray) -> pd.DataFrame:
         q = g["p"].rank(pct=True)
         top, bot = g.loc[q > 1 - TOP, "r"], g.loc[q <= TOP, "r"]
         med = g["r"].median()
-        out.append({"d": d, "ic": ic, "top_ret": top.mean() - COST, "top_excess": top.mean() - med - COST, "spread": top.mean() - bot.mean() - 2 * COST,
-                    "top_set": frozenset(g.loc[q > 1 - TOP, "s"])})
+        out.append({"d": d, "ic": ic, "top_ret": top.mean() - COST, "med_ret": med, "top_excess": top.mean() - med - COST,
+                    "spread": top.mean() - bot.mean() - 2 * COST, "top_set": frozenset(g.loc[q > 1 - TOP, "s"])})
     return pd.DataFrame(out, columns=DAY_COLUMNS)
 
 
-DAY_COLUMNS = ["d", "ic", "top_ret", "top_excess", "spread", "top_set"]
+DAY_COLUMNS = ["d", "ic", "top_ret", "med_ret", "top_excess", "spread", "top_set"]
 
 
-def _drawdown(series: pd.Series) -> float | None:
-    """Worst fall of the compounded curve from its previous high, as a fraction (0.25 = a 25% fall)."""
-    if series.empty:
+def _curve(returns: pd.Series) -> pd.Series:
+    return (1.0 + returns.astype(float)).cumprod()
+
+
+def _drawdown(curve: pd.Series) -> float | None:
+    """Worst fall of a money curve from its previous high, as a fraction (0.25 = a 25% fall)."""
+    if curve.empty:
         return None
-    curve = (1.0 + series.astype(float)).cumprod()
     return float((1.0 - curve / curve.cummax()).max())
 
 
 def summarise(days: pd.DataFrame, horizon: str) -> dict[str, Any]:
-    """Overall and per-year scores. The t-value, turnover, drawdown and yearly totals use test days a horizon apart (one non-overlapping holding each),
-    so overlapping outcomes don't count twice."""
-    empty = {"days": 0, "ic": None, "t": None, "top_excess": None, "spread": None, "turnover": None, "drawdown": None, "excess_drawdown": None, "years": {}}
+    """Overall and per-year scores. The t-value, turnover, money curves and yearly totals use test days a horizon apart (one non-overlapping holding each),
+    so overlapping outcomes don't count twice. Money is compounded: the top fifth's curve (after costs) and the median stock's curve; the relative curve
+    is one over the other, so 'excess' and its worst fall are what holding the top fifth instead of the median stock would have done to the money."""
+    empty = {"days": 0, "ic": None, "t": None, "top_excess": None, "spread": None, "turnover": None, "drawdown": None, "excess_drawdown": None,
+             "excess_total": None, "years": {}}
     if days.empty:
         return empty
     days = days.sort_values("d").reset_index(drop=True)
@@ -319,32 +329,50 @@ def summarise(days: pd.DataFrame, horizon: str) -> dict[str, Any]:
     apart = held["ic"].dropna()
     t = float(apart.mean() / apart.std(ddof=1) * np.sqrt(len(apart))) if len(apart) > 2 and apart.std(ddof=1) > 0 else None
     turns = [1.0 - len(a & b) / len(b) for a, b in zip(held["top_set"].iloc[:-1], held["top_set"].iloc[1:]) if len(b)]
+    strat, bench = _curve(held["top_ret"]), _curve(held["med_ret"])
+    rel = strat / bench
     years = {}
     for y, g in days.groupby(days["d"].dt.year):
         h = held[held["d"].dt.year == y]
+        if len(h):
+            sy, by = float((1.0 + h["top_ret"]).prod()), float((1.0 + h["med_ret"]).prod())
         years[int(y)] = {"ic": round(float(g["ic"].mean()), 4), "top_excess": round(float(g["top_excess"].mean()), 4), "days": int(len(g)),
-                         "top_return": round(float((1.0 + h["top_ret"]).prod() - 1.0), 4) if len(h) else None,
-                         "excess_total": round(float(h["top_excess"].sum()), 4) if len(h) else None}
+                         "top_return": round(sy - 1.0, 4) if len(h) else None, "median_return": round(by - 1.0, 4) if len(h) else None,
+                         "excess_total": round(sy / by - 1.0, 4) if len(h) else None}
     return {"days": int(len(days)), "ic": round(float(days["ic"].mean()), 4), "t": None if t is None else round(t, 2),
             "top_excess": round(float(days["top_excess"].mean()), 4), "spread": round(float(days["spread"].mean()), 4),
             "turnover": round(float(np.mean(turns)), 3) if turns else None,
-            "drawdown": None if (dd := _drawdown(held["top_ret"])) is None else round(dd, 4),
-            "excess_drawdown": None if (xd := _drawdown(held["top_excess"])) is None else round(xd, 4), "years": years}
+            "drawdown": None if (dd := _drawdown(strat)) is None else round(dd, 4),
+            "excess_drawdown": None if (xd := _drawdown(rel)) is None else round(xd, 4),
+            "excess_total": round(float(rel.iloc[-1]) - 1.0, 4), "years": years}
 
 
-def passes(s: dict[str, Any], baseline: dict[str, Any] | None = None) -> bool:
-    """The bar: enough rank correlation, clearly not chance, positive in every test year, the top fifth beats the median stock after costs and
-    slippage every year, and better than the simple baseline on the ranking AND on the money: the top fifth's excess and the top-minus-bottom spread."""
-    if not s.get("years") or s.get("ic") is None or s.get("t") is None:
+def meets_bar(s: dict[str, Any]) -> bool:
+    """The bar on its own, failing closed: every figure must be known. Rank correlation and its t-value (high enough to survive testing several models),
+    at least PASS['min_years'] test years, rank correlation, per-trade excess and the compounded excess positive in every test year, and the worst
+    fall of the top fifth against the median stock within PASS['max_excess_drawdown']."""
+    need = ("ic", "t", "top_excess", "spread", "turnover", "excess_drawdown", "excess_total")
+    if any(s.get(k) is None for k in need) or len(s.get("years") or {}) < PASS["min_years"]:
         return False
-    if s["ic"] < PASS["min_ic"] or s["t"] < PASS["min_t"]:
+    if s["ic"] < PASS["min_ic"] or s["t"] < PASS["min_t"] or s["excess_drawdown"] > PASS["max_excess_drawdown"]:
         return False
-    if any(v["ic"] <= 0 or v["top_excess"] <= 0 for v in s["years"].values()):
+    for v in s["years"].values():
+        if any(v.get(k) is None for k in ("ic", "top_excess", "excess_total")) or v["ic"] <= 0 or v["top_excess"] <= 0 or v["excess_total"] <= 0:
+            return False
+    return True
+
+
+def passes(s: dict[str, Any], baseline: dict[str, Any] | None) -> bool:
+    """A model passes only against a known baseline (no baseline, or any unknown baseline figure, fails): it meets the bar, beats the baseline on
+    rank correlation, top-fifth excess and top-minus-bottom spread, and does not buy that with a much deeper relative fall or much more trading."""
+    if baseline is None or not meets_bar(s):
         return False
-    if baseline is None or baseline.get("ic") is None:
-        return True
-    return (s["ic"] > baseline["ic"] and s["top_excess"] > (baseline.get("top_excess") or float("-inf"))
-            and s["spread"] > (baseline.get("spread") or float("-inf")))
+    b = {k: baseline.get(k) for k in ("ic", "top_excess", "spread", "excess_drawdown", "turnover")}
+    if any(v is None for v in b.values()):
+        return False
+    return (s["ic"] > b["ic"] and s["top_excess"] > b["top_excess"] and s["spread"] > b["spread"]
+            and s["excess_drawdown"] <= b["excess_drawdown"] + PASS["max_drawdown_vs_baseline"]
+            and s["turnover"] <= b["turnover"] + PASS["max_turnover_vs_baseline"])
 
 
 _PREDS: dict[tuple[Any, ...], np.ndarray] = {}
@@ -379,7 +407,8 @@ def walk_forward(rows: pd.DataFrame, horizon: str, cols: Sequence[str], kind: st
 
 
 def steps(rows: pd.DataFrame) -> list[tuple[str, list[str], str, Sequence[int], bool]]:
-    """The ladder compared on the same rows: each step is kept only if it beats the one before."""
+    """The ladder compared on the same rows. Each step is judged against the baseline (``passes``); the script also says whether a step added anything
+    over the step before it."""
     price = [c for c in PRICE_COLUMNS if c in rows]
     results = price + [c for c in RESULT_COLUMNS if c in rows]
     events = results + [c for c in EVENT_COLUMNS if c in rows]
