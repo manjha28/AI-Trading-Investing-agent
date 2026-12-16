@@ -350,6 +350,16 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     wider = wide_candidates(db, user_id, base_ids, v3_buy, current_cutoff)    # the rest of NSE/BSE: shown only when they have a buy signal (Ready, Set up waiting or On radar)
     universe = universe + wider
     last_closes = last_close_dates(db, [i.id for i in universe])
+    from app.models import InstrumentResearchRun
+    latest_attempt: dict[Any, datetime] = {}
+    universe_ids = [i.id for i in universe]
+    for offset in range(0, len(universe_ids), 1000):
+        for iid, started_at in db.execute(
+            select(InstrumentResearchRun.instrument_id, func.max(InstrumentResearchRun.started_at))
+            .where(InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.instrument_id.in_(universe_ids[offset:offset + 1000]))
+            .group_by(InstrumentResearchRun.instrument_id)
+        ):
+            latest_attempt[iid] = started_at
     from app.services import engine_v4_wide
     wide_ml = engine_v4_wide.score_universe(db, [i.id for i in universe])   # {} until the wider model has been trained on the server
     completed = last_completed_session(now)
@@ -363,7 +373,8 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         latest = research_pipeline.latest_brief(db, user_id, instrument.id)
         row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name, "venue": instrument.venue, "wider_market": instrument.id not in base_ids,
                                "held": instrument.symbol.upper() in held, "quantity": str(held[instrument.symbol.upper()]) if instrument.symbol.upper() in held else None,
-                               "held_text": (held_info.get(instrument.symbol.upper()) or {}).get("text"), "held_sources": (held_info.get(instrument.symbol.upper()) or {}).get("sources")}
+                               "held_text": (held_info.get(instrument.symbol.upper()) or {}).get("text"), "held_sources": (held_info.get(instrument.symbol.upper()) or {}).get("sources"),
+                               "research_attempted_at": latest_attempt[instrument.id].isoformat() if instrument.id in latest_attempt else None}
         ml = ml_by_instrument.get(instrument.id)
         row["ml_composite_score"] = float(ml.composite_score) if ml is not None and ml.composite_score is not None else None
         row["ml_rank"] = ml.rank if ml is not None else None

@@ -103,6 +103,8 @@ export function Multibagger({ onOpen }: { onOpen?: (symbol: string) => void }) {
   const columns: Column<Item>[] = useMemo(() => [
     { key: 'symbol', header: 'Stock', sticky: true, sortValue: (i) => i.symbol, render: (i) => <><strong>{i.symbol}</strong>{i.kind && i.kind !== 'default' ? <small className="ui-muted"> {i.kind.replace(/_/g, ' ')}</small> : null}</> },
     { key: 'class', header: 'Class', sortValue: (i) => orderOf(i.class), render: (i) => <Chip status={i.class} title={LONG[i.class]} /> },
+    { key: 'reasons', header: 'Reasons', render: (i) => <span title={i.reasons.join(' · ')}>{i.reasons.slice(0, 2).join(' · ') || 'See checks'}</span> },
+    { key: 'risks', header: 'Risks', sortValue: (i) => (i.fail_count ?? 0) + (i.unknown_count ?? 0), render: (i) => <span>{i.fail_count ? `${i.fail_count} failed` : 'No failed checks'}{i.unknown_count ? ` · ${i.unknown_count} unknown` : ''}</span> },
     ...(hasRank ? [{ key: 'rank', header: 'Rank', align: 'right' as const, sortValue: (i: Item) => i.rank, render: (i: Item) => i.rank ?? '—' }] : []),
     { key: 'price', header: 'Last close', align: 'right' as const, firstSort: 'asc', title: 'Latest stored daily close (₹)', sortValue: (i: Item) => (i.last_close == null ? null : Number(i.last_close)), render: (i: Item) => (i.last_close == null ? '—' : `₹${Number(i.last_close).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`) },
     ...SCORE_KEYS.map((k): Column<Item> => ({ key: k, header: k, firstSort: 'desc', title: { Q: 'Quality', G: 'Growth', V: 'Valuation', T: 'Timing', X: 'Cross-check' }[k], sortValue: (i) => i.scores[k], render: (i) => <ScoreBar value={i.scores[k]} label={k} naReason={NA_REASON} /> })),
@@ -171,7 +173,6 @@ function StockDetail({ symbol, onOpen }: { symbol: string; onOpen?: (symbol: str
       <div className="ui-row"><Chip status={d.class} />{d.timing === 'buy_zone' && <Chip tone="positive">Buy zone</Chip>}<span className="ui-muted">{d.checklist}</span></div>
       <p>{LONG[d.class] ?? d.class}</p>
       {d.reasons.length > 0 && <ul>{d.reasons.slice(0, 3).map((r) => <li key={r}>{r}</li>)}</ul>}
-      <div className="mb-scores">{SCORE_KEYS.map((k) => <div key={k}><span className="ui-muted">{{ Q: 'Quality', G: 'Growth', V: 'Valuation', T: 'Timing', X: 'Cross-check' }[k]}</span><ScoreBar value={d.scores[k]} label={k} naReason={NA_REASON} /></div>)}</div>
       {(['fail', 'unknown', 'pass'] as const).map((r) => group(r).length > 0 && (
         <details key={r} open={r !== 'pass'}><summary>{{ fail: 'Failed', unknown: 'Unknown', pass: 'Passed' }[r]} ({group(r).length})</summary>
           <ul className="mb-checks">{group(r).map((c) => <li key={c.id}><strong>{c.id.replace(/_/g, ' ')}</strong> <span className="ui-muted">{c.reason}</span></li>)}</ul></details>
@@ -180,6 +181,7 @@ function StockDetail({ symbol, onOpen }: { symbol: string; onOpen?: (symbol: str
         <div><h4>Verify</h4><p className="ui-muted">Storing these would change the class{d.class_if_unknown_checks_cleared?.class && d.class_if_unknown_checks_cleared.class !== d.class ? ` (it could reach ${toneLabel(d.class_if_unknown_checks_cleared.class)})` : ''}:</p>
           <ul>{unknown.map((c) => <li key={c.id}>{c.id.replace(/_/g, ' ')}</li>)}</ul></div>
       )}
+      <details><summary>Scoring detail</summary><div className="mb-scores">{SCORE_KEYS.map((k) => <div key={k}><span className="ui-muted">{{ Q: 'Quality', G: 'Growth', V: 'Valuation', T: 'Timing', X: 'Cross-check' }[k]}</span><ScoreBar value={d.scores[k]} label={k} naReason={NA_REASON} /></div>)}</div></details>
       {onOpen && <Button variant="primary" onClick={() => onOpen(symbol)}>Open research</Button>}
     </>
   );

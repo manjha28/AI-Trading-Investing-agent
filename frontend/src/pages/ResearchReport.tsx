@@ -5,7 +5,7 @@ import { formatMoney } from '../lib/formatMoney';
 import { CandleChart, sessionCloseForVenue } from '../components/CandleChart';
 import type {
   AiAnalysis, AiStatus, NewsHighlight, NewsHighlights, ShareholdingHistory, AiValuationView, Shareholding, Valuation, ValuationMetric, Brief, FundamentalPeriod, HorizonKey, Instrument, QualityItem,
-  SentimentEvent, SentimentHistoryPoint,
+  SentimentAggregate, SentimentEvent, SentimentHistoryPoint,
 } from './researchTypes';
 import { formatIST } from '../lib/formatIST';
 
@@ -86,7 +86,7 @@ function StatementsTable({ brief }: { brief: Brief }) {
 
 type HistoryBars = { bars: { timestamp: string; open: string; high: string; low: string; close: string; volume: string; source?: string }[] };
 
-function TechnicalChart({ instrument }: { instrument: Instrument }) {
+function TechnicalChart({ instrument, refreshKey }: { instrument: Instrument; refreshKey?: string }) {
   const [state, setState] = useState<{ status: 'loading' | 'ready' | 'error'; bars: HistoryBars['bars']; error?: string }>({ status: 'loading', bars: [] });
   useEffect(() => {
     let active = true;
@@ -98,7 +98,7 @@ function TechnicalChart({ instrument }: { instrument: Instrument }) {
       .then((result) => { if (active) setState({ status: 'ready', bars: result.bars }); })
       .catch((error: Error) => { if (active) setState({ status: 'error', bars: [], error: error.message }); });
     return () => { active = false; };
-  }, [instrument.id]);
+  }, [instrument.id, refreshKey]);
   if (state.status === 'loading') return <div className="rt-skeleton" aria-busy="true">Loading stored daily bars…</div>;
   if (state.status === 'error') return <p className="rt-empty" role="alert">Chart unavailable: {state.error}</p>;
   if (!state.bars.length) return <p className="rt-empty">No stored daily bars to chart. Use “Refresh data”.</p>;
@@ -116,6 +116,21 @@ function Sparkline({ points }: { points: SentimentHistoryPoint[] }) {
     <line x1="0" x2={w} y1={h / 2} y2={h / 2} className="rt-axis" />
     <polyline fill="none" strokeWidth="2" className="rt-line" points={data.map((p, i) => `${x(i)},${y(p.score)}`).join(' ')} />
   </svg>;
+}
+
+function InstrumentSentiment({ summary, history }: { summary: SentimentAggregate | null; history: SentimentHistoryPoint[] }) {
+  if (!summary || summary.status === 'not_analyzed' || summary.status === 'no_news_found' || summary.status === 'successful_empty') {
+    return <section className="rt-sec" aria-label="Company news sentiment"><h4>Company news sentiment</h4><p className="rt-empty">{summary?.status === 'no_news_found' ? 'No company news was found in the selected period.' : summary?.status === 'not_analyzed' ? 'Company news is available but has not been analyzed yet.' : 'No analyzed company sentiment is available for this stock.'}</p></section>;
+  }
+  return <section className="rt-sec" aria-label="Company news sentiment">
+    <h4>Company news sentiment · last {summary.coverage.period_days} days</h4>
+    {summary.status === 'source_unavailable' && <p className="rt-note">News sources are unavailable; no sentiment score is reported.</p>}
+    {summary.status === 'stale' || summary.freshness.is_stale ? <p className="rt-note">Analyzed news is stale; treat this context as uncertain.</p> : null}
+    <p><strong>{summary.sentiment?.toUpperCase() ?? 'Unavailable'}</strong>{summary.score !== null ? ` · ${summary.score > 0 ? '+' : ''}${summary.score.toFixed(3)} / 1.000` : ''} · {summary.event_count} events from {summary.article_count} articles · confidence {summary.confidence_score ?? '—'}/100</p>
+    {summary.freshness.latest_published_at && <small className="rt-note">Latest analyzed news {ist(summary.freshness.latest_published_at)}</small>}
+    {summary.contradictory_evidence && <p className="rt-conflict">Sources disagree on one or more events.</p>}
+    <Sparkline points={history} />
+  </section>;
 }
 
 function EventRow({ event }: { event: SentimentEvent }) {
@@ -401,8 +416,8 @@ function ShareholdingPanel({ shareholding, history }: { shareholding: Shareholdi
   </>;
 }
 
-export function ResearchBriefView({ brief, instrument, sentimentHistory = [] }: {
-  brief: Brief; instrument?: Instrument | null; horizon?: HorizonKey; onHorizon?: (h: HorizonKey) => void; sentimentHistory?: SentimentHistoryPoint[]; showAi?: boolean;
+export function ResearchBriefView({ brief, instrument, sentimentSummary = null, sentimentHistory = [] }: {
+  brief: Brief; instrument?: Instrument | null; horizon?: HorizonKey; onHorizon?: (h: HorizonKey) => void; sentimentSummary?: SentimentAggregate | null; sentimentHistory?: SentimentHistoryPoint[]; showAi?: boolean;
   engineShown?: boolean;   // the engine's call is on screen above: show this report's score as evidence only, with no second Buy/Watch
 }) {
   const [tab, setTab] = useState<Tab>('Summary');
@@ -459,11 +474,12 @@ export function ResearchBriefView({ brief, instrument, sentimentHistory = [] }: 
         <h3>Technical analysis · stored daily bars</h3>
         {technicals.staleness?.reason && <div className="rt-reasons rt-reasons-block"><strong>Technical data is not current</strong><ul><li>{technicals.staleness.reason}</li></ul></div>}
         {technicals.message && !technicals.staleness?.reason && <p className="rt-note">{technicals.message}</p>}
-        {instrument && !instrument.is_synthetic ? <TechnicalChart instrument={instrument} /> : <p className="rt-empty">No chart for synthetic or unselected instruments.</p>}
+        {instrument && !instrument.is_synthetic ? <TechnicalChart instrument={instrument} refreshKey={brief.run_id} /> : <p className="rt-empty">No chart for synthetic or unselected instruments.</p>}
         <small className="rt-note">Source {technicals.source ?? '—'} · latest bar {technicals.latest_bar ? technicals.latest_bar.slice(0, 10) : '—'}{technicals.staleness?.expected_session ? ` · expected session ${technicals.staleness.expected_session}` : ''}</small>
       </>}
       {tab === 'News' && <>
         <h3>Company news</h3>
+        <InstrumentSentiment summary={sentimentSummary ?? sentiment ?? null} history={sentimentHistory} />
         <NewsHighlightsPanel highlights={brief.sections.news_highlights} />
         <details className="rt-fold"><summary>All stored events and feed headlines</summary>
         <p className="rt-note">Stored headlines and permitted summaries only; full article text is not assumed. Duplicate articles on one event are grouped. Market-wide news is under the collapsed “Market-wide news” panel above.</p>

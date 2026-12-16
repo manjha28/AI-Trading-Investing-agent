@@ -24,11 +24,11 @@ export type Call = {
   status: 'waiting' | 'open' | 'book_profit' | 'target_hit' | 'booked_exit' | 'stop_hit' | 'time_up' | 'expired' | 'cancelled' | 'exit_early' | 'withdrawn';
   status_text: string; result: 'right' | 'wrong' | 'open' | 'no_trade';
   entry?: number | null; zone_low?: number | null; zone_high?: number | null; stop?: number | null; stop_now?: number | null; target?: number | null; target2?: number | null;
-  entry_by?: string | null; filled_on?: string | null; booked_on?: string | null; exit_on?: string | null; now_price?: number | null; exit?: number | null;
+  entry_by?: string | null; filled_on?: string | null; booked_on?: string | null; exit_on?: string | null; now_price?: number | null; exit?: number | null; last_price_on?: string | null;
   return_pct?: number | null; timing?: Timing | null; notes?: CallNote[]; part_book?: boolean;
 };
 type HorizonRecord = { calls: number; open: number; closed: number; right: number; hit_rate_pct: number | null; avg_return_pct: number | null; no_trade: number };
-type Tracked = { calls: Call[]; summary: { calls: number; open?: number; resolved: number; right: number; hit_rate_pct: number | null; rule: string; by_horizon?: Record<string, HorizonRecord> } | null; disclaimer?: string };
+type Tracked = { calls: Call[]; summary: { calls: number; open?: number; resolved: number; right: number; hit_rate_pct: number | null; rule: string; by_horizon?: Record<string, HorizonRecord> } | null; benchmark?: { status: 'available' | 'unavailable'; label: string; matched_calls: number; eligible_calls: number; mean_call_return_pct: number | null; mean_benchmark_return_pct: number | null; mean_excess_pct_points: number | null; method: string; reason?: string } | null; disclaimer?: string };
 const ACTIVE_CALL = new Set(['waiting', 'open', 'book_profit']);
 const IN_TRADE = new Set(['open', 'book_profit']);
 export type WinConfidence = { line: string; band?: string | null; band_label?: string | null; tooltip?: string | null; expected_r?: number | null };
@@ -41,7 +41,7 @@ type Bucket = 'buy' | 'setup_waiting' | 'in_trade' | 'radar' | 'hold' | 'no_new_
 export type PriceBlock = { value: string; kind: 'ltp' | 'close'; as_of: string | null; change: string | null; change_pct: string | null; stale: boolean };
 export type Row = {
   price?: PriceBlock | null;
-  instrument_id: string; symbol: string; name: string; held: boolean; quantity: string | null; bucket: Bucket; action: string; researched_at: string | null; stale: boolean;
+  instrument_id: string; symbol: string; name: string; held: boolean; quantity: string | null; bucket: Bucket; action: string; researched_at: string | null; research_attempted_at?: string | null; stale: boolean;
   horizons: Record<string, HorizonRec>; levels: Record<string, Levels | null>; last_close?: string | null; confidence?: Confidence | null; researching?: boolean; data_note?: string | null; radar_reasons?: string[] | null;
   /** Same-day relative ranking from the ML screener (research_scoring's lenses, z-scored and combined) - a filter, not a forecast. null when the stock wasn't rankable today. */
   ml_composite_score?: number | null; ml_rank?: number | null;
@@ -226,7 +226,7 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
           {HORIZON_NAME[h]}<small>{text}</small></button>;
       })}
     </div>
-    <div className="rt-slot-status">{showAction && levels?.status !== 'available' && <p className="rt-setup rt-action" title={[row.action, ...(row.radar_reasons ?? [])].join(' · ')}>{row.action}{row.radar_reasons?.[0] ? ` · ${row.radar_reasons[0]}` : ''}</p>}{levels?.status === 'available' && <p className="rt-setup"><span className={`rt-chip ${cardState(levels, price).kind === 'in_band' ? 'rt-chip-ok' : 'rt-chip-warn'}`} title={cardState(levels, price).reason ?? cardState(levels, price).label}>{cardState(levels, price).compact}</span> {levels.selected_setup && <span className="rt-chip">{levels.selected_setup.replace(/_/g, ' ').toLowerCase()}</span>}{levels.breakout_trigger && <span className="rt-chip">trigger {inr(levels.breakout_trigger)}</span>}</p>}</div>
+    <div className="rt-slot-status">{levels?.status === 'available' && <small className="rt-note">Today&apos;s setup · {HORIZON_NAME[active] ?? active}</small>}{showAction && levels?.status !== 'available' && <p className="rt-setup rt-action" title={[row.action, ...(row.radar_reasons ?? [])].join(' · ')}>{row.action}{row.radar_reasons?.[0] ? ` · ${row.radar_reasons[0]}` : ''}</p>}{levels?.status === 'available' && <p className="rt-setup"><span className={`rt-chip ${cardState(levels, price).kind === 'in_band' ? 'rt-chip-ok' : 'rt-chip-warn'}`} title={cardState(levels, price).reason ?? cardState(levels, price).label}>{cardState(levels, price).compact}</span> {levels.selected_setup && <span className="rt-chip">{levels.selected_setup.replace(/_/g, ' ').toLowerCase()}</span>}{levels.breakout_trigger && <span className="rt-chip">trigger {inr(levels.breakout_trigger)}</span>}</p>}</div>
     <div className="rt-slot-ladder">{levels?.status === 'available' ? <Ladder levels={levels} lastClose={price} /> : !buyLike(row, active)
       ? <p className="rt-note"><b>{HORIZON_NAME[active]}: {callText(row, active)}.</b> {[...(row.horizons[active]?.why_not ?? []), row.horizons[active]?.data_note].filter(Boolean).join(' · ') || 'No buy signal on this horizon, so no levels are drawn.'}</p>
       : <p className="rt-note">{levels?.reason ?? 'No levels for this horizon.'}</p>}</div>
@@ -262,6 +262,7 @@ const REC_TONE: Record<string, 'positive' | 'negative' | 'caution' | 'info' | 'n
 const reasonOf = (row: Row): string => [
   row.researching ? 'Researching…' : row.action, ...(row.radar_reasons ?? []), ...(row.call_notes ?? []).slice(-1).map((n) => `${dayText(n.on)}: ${n.text}`),
   ...HORIZONS.filter((h) => row.horizons[h]?.data_note).slice(0, 2).map((h) => `${HORIZON_NAME[h]}: ${row.horizons[h].data_note}`),
+  row.stale && row.research_attempted_at ? `Last research attempt ${when(row.research_attempted_at)}` : null,
   row.data_note ?? (row.stale && !row.researching && row.researched_at ? 'A refresh is queued for tonight.' : null),
 ].filter(Boolean).join(' · ');
 
@@ -297,7 +298,7 @@ function OtherStocks({ rows, title, onOpen }: { rows: Row[]; title: string; onOp
 export function CallChips({ calls }: { calls?: Call[] }) {
   if (!calls?.length) return null;
   return <>{calls.map((c) => <span key={c.horizon} className={`rt-chip ${IN_TRADE.has(c.status) ? 'rt-chip-ok' : 'rt-chip-call'}`} title={[`${HORIZON_NAME[c.horizon] ?? c.horizon} call of ${dayText(c.called_on)}, levels locked`, c.entry != null ? `entry ${inr(c.entry)}` : null, (c.stop_now ?? c.stop) != null ? `stop ${inr(c.stop_now ?? c.stop)}` : null, c.target != null ? `target ${inr(c.target)}` : null, c.status === 'waiting' && c.entry_by ? `entry valid until ${dayText(c.entry_by)}` : null, timingText(c.timing)].filter(Boolean).join(' · ')}>
-    Called {dayText(c.called_on)} · {c.status_text}{IN_TRADE.has(c.status) && c.return_pct != null ? ` ${c.return_pct > 0 ? '+' : ''}${c.return_pct}%` : ''}</span>)}</>;
+    {HORIZON_NAME[c.horizon] ?? c.horizon} · Called {dayText(c.called_on)} · {c.status_text}{IN_TRADE.has(c.status) && c.return_pct != null ? ` ${c.return_pct > 0 ? '+' : ''}${c.return_pct}%` : ''}</span>)}</>;
 }
 
 const CALL_TONE: Record<Call['result'], 'positive' | 'negative' | 'info' | 'neutral'> = { right: 'positive', wrong: 'negative', open: 'info', no_trade: 'neutral' };
@@ -324,7 +325,7 @@ export function OurCalls({ tracked, onOpen }: { tracked: Tracked; onOpen: (c: Ca
     { key: 'target', header: 'Target', align: 'right', sortValue: (c) => c.target ?? null, render: (c) => <>{inr(c.target)}{c.part_book && c.target2 != null && <small className="ui-muted"> then {inr(c.target2)}</small>}</> },
     { key: 'expected', header: 'Expected by', sortValue: (c) => c.timing?.target.by ?? null, render: (c) => (c.timing?.target.by ? <span title={timingText(c.timing) ?? undefined}>{dayText(c.timing.target.by)} <small className="ui-muted">{c.timing.target.chance_pct}%</small></span> : '—') },
     { key: 'status', header: 'Status', sortValue: (c) => c.status_text, render: (c) => <Chip tone={CALL_TONE[c.result]} title={c.exit_on ? `Closed on ${dayText(c.exit_on)}` : c.booked_on ? `First target reached on ${dayText(c.booked_on)}` : undefined}>{c.status_text}</Chip> },
-    { key: 'return', header: 'Return', align: 'right', firstSort: 'desc', sortValue: (c) => c.return_pct ?? null, render: (c) => (c.return_pct == null ? '—' : <span className={c.return_pct >= 0 ? 'rt-up' : 'rt-down'}>{c.return_pct > 0 ? '+' : ''}{c.return_pct}%</span>) },
+    { key: 'return', header: 'Return', align: 'right', firstSort: 'desc', sortValue: (c) => c.return_pct ?? null, render: (c) => (c.return_pct == null ? '—' : <span className={c.return_pct >= 0 ? 'rt-up' : 'rt-down'}>{c.return_pct > 0 ? '+' : ''}{c.return_pct}%{c.result === 'open' && <small className="ui-muted">to close {dayText(c.last_price_on)}</small>}</span>) },
     { key: 'note', header: 'Latest note', sortValue: (c) => c.notes?.at(-1)?.on ?? null, render: (c) => { const n = c.notes?.at(-1); return n ? <small title={n.text}>{dayText(n.on)}: {n.text}</small> : '—'; } },
   ];
   return <section className="rt-section" aria-label="Our calls">
@@ -334,7 +335,8 @@ export function OurCalls({ tracked, onOpen }: { tracked: Tracked; onOpen: (c: Ca
         <select aria-label="Show calls" value={filter} onChange={(e) => setFilter(e.target.value)}>{CALL_FILTERS.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}</select></div>
     </div>
     {s?.by_horizon && <div className="rt-call-record" aria-label="Record by horizon">{HORIZONS.map((h) => { const r = s.by_horizon?.[h]; return r ? <div key={h}><b>{HORIZON_NAME[h]}</b><span>{r.closed ? `${r.right} of ${r.closed} right (${r.hit_rate_pct}%)` : 'no closed call yet'}</span><small>{r.avg_return_pct != null ? `average ${r.avg_return_pct > 0 ? '+' : ''}${r.avg_return_pct}% · ` : ''}{r.open} open</small></div> : null; })}</div>}
-    {s?.rule && <p className="rt-note">{s.rule} Expected dates come from how long moves of the same size took in the stock&apos;s own history.</p>}
+    {s?.rule && <p className="rt-note">{s.rule} Expected dates come from how long moves of the same size took in the stock&apos;s own history. Outcomes are hypothetical and exclude costs. A waiting call fills on the first completed daily bar whose low reaches its planned entry (at the lower of the planned entry or that bar&apos;s open); a buy-now call uses the next bar&apos;s open. If a bar reaches both stop and target, the stop is counted first. Open returns use the latest stored close.</p>}
+    {tracked.benchmark && <div className="rt-call-record" aria-label="Call returns compared with NIFTY 50"><div><b>{tracked.benchmark.label} comparison</b><span>{tracked.benchmark.status !== 'available' || tracked.benchmark.eligible_calls === 0 ? tracked.benchmark.reason : `${tracked.benchmark.matched_calls} of ${tracked.benchmark.eligible_calls} closed calls matched`}</span>{tracked.benchmark.status === 'available' && tracked.benchmark.eligible_calls > 0 && <small>Mean call return {tracked.benchmark.mean_call_return_pct === null ? '—' : `${tracked.benchmark.mean_call_return_pct > 0 ? '+' : ''}${tracked.benchmark.mean_call_return_pct}%`} · same-period NIFTY {tracked.benchmark.mean_benchmark_return_pct === null ? '—' : `${tracked.benchmark.mean_benchmark_return_pct > 0 ? '+' : ''}${tracked.benchmark.mean_benchmark_return_pct}%`} · excess {tracked.benchmark.mean_excess_pct_points === null ? '—' : `${tracked.benchmark.mean_excess_pct_points > 0 ? '+' : ''}${tracked.benchmark.mean_excess_pct_points} pp`}</small>}<small>{tracked.benchmark.method}</small></div></div>}
     <DataTable caption="Our calls" columns={columns} rows={shown} rowKey={(c) => `${c.instrument_id}-${c.horizon}-${c.called_on}`} onRowClick={onOpen} virtualiseAbove={100} empty={tracked.calls.length ? filter === 'in_trade' ? 'No tracked call has reached its entry price on a completed daily candle yet.' : 'No call matches these filters.' : 'No buy call has been made yet.'} />
     {tracked.disclaimer && <p className="rt-note">{tracked.disclaimer}</p>}
   </section>;
@@ -396,7 +398,7 @@ export function DailyReport({ onOpen }: { onOpen: (instrument: Instrument) => vo
       <span className={`rt-live${researching ? ' busy' : ''}`}>{researching ? `Researching ${report.researching?.join(', ')}…` : 'Auto-updating'}</span>
     </div>
     {error && <p className="rt-alert rt-alert-error" role="alert">{error}</p>}
-    {report.coverage && <details className="rt-cover"><summary><b>Coverage</b> · {report.coverage.researched_current} of {report.coverage.universe} stocks researched and current{report.coverage.stale > 0 ? ` · ${report.coverage.stale} not current` : ''}{report.coverage.never_researched > 0 ? ` · ${report.coverage.never_researched} waiting` : ''} · last run {when(report.coverage.last_research_at)}</summary>
+    {report.coverage && <details className="rt-cover" open><summary><b>Coverage</b> · {report.coverage.researched_current} of {report.coverage.universe} stocks researched and current{report.coverage.stale > 0 ? ` · ${report.coverage.stale} not current` : ''}{report.coverage.never_researched > 0 ? ` · ${report.coverage.never_researched} waiting` : ''} · last run {when(report.coverage.last_research_at)}</summary>
       <p className="rt-note"><b>Universe:</b> {report.coverage.universe_rule}</p><p className="rt-note"><b>Schedule:</b> {report.coverage.schedule}</p>
       <p className="rt-note">Every stock in the universe is listed below, including any that failed or are still waiting. Nothing is hidden.</p></details>}
     <div className="rt-tiles">{tiles.map((t) => <button key={t.key} type="button" className={`rt-tile rt-tile-${t.key}${tab === t.key ? ' active' : ''}`} onClick={() => setTab(tab === t.key ? 'all' : t.key)}><b>{counts[t.key] ?? 0}</b><span>{t.label}</span><small>{t.hint}</small></button>)}</div>

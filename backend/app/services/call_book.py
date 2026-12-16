@@ -19,8 +19,9 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
@@ -416,9 +417,63 @@ def _call_dict(c: Any, inst: Any) -> dict[str, Any]:
             "stop_now": f(c.entry_price) if c.status == "book_profit" and c.entry_price is not None else f(c.stop),
             "target": f(c.target1), "target2": f(c.target2), "entry_by": c.entry_by.isoformat() if c.entry_by else None,
             "filled_on": c.filled_on.isoformat() if c.filled_on else None, "booked_on": c.booked_on.isoformat() if c.booked_on else None,
-            "exit_on": c.exit_on.isoformat() if c.exit_on else None, "exit": f(c.exit_price), "now_price": f(c.last_price), "return_pct": None if c.return_pct is None else round(float(c.return_pct), 2),
+            "exit_on": c.exit_on.isoformat() if c.exit_on else None, "exit": f(c.exit_price), "now_price": f(c.last_price), "last_price_on": c.last_price_on.isoformat() if c.last_price_on else None, "return_pct": None if c.return_pct is None else round(float(c.return_pct), 2),
             "timing": {k: v for k, v in ((c.levels or {}).get("timing") or {}).items() if k != "basis"} or None, "notes": list(c.notes or [])[-4:],
             "levels": {k: v for k, v in (c.levels or {}).items() if k != "timing"} | ({"timing": {k: v for k, v in c.levels["timing"].items() if k != "basis"}} if isinstance((c.levels or {}).get("timing"), dict) else {})}
+
+
+def _nifty_comparison(db: Any, calls: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare closed calls with stored NIFTY 50 closes on the same entry/exit sessions."""
+    eligible = [c for c in calls if c.get("result") in ("right", "wrong") and c.get("filled_on") and c.get("exit_on") and c.get("return_pct") is not None]
+    method = "Closed calls only; exact fill and exit sessions, NIFTY 50 price-index close-to-close (no dividends), arithmetic mean per call; call costs excluded. Dhan closes take precedence over Yahoo on matching dates."
+    result: dict[str, Any] = {"status": "unavailable", "label": "NIFTY 50", "matched_calls": 0, "eligible_calls": len(eligible),
+                              "mean_call_return_pct": None, "mean_benchmark_return_pct": None, "mean_excess_pct_points": None,
+                              "method": method, "reason": "NIFTY comparison unavailable: no stored NIFTY 50 index bars."}
+    if not eligible:
+        result.update(status="available", reason="No closed, filled calls are available for comparison.")
+        return result
+    try:
+        from app.models import Instrument, MarketBar
+        index_id = db.scalar(select(Instrument.id).where(Instrument.symbol == "^NSEI", Instrument.asset_class == "index"))
+        if index_id is None:
+            return result
+        rows = db.execute(select(MarketBar.timestamp, MarketBar.close, MarketBar.source).where(
+            MarketBar.instrument_id == index_id, MarketBar.interval == "1d", MarketBar.is_synthetic.is_(False),
+            MarketBar.source.in_(("dhan", "yfinance")))).all()
+        from datetime import timezone
+        ist = ZoneInfo("Asia/Kolkata")
+        closes: dict[date, tuple[int, Decimal]] = {}
+        for timestamp, close, source in rows:
+            if close is None:
+                continue
+            ts = timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+            day = ts.astimezone(ist).date()
+            priority = 2 if source == "dhan" else 1
+            if day not in closes or priority > closes[day][0]:
+                closes[day] = (priority, Decimal(str(close)))
+        call_returns: list[Decimal] = []
+        benchmark_returns: list[Decimal] = []
+        for call in eligible:
+            start = date.fromisoformat(call["filled_on"])
+            end = date.fromisoformat(call["exit_on"])
+            if start not in closes or end not in closes or closes[start][1] <= 0:
+                continue
+            call_returns.append(Decimal(str(call["return_pct"])))
+            benchmark_returns.append((closes[end][1] / closes[start][1] - Decimal("1")) * Decimal("100"))
+        if not call_returns:
+            result["reason"] = "NIFTY comparison unavailable: stored index closes do not cover the exact fill and exit dates."
+            return result
+        count = Decimal(len(call_returns))
+        mean_call = (sum(call_returns, Decimal("0")) / count).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        mean_benchmark = (sum(benchmark_returns, Decimal("0")) / count).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        result.update(status="available", matched_calls=len(call_returns), mean_call_return_pct=float(mean_call),
+                      mean_benchmark_return_pct=float(mean_benchmark), mean_excess_pct_points=float((mean_call - mean_benchmark).quantize(Decimal("0.01"))), reason=None)
+        return result
+    except Exception as exc:  # noqa: BLE001 - the report must remain available if benchmark bars are unavailable
+        db.rollback()
+        logger.warning("call_book_benchmark_failed error_class=%s", type(exc).__name__)
+        result["reason"] = "NIFTY comparison unavailable: stored benchmark data could not be read."
+        return result
 
 
 def payload(db: Any, user_id: Any, now: datetime | None = None, *, lookback_days: int = 365) -> dict[str, Any]:
@@ -450,7 +505,7 @@ def payload(db: Any, user_id: Any, now: datetime | None = None, *, lookback_days
     by_status: dict[str, int] = defaultdict(int)
     for c in out:
         by_status[c["status"]] += 1
-    return {"calls": out, "summary": {"calls": len(out), "open": sum(1 for c in out if c["status"] in ACTIVE), "resolved": len(done_all), "right": right_all,
+    return {"calls": out, "benchmark": _nifty_comparison(db, out), "summary": {"calls": len(out), "open": sum(1 for c in out if c["status"] in ACTIVE), "resolved": len(done_all), "right": right_all,
                                       "hit_rate_pct": round(100 * right_all / len(done_all), 1) if done_all else None, "by_horizon": per, "by_status": dict(by_status),
                                       "rule": "Each buy call is locked when it is first shown: its entry band, stop and targets do not change. It is followed on the daily bars until "
                                               "its target, its stop, the end of its entry window or its time limit; a changed view is added as a dated note."},

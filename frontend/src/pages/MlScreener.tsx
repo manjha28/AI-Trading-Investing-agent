@@ -27,12 +27,15 @@ export function MlScreener() {
   const [data, setData] = useState<Resp | null>(cache);
   const [error, setError] = useState<unknown>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
-    apiRequest<Resp>('/research/screener?weighting=equal&data_variant=full')
+    setRefreshing(true);
+    return apiRequest<Resp>('/research/screener?weighting=equal&data_variant=full')
       .then((r) => { cache = r; setData(r); })
-      .catch((e: unknown) => setError(e));
+      .catch((e: unknown) => setError(e))
+      .finally(() => setRefreshing(false));
   }, []);
   useEffect(() => { if (!cache) load(); }, [load]);
 
@@ -56,9 +59,9 @@ export function MlScreener() {
     <section aria-label="Strength ranking" className="mb-page">
       <header className="mb-head">
         <h3>Strength ranking (screener)</h3>
-        <span className="ui-muted">
-          {data?.model_version ?? '…'}{data?.as_of ? ` · as of ${formatIST(data.as_of).replace(/, \d\d:\d\d IST$/, '')}` : ''}
-        </span>
+        <div className="ui-row"><span className="ui-muted">
+          {data?.as_of ? `As of ${formatIST(data.as_of)}` : 'As of —'}{data?.model_version ? ` · ${data.model_version}` : ''}
+        </span><button className="rt-btn rt-ghost" type="button" onClick={() => void load()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh ranking'}</button></div>
       </header>
       <Banner tone="info">
         This ranks today&rsquo;s already-researched stocks against each other on the same lenses used elsewhere in Research

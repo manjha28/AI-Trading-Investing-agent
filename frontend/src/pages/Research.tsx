@@ -6,7 +6,6 @@ import { ResearchBriefView, plainText } from './ResearchReport';
 import { DailyReport } from './DailyReport';
 import { Multibagger } from './Multibagger';
 import { MlScreener } from './MlScreener';
-import { MultibaggerMLCard } from './MultibaggerMLCard';
 import { StockHero } from './StockHero';
 import { formatIST } from '../lib/formatIST';
 
@@ -56,7 +55,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
   const [batchSelection, setBatchSelection] = useState<Instrument[]>([]);
   const [batchResults, setBatchResults] = useState<BatchRunResult[]>([]);
   const [selected, setSelected] = useState<Instrument | null>(null);
-  const openStock = (instrument: Instrument) => { setBatchResults([]); setSelected(instrument); setInstruments([]); setView('stock'); };
+  const openStock = (instrument: Instrument) => { setBatchResults([]); setPriceRefreshReady(false); setSelected(instrument); setInstruments([]); setView('stock'); };
   useEffect(() => {
     if (!focus) return;
     void apiRequest<Instrument>(`/market-data/instruments/${focus.instrumentId}`).then((i) => { setBatchResults([]); setSelected(i); setInstruments([]); setView('stock'); }).catch(() => undefined);
@@ -81,6 +80,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [priceRefreshReady, setPriceRefreshReady] = useState(false);
   const [storedNews, setStoredNews] = useState<StoredNewsItem[]>([]);
   const [storedNewsError, setStoredNewsError] = useState('');
   const [newsHealth, setNewsHealth] = useState<NewsSourceHealth[]>([]);
@@ -128,6 +128,8 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
       setSelectedSentimentHistory([]);
       return;
     }
+    setSelectedSentiment(null);
+    setSelectedSentimentHistory([]);
     let active = true;
     void Promise.allSettled([
       apiRequest<SentimentAggregate>(`/news/sentiment/instruments/${selected.id}?period_days=7`),
@@ -233,8 +235,9 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
         `/market-data/instruments/${selected.id}/history/sync?${query}`, { method: 'POST' },
       );
       setNotice(result.bars.length
-        ? `History sync returned ${result.bars.length} stored or refreshed daily bars for ${selected.symbol}.`
+        ? `History sync returned ${result.bars.length} stored or refreshed daily bars for ${selected.symbol}. The displayed verdict has not changed yet.`
         : `History sync returned no daily bars for ${selected.symbol}; existing report data is unchanged.`);
+      setPriceRefreshReady(result.bars.length > 0);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Data refresh failed.');
     } finally {
@@ -317,6 +320,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
           successCount += 1;
           if (selected?.id === instrument.id) {
             setBrief(run.brief);
+            setPriceRefreshReady(false);
             try {
               await refreshNotesAndSources(instrument.id);
             } catch (refreshError) {
@@ -508,7 +512,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
     <div className="rt-root research-pipeline-page">
       <p className="rt-disclaimer-top">Decision support, not investment advice.</p>
       {error && <p className="rt-alert rt-alert-error" role="alert">{error}</p>}
-      {notice && <p className="rt-alert" role="status">{notice}</p>}
+      {notice && <p className="rt-alert" role="status">{notice}{priceRefreshReady && selected && <button className="rt-btn rt-ghost" type="button" onClick={() => void runResearch()} disabled={busy}>Research with refreshed data</button>}</p>}
 
       <nav className="rt-modes rt-seg" aria-label="Research view">
         <button type="button" className={view === 'today' ? 'active' : ''} aria-pressed={view === 'today'} onClick={() => setView('today')}>Daily report</button>
@@ -517,7 +521,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
         <button type="button" className={view === 'screener' ? 'active' : ''} aria-pressed={view === 'screener'} onClick={() => setView('screener')}>Model ranking</button>
       </nav>
       {view === 'today' && <DailyReport onOpen={openStock} />}
-      {view === 'multibagger' && <><Multibagger /><MultibaggerMLCard /></>}
+      {view === 'multibagger' && <Multibagger />}
       {view === 'screener' && <MlScreener />}
       {view === 'stock' && <>
       {backTo && <button type="button" className="rt-back-link" onClick={backTo.onBack}>← Back to {backTo.label}</button>}
@@ -633,7 +637,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
         <StockHero instrument={selected} brief={brief} loading={briefLoading} loadError={briefLoadError} onRetry={() => setBriefReload((n) => n + 1)} horizon={horizon} onHorizon={setHorizon} busy={busy} watched={watched(selected)}
           onRun={() => void runResearch()} onRefresh={() => void refreshSelectedData()}
           onToggleWatch={() => void (watched(selected) ? removeInstrumentFromWatchlist(selected.id) : addInstrumentToWatchlist(selected.id, selected.symbol))} />
-        {brief && <ResearchBriefView brief={brief} instrument={selected} horizon={horizon} onHorizon={setHorizon} sentimentHistory={selectedSentimentHistory} />}
+        {brief && <ResearchBriefView brief={brief} instrument={selected} horizon={horizon} onHorizon={setHorizon} sentimentSummary={selectedSentiment} sentimentHistory={selectedSentimentHistory} />}
 
         <details className="rt-card rt-collapsible">
           <summary>Custom source URLs · {sourceLinks.length}</summary>
