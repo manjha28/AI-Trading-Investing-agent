@@ -5,7 +5,6 @@ import type { Instrument, WatchlistEntry, SourceLink, Source, Fact, Note, FieldV
 import { ResearchBriefView, plainText } from './ResearchReport';
 import { DailyReport } from './DailyReport';
 import { Multibagger } from './Multibagger';
-import { MlScreener } from './MlScreener';
 import { StockHero } from './StockHero';
 import { formatIST } from '../lib/formatIST';
 
@@ -517,12 +516,10 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
       <nav className="rt-modes rt-seg" aria-label="Research view">
         <button type="button" className={view === 'today' ? 'active' : ''} aria-pressed={view === 'today'} onClick={() => setView('today')}>Daily report</button>
         <button type="button" className={view === 'stock' ? 'active' : ''} aria-pressed={view === 'stock'} onClick={() => setView('stock')}>Stock research{selected ? ` · ${selected.symbol}` : ''}</button>
-        <button type="button" className={view === 'multibagger' ? 'active' : ''} aria-pressed={view === 'multibagger'} onClick={() => setView('multibagger')}>Multibagger screen</button>
-        <button type="button" className={view === 'screener' ? 'active' : ''} aria-pressed={view === 'screener'} onClick={() => setView('screener')}>Model ranking</button>
+        <button type="button" className={view === 'multibagger' ? 'active' : ''} aria-pressed={view === 'multibagger'} onClick={() => setView('multibagger')}>Experimental screen</button>
       </nav>
       {view === 'today' && <DailyReport onOpen={openStock} />}
       {view === 'multibagger' && <Multibagger />}
-      {view === 'screener' && <MlScreener />}
       {view === 'stock' && <>
       {backTo && <button type="button" className="rt-back-link" onClick={backTo.onBack}>← Back to {backTo.label}</button>}
       <section className="rt-card rt-command rt-command-slim" aria-label="Research command bar">

@@ -22,6 +22,7 @@ import { formatIST, formatISTDate } from '../lib/formatIST';
 import { DhanSessionBanner } from '../components/DhanSessionBanner';
 import { LiveSwitch } from '../components/LiveSwitch';
 import { useExecutionState } from '../hooks/useExecutionState';
+import { TodayPanel } from '../components/OverviewToday';
 
 type Props = Pick<
   WorkspaceState,
@@ -686,7 +687,7 @@ function RailSectors({ data }: { data: RailSummary }) {
   );
 }
 
-export function OverviewPage({ workspace, brokerAccessAllowed = true }: { workspace: Props; brokerAccessAllowed?: boolean }) {
+export function OverviewPage({ workspace, brokerAccessAllowed = true, onOpenResearch = () => undefined }: { workspace: Props; brokerAccessAllowed?: boolean; onOpenResearch?: (instrumentId: string) => void }) {
   const [dhanPortfolio, setDhanPortfolio] = useState<DhanPortfolio | null>(null);
   const [brokerSummary, setBrokerSummary] = useState<BrokerPortfolioSummary | null>(null);
   const [dhanLoading, setDhanLoading] = useState(true);
@@ -1285,6 +1286,8 @@ export function OverviewPage({ workspace, brokerAccessAllowed = true }: { worksp
               <div className="table-scroll"><table><thead><tr><th>Instrument</th><th>Net quantity sold</th><th>Average price</th></tr></thead><tbody>{dhanPortfolio.delivery_sales.map((sale, index) => <tr key={`${sale.security_id}-${sale.exchange}-${index}`}><td className="instrument-cell">{sale.symbol}</td><td>{formatQuantity(sale.quantity)}</td><td>{sale.average_price !== null ? money(sale.average_price) : '—'}</td></tr>)}</tbody></table></div>
             </details>}
           </section>
+
+          <TodayPanel onOpenResearch={onOpenResearch} onSeeAll={() => setActiveView('research')} />
 
           <section className="data-section" aria-label="Alerts">
             <div className="section-heading"><div><h2>Alerts</h2><small className="trade-subtext">Decision support, not investment advice.</small></div><button className="text-button" type="button" onClick={() => setActiveView('alerts')}>Open alerts</button></div>

@@ -22,7 +22,6 @@ const LONG: Record<string, string> = {
 const GAP_WORDS: Record<string, string> = { pledge: 'pledge', surveillance: 'ASM/GSM', auditor_or_regulatory: 'auditor' };
 const SCORE_KEYS = ['Q', 'G', 'V', 'T', 'X'] as const;
 const NA_REASON = 'No score: fewer than 70% of its inputs are stored';
-const DISMISS_KEY = 'mb.shadow.dismissed';
 const PRICE_KEY = 'mb.price';
 export const PRICE_PRESETS: { label: string; max: string }[] = [{ label: 'Any price', max: '' }, { label: 'Below ₹20', max: '20' }, { label: 'Below ₹50', max: '50' }, { label: 'Below ₹100', max: '100' }, { label: 'Below ₹500', max: '500' }];
 /** The price filter lives in the URL (price_min, price_max) and local storage; the URL wins when both exist. */
@@ -60,7 +59,6 @@ export function Multibagger({ onOpen }: { onOpen?: (symbol: string) => void }) {
   const [minQ, setMinQ] = useState(0);
   const [price, setPrice] = useState(initialPrice);
   const [selected, setSelected] = useState<string | null>(null);
-  const [dismissed, setDismissed] = useState(() => { try { return window.sessionStorage.getItem(DISMISS_KEY) === '1'; } catch { return false; } });
 
   const load = useCallback(() => {
     setError(null);
@@ -121,9 +119,9 @@ export function Multibagger({ onOpen }: { onOpen?: (symbol: string) => void }) {
 
   return (
     <section aria-label="Multibagger screen" className="mb-page">
-      <header className="mb-head"><h3>Multibagger screen {data?.shadow && <Chip tone="caution" title="Computed every night but used by no card or verdict">Shadow</Chip>}</h3>
+      <header className="mb-head"><h3>Multibagger screen <Chip tone="caution" title="Experimental; not trained or validated for recommendations">Experimental</Chip></h3>
         <span className="ui-muted">long-term only · {data?.model_version ?? '…'}{data?.as_of ? ` · as of ${formatIST(data.as_of).replace(/, \d\d:\d\d IST$/, '')}` : ''}</span></header>
-      {data?.shadow && !dismissed && <Banner tone="caution" onDismiss={() => { setDismissed(true); try { window.sessionStorage.setItem(DISMISS_KEY, '1'); } catch { /* per-session only */ } }}>Shadow mode: these results are computed every night and shown here for you to read, but no card, verdict or buy decision uses them yet.</Banner>}
+      <Banner tone="caution">Experimental screen. This model has not passed validation and its picks are not recommendations. It does not change stock verdicts or calls.</Banner>
       {data && <p className="mb-summary" role="status">{summary}</p>}
       {data?.universe_rule && <p className="ui-muted">{data.universe_rule}</p>}
       {data?.message && items.length === 0 && <EmptyState>{data.message}</EmptyState>}

@@ -3,13 +3,14 @@ import { apiRequest } from '../api';
 
 type Bucket = 'buy' | 'setup_waiting' | 'in_trade' | 'radar' | 'hold' | 'no_new_entry' | 'stale_data' | 'not_enough_data';
 type TodayRow = { instrument_id: string; symbol: string; name: string; held: boolean; action: string; price?: { change_pct: string | null; stale: boolean } | null };
-type TodayReport = { as_of: string; counts: Record<Bucket, number>; buckets: Partial<Record<Bucket, TodayRow[]>>; disclaimer?: string };
+type TrackedCalls = { calls: { id?: string; instrument_id: string; symbol: string | null; name: string | null; horizon: string; status: string; status_text: string }[]; summary: { resolved: number; right: number; hit_rate_pct: number | null } | null };
+type TodayReport = { as_of: string; counts: Record<Bucket, number>; buckets: Partial<Record<Bucket, TodayRow[]>>; tracked_calls?: TrackedCalls; disclaimer?: string };
 
 const SHOWN = 3;
 const SECTIONS: { key: string; title: string; hint: string; buckets: Bucket[]; empty: string }[] = [
-  { key: 'ready', title: 'Ready or waiting for an entry', hint: 'Stocks whose setup is complete, or one condition away.', buckets: ['buy', 'setup_waiting'], empty: 'None today.' },
+  { key: 'ready', title: 'New setups', hint: 'Current research; open a stock for details.', buckets: ['buy', 'setup_waiting'], empty: 'No new setups today.' },
   { key: 'radar', title: 'On the radar', hint: 'Worth watching; not a buy yet.', buckets: ['radar'], empty: 'None today.' },
-  { key: 'hold', title: 'Holding', hint: 'Stocks you hold, with the latest research view.', buckets: ['hold'], empty: 'No held stock has research yet.' },
+  { key: 'hold', title: 'Held stocks', hint: 'Latest research view.', buckets: ['hold'], empty: 'No held stock has research yet.' },
 ];
 
 const pct = (p: string | null | undefined) => (p === null || p === undefined || p === '' ? '—' : `${Number(p) >= 0 ? '+' : ''}${Number(p).toFixed(2)}%`);
@@ -23,13 +24,9 @@ export function TodayPanel({ onOpenResearch, onSeeAll }: { onOpenResearch: (inst
 
   const load = () => {
     setLoading(true);
-    const need: Bucket[] = ['buy', 'setup_waiting', 'radar', 'hold'];
-    Promise.all(need.map((b) => apiRequest<TodayReport>(`/research/daily-report?compact=true&bucket=${b}&limit=${SHOWN}`)))
-      .then((parts) => {
-        const first = parts[0];
-        const buckets: TodayReport['buckets'] = {};
-        need.forEach((b, i) => { buckets[b] = parts[i].buckets?.[b] ?? []; });
-        setReport({ as_of: first.as_of, counts: first.counts, buckets, disclaimer: first.disclaimer });
+    apiRequest<TodayReport>(`/research/daily-report?compact=true&limit=${SHOWN}`)
+      .then((data) => {
+        setReport(data);
         setError(null);
       })
       .catch((e: unknown) => setError(e instanceof Error && e.message ? e.message : 'Today\'s research could not be loaded.'))
@@ -46,6 +43,12 @@ export function TodayPanel({ onOpenResearch, onSeeAll }: { onOpenResearch: (inst
       </header>
       {error && <p className="error-message" role="alert">{error} <button type="button" className="text-button" onClick={load}>Retry</button></p>}
       {loading && !report && <p className="ui-muted" role="status">Loading today's research…</p>}
+      {report && <section className="today-calls" aria-label="Open tracked calls">
+        <h3>Our open calls <span className="today-n">{report.tracked_calls?.summary?.resolved ?? 0} closed</span></h3>
+        <p className="today-hint">{report.tracked_calls?.summary?.resolved ? `${report.tracked_calls.summary.right} of ${report.tracked_calls.summary.resolved} closed calls went right (${report.tracked_calls.summary.hit_rate_pct ?? '—'}%); small sample.` : 'No closed calls yet; the record is building.'}</p>
+        {(report.tracked_calls?.calls ?? []).filter((c) => ['waiting', 'open', 'book_profit'].includes(c.status)).slice(0, SHOWN).map((c, i) => <button key={c.id ?? `${c.instrument_id}-${c.horizon}-${i}`} className="text-button" type="button" onClick={() => onOpenResearch(c.instrument_id)}><b>{c.symbol ?? c.name ?? c.instrument_id}</b> · {c.status_text} · {c.horizon}</button>)}
+        <button type="button" className="text-button" onClick={onSeeAll}>View call record</button>
+      </section>}
       {report && (
         <div className="today-grid">
           {SECTIONS.map((s) => {
@@ -71,7 +74,6 @@ export function TodayPanel({ onOpenResearch, onSeeAll }: { onOpenResearch: (inst
         </div>
       )}
       {report && needsCare > 0 && <p className="today-care">{needsCare} stock{needsCare === 1 ? '' : 's'} on your lists {needsCare === 1 ? 'is' : 'are'} not actionable today (no new entry, old data, or not enough data). <button type="button" className="text-button" onClick={onSeeAll}>See why</button></p>}
-      <p className="today-foot">Decision support, not investment advice.</p>
     </section>
   );
 }
