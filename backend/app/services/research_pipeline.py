@@ -815,6 +815,14 @@ def render_brief(
         },
         "disclaimer": DISCLAIMER,
     }
+    # Forensic cash-flow checks reuse stored statement facts and fail independently;
+    # they are review indicators, not fraud labels or inputs to trade-level signals.
+    try:
+        from app.services.financial_forensics import analyze_cash_flow_quality
+        sections["financial_forensics"] = analyze_cash_flow_quality(fundamentals.get("periods") or [])
+    except Exception as exc:  # noqa: BLE001 - forensic diagnostics must not blank otherwise valid research
+        logger.exception("research_financial_forensics_failed error_class=%s", type(exc).__name__)
+        sections["financial_forensics"] = {"version": "cash-flow-review-0.1.0", "status": "unavailable", "reason": "Cash-flow quality review failed; the underlying statements are unchanged.", "findings": [], "cash_conversion": None}
     # One valuation evidence layer: computed first, then read by BOTH the production scoring engine and the AI Analyst.
     try:
         sections["valuation"] = valuation_service.build_valuation(db, instrument, sections)

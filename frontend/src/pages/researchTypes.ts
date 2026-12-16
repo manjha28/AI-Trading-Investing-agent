@@ -87,6 +87,12 @@ export type SentimentAggregate = {
   events: SentimentEvent[]; instrument?: { id: string; symbol: string; name: string; sector: string | null; industry: string | null };
 };
 export type SentimentHistoryPoint = { date: string; score: number; event_count: number; article_count: number };
+export type FinancialForensics = {
+  version: string; status: string; reason?: string; basis?: string; currency?: string; periods_reviewed?: string[];
+  cash_conversion?: { value: string; periods: string[]; formula: string; threshold: string; evidence: Record<string, string>[] } | null;
+  findings: { code: string; severity: string; state: string; period_end: string; message: string; evidence: Record<string, string>[] }[];
+  limitations?: string[];
+};
 export type NewsSource = {
   source_id: string;
   title: string;
@@ -155,6 +161,7 @@ export type Brief = {
     valuation?: Valuation;
     shareholding?: Shareholding;
     shareholding_history?: ShareholdingHistory;
+    financial_forensics?: FinancialForensics;
     news_highlights?: NewsHighlights;
     disclaimer: string;
   };
