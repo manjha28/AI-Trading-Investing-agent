@@ -1784,10 +1784,16 @@ def process_instrument_research(run_id: UUID) -> None:
         run = db.get(InstrumentResearchRun, run_id)
         if run is None or run.status != "running":
             return
+        user_id = run.user_id
         try:
             _execute_instrument_research(db, run)
         except Exception:
             fail_instrument_research_run(db, run_id)
+        try:              # a run started by hand: rebuild the stored report now, so the stock page's verdict uses this run (not the next scheduled rebuild)
+            from app.services import report_store
+            report_store.refresh_in_background(user_id, after_current=True)
+        except Exception as exc:  # noqa: BLE001 - the brief is stored either way
+            logger.warning("research_report_refresh_failed error_class=%s", type(exc).__name__)
 
 
 def recover_stale_research_run(run: InstrumentResearchRun, db: Session) -> None:

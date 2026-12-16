@@ -913,7 +913,7 @@ def get_daily_report_card(
             if row.get("instrument_id") == instrument_id:
                 from app.services import report_prices
                 row = {**row, "price": report_prices.build(db, [row]).get(instrument_id)}
-                return JSONResponse(_hide_research_calculations(row), headers={"Cache-Control": "private, max-age=30"})
+                return JSONResponse(_hide_research_calculations({**row, "report_rebuilding": bool(served.get("rebuilding"))}), headers={"Cache-Control": "private, no-cache"})
     raise HTTPException(status_code=404, detail="That stock is not in the daily report.")
 
 

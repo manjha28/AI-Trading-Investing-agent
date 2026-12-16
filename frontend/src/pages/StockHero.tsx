@@ -18,12 +18,28 @@ export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched
   const current = sections?.technicals?.status === 'available';
   const close = sections?.technicals?.latest_close;
   const [row, setRow] = useState<Row | null>(null);           // engine v4's call and confidence come from the stored daily report row
+  const [catchingUp, setCatchingUp] = useState(false);
+  const briefDone = brief?.finished_at ?? brief?.created_at ?? null;
   useEffect(() => {
+    // After a run by hand the stored report is rebuilt in the background: keep asking (about every 5 s, up to 2 minutes)
+    // until the report row carries this run, so the verdict cards never stay on the older research.
     let live = true;
+    let tries = 0;
+    let timer: number | undefined;
     setRow(null);
-    void apiRequest<Row>(`/research/daily-report/${instrument.id}`).then((r) => { if (live) setRow(r); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [instrument.id, brief?.run_id]);
+    const behind = (r: Row) => !!briefDone && (!r.researched_at || Date.parse(r.researched_at) + 1000 < Date.parse(briefDone));
+    const load = () => {
+      void apiRequest<Row>(`/research/daily-report/${instrument.id}`).then((r) => {
+        if (!live) return;
+        setRow(r);
+        const waiting = behind(r) && tries < 24;
+        setCatchingUp(waiting);
+        if (waiting) { tries += 1; timer = window.setTimeout(load, 5000); }
+      }).catch(() => { if (live) setCatchingUp(false); });
+    };
+    load();
+    return () => { live = false; if (timer) window.clearTimeout(timer); };
+  }, [instrument.id, brief?.run_id, briefDone]);
   const engineOn = !!row?.engine?.horizons?.[horizon];
   return <section className="rt-stock" aria-label="Stock summary">
     <header className="rt-stock-head">
@@ -48,6 +64,7 @@ export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched
     {!brief && !loading && (loadError || instrument.card_researched_at) && <div className="rt-card rt-empty-state" role="alert"><h3>Could not load the report (network or server error).</h3>
       <p>{instrument.card_researched_at ? `Researched ${formatIST(instrument.card_researched_at)}, but the report could not be loaded. ` : ''}{loadError ?? 'The server returned no report for this research run.'}</p>{onRetry && <button className="rt-btn" type="button" onClick={onRetry}>Retry</button>}</div>}
     {!brief && !loading && !loadError && !instrument.card_researched_at && <div className="rt-card rt-empty-state"><h3>No research report yet</h3><p>Run research to see the latest verdict for {instrument.symbol} across the available horizons.</p></div>}
+    {catchingUp && <p className="rt-note" role="status">Updating the verdict with the research you just ran…</p>}
     {row && engineOn && <EngineSummary row={row} horizon={horizon} onHorizon={onHorizon} />}
     {row && !engineOn && <p className="rt-note" role="status">No current verdict is available for the {NAME[horizon].toLowerCase()} horizon.</p>}
     <p className="rt-disclaimer">Decision support, not investment advice. Levels are not orders.</p>

@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 NEWER_RUN_GAP = timedelta(minutes=3)     # while the whole-market pass writes a run every few seconds, a page visit rebuilds the report at most this often, not back to back
 MAX_AGE = timedelta(minutes=10)           # a stored report older than this is rebuilt in the background (holdings and prices move between research runs)
 _building: set[UUID] = set()
+_again: set[UUID] = set()       # a manual research run finished while a build was already running: build once more after it
 _lock = threading.Lock()
 
 
@@ -43,23 +44,31 @@ def build_and_store(db: Session, user_id: UUID, now: datetime | None = None) -> 
     return {"payload": report, "etag": etag, "built_at": now, "build_seconds": seconds}
 
 
-def refresh_in_background(user_id: UUID) -> bool:
-    """Start one background rebuild for this owner unless one is running. Returns True if it started."""
+def refresh_in_background(user_id: UUID, after_current: bool = False) -> bool:
+    """Start one background rebuild for this owner unless one is running. Returns True if it started.
+    ``after_current``: a stock was just researched by hand; if a build is already running (it may have read the data before that run
+    finished), queue one more build right after it so the stock page shows the new research."""
     with _lock:
         if user_id in _building:
+            if after_current:
+                _again.add(user_id)
             return False
         _building.add(user_id)
 
     def run() -> None:
-        try:
-            from app.db import engine
-            with Session(engine) as db:
-                build_and_store(db, user_id)
-        except Exception as exc:  # noqa: BLE001 - the stored copy keeps serving
-            logger.warning("daily_report_rebuild_failed error_class=%s", type(exc).__name__)
-        finally:
+        while True:
+            try:
+                from app.db import engine
+                with Session(engine) as db:
+                    build_and_store(db, user_id)
+            except Exception as exc:  # noqa: BLE001 - the stored copy keeps serving
+                logger.warning("daily_report_rebuild_failed error_class=%s", type(exc).__name__)
             with _lock:
+                if user_id in _again:
+                    _again.discard(user_id)
+                    continue
                 _building.discard(user_id)
+                return
     threading.Thread(target=run, name="daily-report-build", daemon=True).start()
     return True
 
