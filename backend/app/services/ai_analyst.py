@@ -162,6 +162,8 @@ def build_evidence_pack(
     algo = (assessment.get("horizons") or {}).get(horizon)
     quality: list[str] = []
     for item in (sections.get("data_quality") or {}).get("items", []):
+        if item.get("kind") == "not_applicable":       # an expected blank, not a data gap
+            continue
         text = f"{item.get('kind')}: {item.get('reason')}"
         if text not in quality:
             quality.append(_clip(text))

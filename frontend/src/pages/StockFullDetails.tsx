@@ -160,7 +160,7 @@ export function StockFullDetails({ instrumentId, symbol, onOpenResearch }: { ins
     });
     return () => { active = false; };
   }, [instrumentId]);
-  const gaps = useMemo(() => [...new Set((brief?.sections.data_quality?.items ?? []).map((i) => i.reason))], [brief]);
+  const gaps = useMemo(() => [...new Set((brief?.sections.data_quality?.items ?? []).filter((i) => i.kind !== 'not_applicable').map((i) => i.reason))], [brief]);
   return <div className="rt-root watch-details fd-root" aria-label={`${symbol} full details`}>
     {state === 'loading' && <div className="table-empty" aria-busy="true">Loading the research for {symbol}…</div>}
     {state === 'none' && <div className="table-empty">No research for {symbol} yet. It is researched automatically once it is in your universe.</div>}

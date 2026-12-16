@@ -501,7 +501,10 @@ def compute_valuation(*, currency: str, technicals: dict[str, Any], fundamentals
         return True, "", [] if ps_calc is not None else ["not cross-checked: no TTM revenue stored"]
 
     chosen, trail, disc = _select(cands, "price_to_sales", now, PRICE_LINKED_MAX_AGE_DAYS, v_ps)
-    if chosen is not None:
+    if ps_calc_metric["status"] == "calculated" and ps_calc_metric.get("freshness") == "current":     # Dhan market cap / filed TTM revenue first; Yahoo's figure is only the fallback
+        metrics["price_to_sales"] = _finish({**ps_calc_metric, "cross_check": _cross(ps_calc, {"value": chosen["value"], "origin": PROVIDER_LABEL[chosen["provider"]]}, "provider-reported P/S")
+                                             if chosen is not None else None}, trail, disc)
+    elif chosen is not None:
         metrics["price_to_sales"] = _reported("price_to_sales", chosen, unit="x", trail=trail, discrepancies=disc, basis=f"P/S as reported by {PROVIDER_LABEL[chosen['provider']]}",
                                               cross_check=_cross(chosen["value"], {"value": ps_calc_metric["value"], "origin": "calculated"} if ps_calc_metric["status"] == "calculated" else None, "market cap / TTM revenue"))
     else:
@@ -572,7 +575,10 @@ def compute_valuation(*, currency: str, technicals: dict[str, Any], fundamentals
         return (False, problem, []) if problem else (True, "", ["trailing, not a forecast"])
 
     chosen, trail, disc = _select(cands, "peg", now, PRICE_LINKED_MAX_AGE_DAYS, v_peg)
-    metrics["peg"] = _reported("peg", chosen, unit="x", trail=trail, discrepancies=disc, basis=f"PEG as reported by {PROVIDER_LABEL[chosen['provider']]}") if chosen is not None else _finish(peg_calc, trail, disc)
+    if peg_calc["status"] in ("calculated", "not_meaningful") or chosen is None:          # our own PEG from filed quarters first; Yahoo's only when ours cannot be measured
+        metrics["peg"] = _finish(peg_calc, trail, disc)
+    else:
+        metrics["peg"] = _reported("peg", chosen, unit="x", trail=trail, discrepancies=disc, basis=f"PEG as reported by {PROVIDER_LABEL[chosen['provider']]}")
 
     # ----- dividend yield: Dhan -> Yahoo -> Screener (providers only; stored in canonical percent, a reported 0 may mean "none")
     def v_dy(provider: str, rec: dict[str, Any]):

@@ -122,6 +122,25 @@ def _fetch_dhan_company_info(
         return None, "Dhan Company Info could not provide this instrument's fundamentals."
 
 
+BALANCE_AND_CASH = ("total_assets", "total_liabilities", "total_equity", "operating_cash_flow", "free_cash_flow", "total_debt", "shares_outstanding")
+LENDER_NA = ("operating_margin", "free_cash_flow", "total_debt")
+_LENDER_WORDS = ("bank", "insurance", "nbfc", "housing finance", "credit services", "mortgage finance", "financial - credit", "life insurance", "non banking")
+
+
+def is_lender(sector_text: str) -> bool:
+    """Banks, insurers and lending NBFCs, from the provider's sector and industry text (Dhan or Yahoo)."""
+    return any(word in (sector_text or "").casefold() for word in _LENDER_WORDS)
+
+
+def expected_blank(period_type: str, field: str, lender: bool) -> str | None:
+    """Why a blank is expected rather than a data gap, or None when the blank is a real gap."""
+    if period_type == "quarterly" and field in BALANCE_AND_CASH:
+        return "Quarterly results carry the profit and loss only; the balance sheet and cash flow are filed half-yearly and yearly."
+    if lender and field in LENDER_NA:
+        return "Not used for banks, insurers and lenders: deposits and loans are their business, so operating margin, debt and free cash flow do not apply."
+    return None
+
+
 def _fundamentals_section(
     db: Session,
     instrument_id: UUID,
@@ -263,6 +282,9 @@ def _fundamentals_section(
             "field_path": "dhan.company_info",
             "reason": external_reason,
         })
+    sector_text = " ".join(str(v) for v in (getattr(snapshot, "sector", None), getattr(snapshot, "industry", None),
+                                             *(((external_snapshot or {}).get("values") or {}).get(k, {}).get("value") for k in ("sector", "industry"))) if v).casefold()
+    lender = is_lender(sector_text)
     period_values: list[dict[str, Any]] = []
     period_fields = (
         "revenue", "net_income", "eps", "operating_margin", "total_assets",
@@ -304,7 +326,12 @@ def _fundamentals_section(
                 values[field].update(source=provenance.get("source"), fetched_at=provenance.get("fetched_at"),
                                      basis=provenance.get("basis"), derived=bool(provenance.get("derived")))
             if value is None:
+                expected = expected_blank(row.period_type, field, lender)
                 quality.append({
+                    "kind": "not_applicable",
+                    "field_path": path,
+                    "reason": expected,
+                } if expected else {
                     "kind": "unavailable",
                     "field_path": path,
                     "reason": (
@@ -430,16 +457,16 @@ def _financial_trend_section(
                 "field_paths": [field_path] + ([prior_path] if prior_path else []),
             }
             if previous is None:
-                quality.append({
-                    "kind": "unavailable",
+                quality.append({         # the oldest stored period of its kind: there is nothing earlier to compare with
+                    "kind": "not_applicable",
                     "field_path": field_path,
-                    "reason": "No stored comparable period exists for year-on-year growth.",
+                    "reason": "The oldest stored period has no earlier year to compare with.",
                 })
             elif current_value is None or prior_value is None:
-                quality.append({
-                    "kind": "unavailable",
+                quality.append({         # the missing value itself is already listed once under its own field
+                    "kind": "not_applicable",
                     "field_path": field_path,
-                    "reason": "A current or prior stored value is unavailable.",
+                    "reason": "Year-on-year growth needs both years; the missing value is listed under its field.",
                 })
             elif prior_value <= 0:
                 quality.append({
@@ -628,6 +655,8 @@ def _technicals_section(
         if has_indicator_values
         else "insufficient_history"
     )
+    if technical_status == "available" and not (staleness or {}).get("stale"):     # the latest session is stored: an older range that had no history is not a gap in today's data
+        quality[:] = [q for q in quality if not (q.get("kind") == "failed_fetch" and q.get("field_path") == "market_data_syncs[interval=1d]")]
     return {
         "status": technical_status,
         "message": (
@@ -810,7 +839,7 @@ def render_brief(
             "reporting_period_note": "Not provided by source", "holdings": [],
             "warnings": ["No shareholding data was retrieved (Dhan Company Info unavailable or not mapped)."]},
         "data_quality": {
-            "status": "issues" if quality else "clear",
+            "status": "issues" if any(item.get("kind") != "not_applicable" for item in quality) else "clear",
             "items": quality,
         },
         "disclaimer": DISCLAIMER,
@@ -902,6 +931,12 @@ def render_brief(
     except Exception as exc:  # noqa: BLE001
         logger.exception("research_news_highlights_failed error_class=%s", type(exc).__name__)
         sections["news_highlights"] = {"status": "unavailable", "error": f"News highlights failed ({type(exc).__name__}); other sections are unaffected."}
+    if (sections.get("news_highlights") or {}).get("items"):       # exchange filings and mapped news were found: "no headline" would contradict Key news
+        quality[:] = [q for q in quality if q.get("field_path") != "research_sources.news"]
+        if not news["items"]:
+            news["message"] = "Company news and exchange filings are under Key news; no extra feed of your own is configured."
+        if isinstance(sections.get("data_quality"), dict):
+            sections["data_quality"]["status"] = "issues" if any(q.get("kind") != "not_applicable" for q in quality) else "clear"
     return sections, quality
 
 _HOLDING_KEYS = (("promoter_holding_pct", "Promoters"), ("fii_holding_pct", "FIIs"), ("dii_holding_pct", "DIIs"),

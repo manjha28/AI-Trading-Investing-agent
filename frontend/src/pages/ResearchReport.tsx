@@ -426,12 +426,13 @@ export function ResearchBriefView({ brief, instrument, sentimentSummary = null, 
   const marketEvents = (sentiment?.events.length ?? 0) - companyEvents.length;
   const groupedQuality = useMemo(() => {
     const groups = new Map<string, QualityItem & { count: number }>();
-    quality.items.forEach((item) => {
+    quality.items.filter((item) => item.kind !== 'not_applicable').forEach((item) => {
       const key = `${item.kind}|${item.reason}`;
       groups.set(key, { ...item, count: (groups.get(key)?.count ?? 0) + 1 });
     });
     return [...groups.values()];
   }, [quality.items]);
+  const expectedBlanks = quality.items.filter((item) => item.kind === 'not_applicable').length;
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
     event.preventDefault();
@@ -492,6 +493,7 @@ export function ResearchBriefView({ brief, instrument, sentimentSummary = null, 
       </>}
       {tab === 'Evidence' && <>
         <h3>Data quality &amp; sources</h3>
+        {expectedBlanks > 0 && <p className="rt-note">{expectedBlanks} blank field{expectedBlanks === 1 ? ' is' : 's are'} expected (not filed for that period, or not used for this kind of company) and not counted as gaps.</p>}
         {groupedQuality.length === 0 ? <p className="rt-empty">No stale, unavailable, failed-fetch or synthetic items recorded.</p> : <ul className="rt-list">{groupedQuality.map((item) => <li key={`${item.kind}-${item.reason}`}>
           <span className={`rt-pill rt-q-${item.kind}`}>{words(item.kind)}</span> {item.reason}{item.count > 1 && <small> · repeated across {item.count} fields</small>}</li>)}</ul>}
         {brief.failures.length > 0 && <Reasons title="Sources that failed" kind="block" items={brief.failures.map((f) => `${f.source} (${f.stage}): ${f.reason}`)} />}

@@ -448,8 +448,10 @@ def test_yahoo_supplies_what_dhan_lacks_and_screener_what_both_lack():
                               screener={"roce": 14, "dividend_yield": 1.0, "roe": 25}))
     m = result["metrics"]
     assert {k: m[k]["provider"] for k in ("pe_ttm", "price_to_sales", "peg", "enterprise_value", "ev_ebitda", "roe", "pb", "roce", "dividend_yield")} == {
-        "pe_ttm": "dhan", "price_to_sales": "yfinance", "peg": "yfinance", "enterprise_value": "yfinance", "ev_ebitda": "yfinance", "roe": "yfinance", "pb": "yfinance",
+        "pe_ttm": "dhan", "price_to_sales": None, "peg": None, "enterprise_value": "yfinance", "ev_ebitda": "yfinance", "roe": "yfinance", "pb": "yfinance",
         "roce": "screener", "dividend_yield": "screener"}
+    assert m["price_to_sales"]["origin"] == "calculated" and m["price_to_sales"]["cross_check"]["origin"] == "Yahoo Finance"   # Dhan market cap / filed TTM revenue first, Yahoo only cross-checks
+    assert m["peg"]["origin"] == "calculated"
     assert [c["provider"] + ":" + c["outcome"] for c in m["roce"]["source_chain"]] == ["dhan:not_reported", "yfinance:not_reported", "screener:used", "calculated:not_needed"]
     assert m["roe"]["source_chain"][2]["outcome"] == "not_checked"  # Screener ROE is never consulted once Yahoo is usable
 

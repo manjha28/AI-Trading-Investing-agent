@@ -223,7 +223,7 @@ class Settings(BaseSettings):
     nse_results_enabled: bool = False                              # Phase 6b: NSE filed financial results (XBRL) with filing dates. Off in code; the owner's local .env turns it on
     nse_raw_dir: str = "var/nse_raw"                               # every NSE response and XBRL document is stored here with its download date
     nse_min_interval_seconds: float = 2.2                          # polite spacing between NSE requests (at least 2 s)
-    nse_nightly_request_budget: int = 600                          # NSE requests per nightly run (the backfill script has no budget)
+    nse_nightly_request_budget: int = 2000                         # NSE requests per nightly run (about 75 minutes at 2.2 s; covers the owner universe in a few nights; the backfill script has no budget)
     ipo_nse_enabled: bool = False                                  # IPO analyser: NSE's public IPO pages (issue lists, category bids, offer documents). Off in code; the owner's .env turns it on, like the NSE results flag
     ipo_bse_enabled: bool = False                                  # IPO analyser: BSE's public SME (and mainboard, for de-duplication) IPO pages. BSE's Akamai bot management blocks every plain HTTP call, even with
                                                                     # matching cookies and headers, so this source drives a real (headed, under Xvfb) browser instead of PoliteNse; see app/research/ipo/sources.py. Off by default
