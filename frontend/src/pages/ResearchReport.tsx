@@ -3,18 +3,13 @@ import { ApiRequestError, apiRequest } from '../api';
 import { formatChange } from '../lib/formatChange';
 import { formatMoney } from '../lib/formatMoney';
 import { CandleChart, sessionCloseForVenue } from '../components/CandleChart';
-import { EngineHeadline, TechnicalEnginePanel, type Engine } from './TechnicalEnginePanel';
 import type {
-  AiAnalysis, AiStatus, HorizonAssessment, NewsHighlight, NewsHighlights, ShareholdingHistory, AiValuationView, Assessment, Shareholding, PeerMetric, Valuation, ValuationMetric, Brief, ComponentKey, FundamentalPeriod, HorizonKey, Instrument, QualityItem, ScoreComponent,
+  AiAnalysis, AiStatus, NewsHighlight, NewsHighlights, ShareholdingHistory, AiValuationView, Shareholding, Valuation, ValuationMetric, Brief, FundamentalPeriod, HorizonKey, Instrument, QualityItem,
   SentimentEvent, SentimentHistoryPoint,
 } from './researchTypes';
 import { formatIST } from '../lib/formatIST';
 
-const HORIZON_ORDER: HorizonKey[] = ['swing', 'positional', 'long_term'];
 const HORIZON_LABEL: Record<HorizonKey, string> = { swing: 'Swing', positional: 'Positional', long_term: 'Long-term' };
-const COMPONENT_ORDER: ComponentKey[] = ['fundamental', 'financial_trends', 'technical', 'news_sentiment', 'valuation'];
-// Briefs made before model 0.2.0 have no valuation component: show only the components the stored assessment really has.
-const presentKeys = (assessment: Assessment) => COMPONENT_ORDER.filter((key) => assessment.components[key]);
 const TABS = ['Summary', 'Fundamentals', 'Technicals', 'News', 'Evidence'] as const;
 type Tab = (typeof TABS)[number];
 
@@ -30,40 +25,16 @@ const num = (value: string | number | null | undefined, digits = 2) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed.toLocaleString('en-IN', { maximumFractionDigits: digits }) : '—';
 };
+const tone = (score: number | null) => score === null ? 'none' : score >= 65 ? 'good' : score >= 45 ? 'mid' : 'bad';
 const ist = (value: string | null | undefined) => formatIST(value);
 const words = (value: string) => value.replaceAll('_', ' ');
-const tone = (score: number | null) => score === null ? 'none' : score >= 65 ? 'good' : score >= 45 ? 'mid' : 'bad';
 const REC_TEXT: Record<string, string> = {
   BUY: 'Buy-leaning', HOLD: 'Hold', AVOID: 'Avoid', WAIT: 'Wait', INSUFFICIENT_EVIDENCE: 'Insufficient evidence',
 };
 
-function ScoreBar({ score }: { score: number | null }) {
-  return <div className={`rt-bar rt-${tone(score)}`} role="img" aria-label={score === null ? 'No score' : `Score ${score} of 100`}>
-    {score != null && <span style={{ width: `${score}%` }} />}
-  </div>;
-}
-
 function Reasons({ title, items, kind }: { title: string; items: string[]; kind: 'block' | 'warn' | 'info' }) {
   if (!items.length) return null;
   return <div className={`rt-reasons rt-reasons-${kind}`}><strong>{title}</strong><ul>{items.map((item) => <li key={item}>{item}</li>)}</ul></div>;
-}
-
-function ComponentCard({ component, weight }: { component: ScoreComponent; weight: number | undefined }) {
-  const scored = component.status === 'scored';
-  return <article className="rt-card rt-component" aria-label={component.label}>
-    <header><h4>{component.label}</h4>{weight !== undefined && <small>weight {Math.round(weight * 100)}%</small>}</header>
-    {scored ? <>
-      <div className="rt-score-row"><strong className={`rt-score rt-${tone(component.score)}`}>{num(component.score, 1)}</strong><span>/100 · {component.interpretation}</span></div>
-      <ScoreBar score={component.score} />
-      <dl className="rt-meta"><div><dt>Confidence</dt><dd>{num(component.confidence, 0)}%</dd></div><div><dt>Data coverage</dt><dd>{num(component.coverage_pct, 0)}%</dd></div></dl>
-      <ul className="rt-factors">{component.factors.slice(0, 4).map((f) => <li key={f.key}><span>{f.label}</span><b>{num(f.value, 2)}{f.unit && f.unit !== '' && !f.unit.startsWith('(') && !f.unit.startsWith('of') ? ` ${f.unit}` : ''}</b></li>)}</ul>
-    </> : <div className="rt-blocked"><strong>Not scored</strong><span>Coverage {component.coverage_pct === null ? 'unknown' : `${num(component.coverage_pct, 0)}%`}</span></div>}
-    {component.blockers.length > 0 && <details className="rt-blocked-why"><summary>Blocked: {component.blockers[0]}</summary>
-      {component.blockers.length > 1 && <ul>{component.blockers.slice(1).map((b) => <li key={b}>{b}</li>)}</ul>}</details>}
-    <Reasons title="Conflicting evidence" items={component.conflicts} kind="warn" />
-    <Reasons title="Missing evidence" items={component.missing.slice(0, 3)} kind="info" />
-    {component.missing.length > 3 && <details className="rt-more"><summary>{component.missing.length - 3} more missing items</summary><ul>{component.missing.slice(3).map((m) => <li key={m}>{m}</li>)}</ul></details>}
-  </article>;
 }
 
 function freshness(brief: Brief): { label: string; level: 'good' | 'mid' | 'bad' } {
@@ -72,119 +43,6 @@ function freshness(brief: Brief): { label: string; level: 'good' | 'mid' | 'bad'
   if (t.status === 'stale') return { label: `Price data stale${t.latest_bar ? ` · last bar ${t.latest_bar.slice(0, 10)}` : ''}`, level: 'bad' };
   if (t.status === 'unavailable' || t.status === 'insufficient_history') return { label: 'Price history unavailable', level: 'bad' };
   return { label: `Price data current${t.latest_bar ? ` · ${t.latest_bar.slice(0, 10)}` : ''}`, level: 'good' };
-}
-
-const DIM_TAB: Record<ComponentKey, Tab> = { fundamental: 'Fundamentals', financial_trends: 'Fundamentals', valuation: 'Fundamentals', technical: 'Technicals', news_sentiment: 'News' };
-
-function evidenceLines(assessment: Assessment, h: HorizonAssessment) {
-  const keys = presentKeys(assessment).filter((k) => h.components_used.includes(k));
-  const factors = keys.flatMap((k) => assessment.components[k].factors.map((f) => ({ ...f, dim: assessment.components[k].label.replace(' Intelligence', '') })));
-  return {
-    strengths: factors.filter((f) => f.sub_score >= 65).sort((x, y) => y.sub_score - x.sub_score).slice(0, 3),
-    weak: factors.filter((f) => f.sub_score < 45).sort((x, y) => x.sub_score - y.sub_score).slice(0, 3),
-    flags: [...h.gates.map((g) => g.detail), ...keys.flatMap((k) => assessment.components[k].risk_flags)].slice(0, 4),
-  };
-}
-
-function AssessmentPanel({ brief, instrument, horizon, onHorizon, onJump, engineShown = false }: {
-  brief: Brief; instrument?: Instrument | null; horizon: HorizonKey; onHorizon: (h: HorizonKey) => void; onJump?: (tab: Tab) => void; engineShown?: boolean;
-}) {
-  const assessment: Assessment | undefined = brief.sections.assessment;
-  const fresh = freshness(brief);
-  const title = instrument ? `${instrument.display_name}` : 'Selected instrument';
-  if (!assessment || assessment.error) {
-    return <section className="rt-card rt-hero" aria-label="Primary assessment">
-      <h2>{title}</h2>
-      <div className="rt-reasons rt-reasons-block"><strong>No algorithmic assessment in this report</strong>
-        <ul><li>{assessment?.error ?? 'This report was generated before the scoring engine was added. Run research again to calculate scores.'}</li></ul></div>
-    </section>;
-  }
-  const h = assessment.horizons[horizon];
-  const lines = evidenceLines(assessment, h);
-  const onKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-    event.preventDefault();
-    const next = HORIZON_ORDER[(index + (event.key === 'ArrowRight' ? 1 : HORIZON_ORDER.length - 1)) % HORIZON_ORDER.length];
-    onHorizon(next);
-    document.getElementById(`rt-horizon-${next}`)?.focus();
-  };
-  return <section className="rt-card rt-hero rt-verdict" aria-label="Primary assessment">
-    <header className="rt-hero-head">
-      <div>
-        <h2>{title}</h2>
-        <p>{instrument ? `${instrument.symbol} · ${instrument.venue}` : ''} · {HORIZON_LABEL[horizon]} horizon</p>
-      </div>
-      <div className="rt-chips">
-        <span className={`rt-chip rt-${fresh.level}`}>{fresh.label}</span>
-        <span className="rt-chip">Assessed {ist(assessment.generated_at)}</span>
-      </div>
-    </header>
-    <div className="rt-horizon-tabs" role="tablist" aria-label="Investment horizon">
-      {HORIZON_ORDER.map((key, index) => {
-        const item = assessment.horizons[key];
-        return <button key={key} id={`rt-horizon-${key}`} role="tab" type="button" aria-selected={horizon === key} tabIndex={horizon === key ? 0 : -1}
-          className={horizon === key ? 'active' : ''} onClick={() => onHorizon(key)} onKeyDown={(e) => onKey(e, index)}>
-          <small>{HORIZON_LABEL[key]}</small>
-          <b className={`rt-${tone(item.score)}`}>{item.score === null ? '—' : num(item.score, 0)}</b>
-          <span>{engineShown ? 'Evidence score' : REC_TEXT[item.recommendation]}</span>
-        </button>;
-      })}
-    </div>
-    <div className="rt-verdict-body" role="tabpanel">
-      <div className="rt-hero-score">
-        <small>{engineShown ? 'Evidence score' : 'Algorithmic score'} · {HORIZON_LABEL[horizon]}</small>
-        <div className="rt-score-row"><strong className={`rt-score rt-big rt-${tone(h.score)}`}>{h.score === null ? '—' : num(h.score, 1)}</strong><span>{h.score === null ? 'not calculated' : '/100'}</span></div>
-        <ScoreBar score={h.score} />
-        {engineShown ? <p className="rt-note">One of the inputs behind the confidence score above. The Buy, Watch or Avoid call is the one above.</p>
-          : <div className="rt-rec"><span className={`rt-rec-chip rec-${h.recommendation}`}>{REC_TEXT[h.recommendation]}</span>
-          {h.raw_recommendation && h.raw_recommendation !== h.recommendation && <small>Score alone indicated {REC_TEXT[h.raw_recommendation] ?? h.raw_recommendation}; a risk gate withheld it.</small>}</div>}
-        <dl className="rt-meta">
-          {!engineShown && <div><dt>Confidence</dt><dd>{h.confidence === null ? '—' : `${num(h.confidence, 0)}%`}</dd></div>}
-          <div><dt>Evidence quality</dt><dd>{num(h.scored_weight * 100, 0)}% of weight scored</dd></div>
-        </dl>
-      </div>
-      <div className="rt-vcol rt-vcol-good"><h4>What supports it</h4>
-        {lines.strengths.length ? <ul>{lines.strengths.map((f) => <li key={f.key}><span>{f.label}</span><b>{num(f.value, 1)}{f.unit && !f.unit.startsWith('(') && !f.unit.startsWith('of') ? ` ${f.unit}` : ''}</b><small>{f.dim}</small></li>)}</ul>
-          : <p className="rt-empty">No factor scores strongly for this horizon.</p>}</div>
-      <div className="rt-vcol rt-vcol-bad"><h4>Watch-outs</h4>
-        {lines.flags.length > 0 && <ul className="rt-flags">{lines.flags.map((f) => <li key={f}>{f}</li>)}</ul>}
-        {lines.weak.length > 0 && <ul>{lines.weak.map((f) => <li key={f.key}><span>{f.label}</span><b>{num(f.value, 1)}{f.unit && !f.unit.startsWith('(') && !f.unit.startsWith('of') ? ` ${f.unit}` : ''}</b><small>{f.dim}</small></li>)}</ul>}
-        {lines.flags.length === 0 && lines.weak.length === 0 && <p className="rt-empty">No weak factors or active gates for this horizon.</p>}
-        {h.blockers.length > 0 && <ul className="rt-flags">{h.blockers.map((b) => <li key={b}>{b}</li>)}</ul>}</div>
-    </div>
-    <div className="rt-dims" role="list" aria-label="Score by dimension">{presentKeys(assessment).map((key) => {
-      const c = assessment.components[key];
-      return <button key={key} type="button" role="listitem" className="rt-dim" onClick={() => onJump?.(DIM_TAB[key])} title={c.status === 'scored' ? c.interpretation ?? '' : c.blockers[0] ?? 'Not scored'}>
-        <small>{c.label.replace(' Intelligence', '')}</small>
-        <b className={`rt-${tone(c.score)}`}>{c.score === null ? 'Not scored' : num(c.score, 0)}</b>
-        <ScoreBar score={c.score} />
-      </button>;
-    })}</div>
-    <details className="rt-hero-why rt-fold">
-      <summary>How {HORIZON_LABEL[horizon]} is weighted</summary>
-      <div className="rt-table-wrap"><table className="rt-table">
-        <thead><tr><th>Dimension</th><th>Weight</th><th>Used</th><th>Score</th></tr></thead>
-        <tbody>{presentKeys(assessment).map((key) => {
-          const c = assessment.components[key];
-          const used = h.contributions.find((x) => x.component === key);
-          return <tr key={key}><td>{c.label.replace(' Intelligence', '')}</td><td>{h.weights[key] === undefined ? '—' : `${Math.round(h.weights[key] * 100)}%`}</td>
-            <td>{used ? `${Math.round(used.effective_weight * 100)}%` : 'excluded'}</td><td>{c.score === null ? 'blocked' : num(c.score, 1)}</td></tr>;
-        })}</tbody>
-      </table></div>
-    </details>
-    <p className="rt-provisional"><b>Provisional model</b> ({assessment.model_version}). {assessment.validation.statement} Not backtested. Decision support, not investment advice.</p>
-    <details className="rt-fold"><summary>Score breakdown by dimension</summary>
-      <div className="rt-component-grid">{presentKeys(assessment).map((key) => <ComponentCard key={key} component={assessment.components[key]} weight={h.weights[key]} />)}</div></details>
-  </section>;
-}
-
-function FactorTable({ component }: { component: ScoreComponent }) {
-  if (!component.factors.length) return <p className="rt-empty">No metrics could be computed. {component.blockers.join(' ')}</p>;
-  return <div className="rt-table-wrap"><table className="rt-table">
-    <thead><tr><th>Metric</th><th>Value</th><th>Sub-score</th><th>Basis</th></tr></thead>
-    <tbody>{component.factors.map((f) => <tr key={f.key}><td>{f.label}</td><td>{num(f.value, 2)} {f.unit.startsWith('(') || f.unit.startsWith('of') ? '' : f.unit}</td>
-      <td><ScoreBar score={f.sub_score} /></td><td>{f.basis}</td></tr>)}</tbody>
-  </table></div>;
 }
 
 // Third item: true for monetary totals shown in compact units; EPS, margins and share counts keep their own units.
@@ -402,7 +260,6 @@ export function AiAnalysisPanel({ brief, horizon }: { brief: Brief; horizon: Hor
   </section>;
 }
 
-const PEER_LABEL: Record<string, string> = { pe_ttm: 'P/E', pb: 'P/B', price_to_sales: 'Price / Sales' };
 const PRIMARY_KEYS = ['market_cap', 'enterprise_value', 'pe_ttm', 'pb', 'ev_ebitda', 'price_to_sales', 'peg', 'dividend_yield'];
 const QUALITY_KEYS = ['roe', 'roce', 'interest_coverage', 'book_value_per_share'];
 const PROVIDER_NAME: Record<string, string> = { dhan: 'Dhan', yfinance: 'Yahoo', screener: 'Screener', angel_one: 'Angel One', twelve_data: 'Twelve Data' };
@@ -429,62 +286,25 @@ function ValuationCard({ metric, currency, compact = false }: { metric: Valuatio
   </div>;
 }
 
-function PeerRow({ label, peer, group }: { label: string; peer: PeerMetric; group?: string }) {
-  const parsed = peer.percentile_rank == null || peer.percentile_rank === '' ? NaN : Number(peer.percentile_rank);
-  const rank = Number.isFinite(parsed) ? parsed : null; // missing rank is unknown, never 0 (= "cheapest")
-  return <div className="rt-vpeer">
-    <div className="rt-vpeer-head"><b>{label}</b><span>{peer.subject}x <small>vs peer median {peer.peer_median}x</small></span></div>
-    {rank === null ? <small>{peer.peer_count} peers{group ? ` · ${group}` : ''} · percentile —</small> : <>
-      <div className="rt-vpeer-bar" role="img" aria-label={`${label} is cheaper than ${100 - rank}% of peers`}>
-        <span className="rt-vpeer-band" style={{ left: '25%', width: '50%' }} /><span className="rt-vpeer-dot" style={{ left: `${Math.min(97, Math.max(3, rank))}%` }} /></div>
-      <small>{peer.peer_count} peers{group ? ` · ${group}` : ''} · {ordinal(rank)} percentile (lower is cheaper)</small></>}
-  </div>;
-}
-const ordinal = (n: number) => `${Math.round(n)}${['th', 'st', 'nd', 'rd'][(Math.round(n) % 100 - 20) % 10] ?? ['th', 'st', 'nd', 'rd'][Math.round(n) % 100] ?? 'th'}`;
-
 function ValuationPanel({ valuation }: { valuation: Valuation | undefined }) {
   if (!valuation || valuation.error) {
     return <p className="rt-empty">{valuation?.error ?? 'This report was generated before Valuation Intelligence existed. Run research again.'}</p>;
   }
-  const all = Object.values(valuation.metrics);
   const primary = PRIMARY_KEYS.map((k) => valuation.metrics[k]).filter(hasValue);
   const quality = QUALITY_KEYS.map((k) => valuation.metrics[k]).filter(hasValue);
-  const peers = valuation.peer_comparison;
-  const compared = peers ? Object.entries(peers.metrics).filter(([, p]) => p.status === 'compared') : [];
-  const thin = peers ? Object.entries(peers.metrics).filter(([, p]) => p.status !== 'compared') : [];
-  const scoring = valuation.scoring;
-  const shown = all.filter(hasValue);
-  const missing = all.filter((m) => m.value === null);
   return <>
     <header className="rt-vhead">
       <h3>Valuation</h3>
       {valuation.price.current && <span className="rt-vprice">{formatMoney(valuation.price.value, valuation.currency)} <small>close {valuation.price.as_of}</small></span>}
-      {scoring?.status === 'scored' && <span className="rt-pill rt-v-calculated">Score {num(scoring.score, 0)} · {scoring.label}</span>}
     </header>
-    <p className="rt-vnote">Valuation contributes to Research scoring only where sufficient reliable evidence is available.</p>
     {primary.length === 0 && quality.length === 0 && <p className="rt-empty">No valuation metrics can be shown yet: {valuation.price.current ? 'the required fundamentals are missing.' : (valuation.price.problem ?? 'there is no current share price.')}</p>}
     {primary.length > 0 && <div className="rt-vgrid">{primary.map((m) => <ValuationCard key={m.key} metric={m} currency={valuation.currency} />)}</div>}
     {quality.length > 0 && <section className="rt-vsection"><h4>Financial quality</h4>
       <div className="rt-vgrid rt-vgrid-compact">{quality.map((m) => <ValuationCard key={m.key} metric={m} currency={valuation.currency} compact />)}</div></section>}
-    {(compared.length > 0 || thin.length > 0) && <section className="rt-vsection"><h4>Peer comparison</h4>
-      {compared.map(([key, p]) => <PeerRow key={key} label={PEER_LABEL[key] ?? key} peer={p} group={peers?.peer_group} />)}
-      {compared.length === 0 && <p className="rt-vmuted">Not enough comparable peers yet ({Math.max(...thin.map(([, p]) => p.peer_count))} of {MIN_PEERS_SHOWN} needed).</p>}
-      {compared.length > 0 && thin.length > 0 && <p className="rt-vmuted">{thin.map(([k]) => PEER_LABEL[k] ?? k).join(', ')}: not enough comparable peers.</p>}
-    </section>}
-    <details className="rt-more rt-vdetails"><summary>Sources, freshness and methodology</summary>
-      <ul>
-        {shown.map((m) => <li key={m.key}><b>{m.label}</b> — {sourceLabel(m) ?? 'n/a'}{m.reporting_period ? ` · period ${m.reporting_period}` : ''}{m.retrieved_at ? ` · retrieved ${m.retrieved_at.slice(0, 10)}` : ''}{m.statement_basis ? ` · ${m.statement_basis}` : ''}
-          {m.basis ? <small>{m.basis}</small> : null}
-          {m.cross_check ? <small>Cross-check ({m.cross_check.origin}): {m.cross_check.value}, {m.cross_check.difference_pct}% apart</small> : null}
-          {m.warnings.map((w) => <small key={w}>Note: {w}</small>)}</li>)}
-        {missing.length > 0 && <li><b>Not available</b>{missing.map((m) => <small key={m.key}>{m.label}: {m.reason ?? 'no data'}</small>)}</li>}
-        <li><b>Scoring</b>{scoring ? <small>{scoring.version} · {scoring.status === 'scored' ? 'scored' : 'not scored'}</small> : null}
-          {scoring?.status === 'blocked' && scoring.blockers.map((x) => <small key={x}>{x}</small>)}<small>{valuation.model_version} · Decision support, not investment advice.</small></li>
-      </ul></details>
+
+
   </>;
 }
-const MIN_PEERS_SHOWN = 5;
-
 function signed(value: string | null | undefined) {
   if (value === null || value === undefined) return <span className="rt-muted">—</span>;
   const n = Number(value);
@@ -581,16 +401,12 @@ function ShareholdingPanel({ shareholding, history }: { shareholding: Shareholdi
   </>;
 }
 
-export function ResearchBriefView({ brief, instrument, horizon = 'positional', onHorizon, sentimentHistory = [], showAi = false, engineShown = false }: {
+export function ResearchBriefView({ brief, instrument, sentimentHistory = [] }: {
   brief: Brief; instrument?: Instrument | null; horizon?: HorizonKey; onHorizon?: (h: HorizonKey) => void; sentimentHistory?: SentimentHistoryPoint[]; showAi?: boolean;
   engineShown?: boolean;   // the engine's call is on screen above: show this report's score as evidence only, with no second Buy/Watch
 }) {
-  const [localHorizon, setLocalHorizon] = useState<HorizonKey>(horizon);
-  const active = onHorizon ? horizon : localHorizon;
-  const setActive = onHorizon ?? setLocalHorizon;
   const [tab, setTab] = useState<Tab>('Summary');
   const { fundamentals, technicals, news, news_sentiment: sentiment, collector_status: collectors, data_quality: quality } = brief.sections;
-  const assessment = brief.sections.assessment && !brief.sections.assessment.error ? brief.sections.assessment : undefined;
   const companyEvents = useMemo(() => (sentiment?.events ?? []).filter((e) => e.items.some((i) => i.instrument_id === brief.instrument_id)), [sentiment, brief.instrument_id]);
   const marketEvents = (sentiment?.events.length ?? 0) - companyEvents.length;
   const groupedQuality = useMemo(() => {
@@ -609,24 +425,14 @@ export function ResearchBriefView({ brief, instrument, horizon = 'positional', o
     document.getElementById(`rt-tab-${next}`)?.focus();
   };
   const snap = fundamentals.snapshot.values ?? {};
-  const blockedDims = assessment ? presentKeys(assessment).filter((k) => assessment.components[k].status !== 'scored').map((k) => `${assessment.components[k].label.replace(' Intelligence', '')}: ${assessment.components[k].blockers[0] ?? 'not scored'}`) : [];
-  const allRisks = assessment ? presentKeys(assessment).flatMap((k) => assessment.components[k].risk_flags.map((f) => `${assessment.components[k].label}: ${f}`)) : [];
 
   return <div className="rt-report" id="research-report">
-    <details className="rt-fold rt-breakdown" open><summary>Scoring breakdown · all horizons</summary><AssessmentPanel brief={brief} instrument={instrument} horizon={active} onHorizon={setActive} onJump={setTab} engineShown={engineShown} /></details>
     <div className="rt-tabs" role="tablist" aria-label="Research sections">
       {TABS.map((name, index) => <button key={name} id={`rt-tab-${name}`} role="tab" type="button" aria-selected={tab === name} aria-controls="rt-panel"
         tabIndex={tab === name ? 0 : -1} className={tab === name ? 'active' : ''} onClick={() => setTab(name)} onKeyDown={(e) => onTabKey(e, index)}>{name}</button>)}
     </div>
     <section className="rt-card rt-panel" id="rt-panel" role="tabpanel" aria-labelledby={`rt-tab-${tab}`}>
       {tab === 'Summary' && <>
-        {showAi && <AiAnalysisPanel brief={brief} horizon={active} />}
-        {assessment && blockedDims.length > 0 && <div className="rt-reasons rt-reasons-info"><strong>Dimensions that could not be scored</strong>
-          {presentKeys(assessment).filter((k) => assessment.components[k].status !== 'scored').map((k) => {
-            const c = assessment.components[k];
-            return <details key={k} className="rt-ov-why"><summary>{c.label.replace(' Intelligence', '')}: {c.blockers.length ? 'Insufficient evidence — details' : 'Not scored'}</summary>
-              {c.blockers.length > 0 && <ul>{c.blockers.map((b) => <li key={b}>{b}</li>)}</ul>}</details>;
-          })}</div>}
         <h4>Key news</h4>
         <NewsHighlightsPanel highlights={brief.sections.news_highlights} limit={3} />
         <details className="rt-fold"><summary>Company snapshot</summary>
@@ -640,46 +446,20 @@ export function ResearchBriefView({ brief, instrument, horizon = 'positional', o
         <nav className="rt-subnav" aria-label="Fundamentals sections">
           {[['factors', 'Quality'], ['valuation', 'Valuation'], ['shareholding', 'Shareholding'], ['statements', 'Statements']].map(([id, label]) => <button key={id} type="button" className="rt-link" onClick={() => document.getElementById(`rt-sec-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>{label}</button>)}
         </nav>
-        <section className="rt-sec" id="rt-sec-factors">
-        {assessment ? <>
-        <h3>Fundamental Intelligence</h3>
-        {assessment.financial_sector && <p className="rt-note">Financial-sector company: leverage, margin and cash-flow ratios are excluded as not comparable; asset quality and capital adequacy are not stored.</p>}
-        <FactorTable component={assessment.components.fundamental} />
-        <Reasons title="Blocked because" items={assessment.components.fundamental.blockers} kind="block" />
-        <Reasons title="Missing evidence" items={assessment.components.fundamental.missing} kind="info" />
-        <Reasons title="Risk flags" items={assessment.components.fundamental.risk_flags} kind="warn" />
-        <p className="rt-note">{assessment.components.fundamental.notes.join(' ')}</p>
-        </> : <p className="rt-empty">No scoring in this older report. Run research again.</p>}
-        </section>
+        <section className="rt-sec" id="rt-sec-factors"><h3>Company fundamentals</h3><p className="rt-note">Financial data and its source periods are available in the Statements and Valuation sections.</p></section>
         <section className="rt-sec" id="rt-sec-valuation"><ValuationPanel valuation={brief.sections.valuation} /></section>
         <section className="rt-sec" id="rt-sec-shareholding"><ShareholdingPanel shareholding={brief.sections.shareholding} history={brief.sections.shareholding_history} /></section>
         <section className="rt-sec" id="rt-sec-statements">
         <h3>Financial statements</h3>
         <StatementsTable brief={brief} />
-        {assessment && <><h4>Financial Trends Intelligence</h4><FactorTable component={assessment.components.financial_trends} />
-          <Reasons title="Conflicting evidence" items={assessment.components.financial_trends.conflicts} kind="warn" />
-          <Reasons title="Blocked because" items={assessment.components.financial_trends.blockers} kind="block" />
-          <Reasons title="Missing evidence" items={assessment.components.financial_trends.missing} kind="info" /></>}
+
         </section>
       </>}
       {tab === 'Technicals' && <>
         <h3>Technical analysis · stored daily bars</h3>
         {technicals.staleness?.reason && <div className="rt-reasons rt-reasons-block"><strong>Technical data is not current</strong><ul><li>{technicals.staleness.reason}</li></ul></div>}
         {technicals.message && !technicals.staleness?.reason && <p className="rt-note">{technicals.message}</p>}
-        <div className="rt-tech-layout">
-          <div>{instrument && !instrument.is_synthetic ? <TechnicalChart instrument={instrument} /> : <p className="rt-empty">No chart for synthetic or unselected instruments.</p>}
-            </div>
-          <div className="rt-table-wrap"><table className="rt-table rt-compact">
-            <thead><tr><th>Indicator</th><th>Value</th><th>Bars</th></tr></thead>
-            <tbody>{Object.entries(technicals.indicators).map(([name, item]) => <tr key={name}><td>{words(name)}</td><td>{item.value === null ? 'Insufficient history' : num(item.value, 2)}</td><td>{item.bars_used}/{item.bars_required}</td></tr>)}</tbody>
-          </table></div>
-        </div>
-        <h4>Technical engine · {HORIZON_LABEL[active]}</h4>
-        <EngineHeadline engine={(brief.sections as unknown as { technical_engine?: Engine }).technical_engine} />
-        <TechnicalEnginePanel engine={(brief.sections as unknown as { technical_engine?: Engine }).technical_engine} horizon={active} />
-        {assessment && <><h4>Technical Intelligence</h4><FactorTable component={assessment.components.technical} />
-          <Reasons title="Blocked because" items={assessment.components.technical.blockers} kind="block" />
-          <Reasons title="Risk flags" items={assessment.components.technical.risk_flags} kind="warn" /></>}
+        {instrument && !instrument.is_synthetic ? <TechnicalChart instrument={instrument} /> : <p className="rt-empty">No chart for synthetic or unselected instruments.</p>}
         <small className="rt-note">Source {technicals.source ?? '—'} · latest bar {technicals.latest_bar ? technicals.latest_bar.slice(0, 10) : '—'}{technicals.staleness?.expected_session ? ` · expected session ${technicals.staleness.expected_session}` : ''}</small>
       </>}
       {tab === 'News' && <>
@@ -693,34 +473,6 @@ export function ResearchBriefView({ brief, instrument, horizon = 'positional', o
           <a href={item.url} target="_blank" rel="noreferrer">{item.headline}</a><small>{item.publisher} · {item.published_at ? ist(item.published_at) : 'publication time unavailable'}</small></li>)}</ul></>}
         {news.items.length === 0 && news.message && <p className="rt-note">{news.message}</p>}
         </details>
-      </>}
-      {tab === 'News' && <>
-        <h3>News &amp; Sentiment Intelligence</h3>
-        {assessment ? <>
-          <dl className="rt-kv">
-            <div><dt>Company events</dt><dd>{companyEvents.length}</dd></div>
-            <div><dt>Market-wide events (context)</dt><dd>{marketEvents}</dd></div>
-            <div><dt>Score</dt><dd>{assessment.components.news_sentiment.score === null ? 'Not scored' : num(assessment.components.news_sentiment.score, 1)}</dd></div>
-            <div><dt>Confidence</dt><dd>{assessment.components.news_sentiment.confidence === null ? '—' : `${num(assessment.components.news_sentiment.confidence, 0)}%`}</dd></div>
-          </dl>
-          <Reasons title="Not scored because" items={assessment.components.news_sentiment.blockers} kind="block" />
-          <Reasons title="Contradictory evidence" items={assessment.components.news_sentiment.conflicts} kind="warn" />
-          <Reasons title="Flags" items={assessment.components.news_sentiment.risk_flags} kind="warn" />
-          <p className="rt-note">{assessment.components.news_sentiment.notes.join(' ')}</p>
-        </> : null}
-        {sentiment && <p className="rt-note">Event-level sentiment groups duplicate coverage into one reading; individual publisher readings are listed inside each event. Classifier {sentiment.classifier_version ?? 'unknown'} · validation {sentiment.validation_status ?? 'unknown'} (heuristic, not predictive).</p>}
-        <h4>Sentiment history (company)</h4><Sparkline points={sentimentHistory} />
-        {companyEvents.slice(0, 8).map((e) => <EventRow key={e.event_key} event={e} />)}
-      </>}
-      {tab === 'Evidence' && <>
-        <h3>Risks &amp; scenarios</h3>
-        {assessment ? <>
-          <Reasons title="Active risk flags" items={allRisks} kind="warn" />
-          {allRisks.length === 0 && <p className="rt-empty">No component risk flags were raised from available data.</p>}
-          <Reasons title={`Gates applied · ${HORIZON_LABEL[active]}`} items={assessment.horizons[active].gates.map((g) => g.detail)} kind="warn" />
-          <Reasons title="Risk gates not yet implemented (absence of a flag here is not an all-clear)" items={assessment.not_implemented_gates} kind="info" />
-        </> : <p className="rt-empty">No scoring in this older report.</p>}
-        <p className="rt-note">Scenario analysis (bull/base/bear) is not produced: there is no scenario engine, and no figures are invented.</p>
       </>}
       {tab === 'Evidence' && <>
         <h3>Data quality &amp; sources</h3>

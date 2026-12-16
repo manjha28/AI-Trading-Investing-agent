@@ -34,7 +34,7 @@ const IN_TRADE = new Set(['open', 'book_profit']);
 export type WinConfidence = { line: string; band?: string | null; band_label?: string | null; tooltip?: string | null; expected_r?: number | null };
 export type Confidence = { score: number; win_confidence?: WinConfidence | null; band: string; kind?: 'factor_v2'; label?: string; grade?: string | null; measured_line?: string | null; factor_rank?: { rank: number; of: number; composite: number; percentile: number; as_of?: string; universe_size?: number; text: string } | null; setup?: { label: string; checks: { key: string; label: string; result: string; reason: string; veto: boolean }[]; failed_vetoes: string[] }; note: string; parts: { key: string; label: string; value: number; weight: number }[]; horizon?: string };
 /** The latest user-facing verdict per horizon; older research versions remain in the background. */
-export type EngineHorizon = { decision: string; label: string; why?: string[] };
+export type EngineHorizon = { decision: string; label: string; score?: number | null; why?: string[] };
 export type Engine = { horizons: Record<string, EngineHorizon>; headline: ({ horizon: string } & EngineHorizon) | null };
 type HorizonRec = { recommendation: string | null; verdict?: string | null; score: number | null; confidence: number | null; buy_confidence?: Confidence | null; why_not: string[]; data_note?: string | null };
 type Bucket = 'buy' | 'setup_waiting' | 'in_trade' | 'radar' | 'hold' | 'no_new_entry' | 'stale_data' | 'not_enough_data';
@@ -302,7 +302,7 @@ export function CallChips({ calls }: { calls?: Call[] }) {
 
 const CALL_TONE: Record<Call['result'], 'positive' | 'negative' | 'info' | 'neutral'> = { right: 'positive', wrong: 'negative', open: 'info', no_trade: 'neutral' };
 const CALL_FILTERS: { key: string; label: string; pick: (c: Call) => boolean }[] = [
-  { key: 'open', label: 'Open', pick: (c) => ACTIVE_CALL.has(c.status) }, { key: 'waiting', label: 'Waiting for entry', pick: (c) => c.status === 'waiting' }, { key: 'in_trade', label: 'In trade', pick: (c) => IN_TRADE.has(c.status) },
+  { key: 'open', label: 'Open', pick: (c) => ACTIVE_CALL.has(c.status) }, { key: 'waiting', label: 'Waiting for entry', pick: (c) => c.status === 'waiting' }, { key: 'in_trade', label: 'In trade (entry reached)', pick: (c) => IN_TRADE.has(c.status) },
   { key: 'right', label: 'Went right', pick: (c) => c.result === 'right' }, { key: 'wrong', label: 'Went wrong', pick: (c) => c.result === 'wrong' },
   { key: 'no_trade', label: 'No trade', pick: (c) => c.result === 'no_trade' }, { key: 'all', label: 'All', pick: () => true },
 ];
@@ -335,7 +335,7 @@ export function OurCalls({ tracked, onOpen }: { tracked: Tracked; onOpen: (c: Ca
     </div>
     {s?.by_horizon && <div className="rt-call-record" aria-label="Record by horizon">{HORIZONS.map((h) => { const r = s.by_horizon?.[h]; return r ? <div key={h}><b>{HORIZON_NAME[h]}</b><span>{r.closed ? `${r.right} of ${r.closed} right (${r.hit_rate_pct}%)` : 'no closed call yet'}</span><small>{r.avg_return_pct != null ? `average ${r.avg_return_pct > 0 ? '+' : ''}${r.avg_return_pct}% · ` : ''}{r.open} open</small></div> : null; })}</div>}
     {s?.rule && <p className="rt-note">{s.rule} Expected dates come from how long moves of the same size took in the stock&apos;s own history.</p>}
-    <DataTable caption="Our calls" columns={columns} rows={shown} rowKey={(c) => `${c.instrument_id}-${c.horizon}-${c.called_on}`} onRowClick={onOpen} virtualiseAbove={100} empty={tracked.calls.length ? 'No call matches these filters.' : 'No buy call has been made yet.'} />
+    <DataTable caption="Our calls" columns={columns} rows={shown} rowKey={(c) => `${c.instrument_id}-${c.horizon}-${c.called_on}`} onRowClick={onOpen} virtualiseAbove={100} empty={tracked.calls.length ? filter === 'in_trade' ? 'No tracked call has reached its entry price on a completed daily candle yet.' : 'No call matches these filters.' : 'No buy call has been made yet.'} />
     {tracked.disclaimer && <p className="rt-note">{tracked.disclaimer}</p>}
   </section>;
 }

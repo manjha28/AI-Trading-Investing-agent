@@ -61,49 +61,11 @@ describe('plainText', () => {
 });
 
 describe('ResearchBriefView', () => {
-  it('shows the calculated score, withheld recommendation and the gate that caused it', () => {
-    render(<ResearchBriefView brief={brief(assessment())} instrument={{ id: 'i1', symbol: 'RELIANCE', display_name: 'Reliance Industries', venue: 'NSE', is_synthetic: false }} />);
-    const hero = screen.getByRole('region', { name: 'Primary assessment' });
-    expect(within(hero).getByText('71.4')).toBeInTheDocument();
-    expect(within(hero).getAllByText('Wait').length).toBeGreaterThan(0);
-    expect(within(hero).getByText(/a risk gate withheld it/)).toBeInTheDocument();
-    expect(within(hero).getByText('Technical data is stale.')).toBeInTheDocument();
-    expect(within(hero).getByText(/Provisional model/)).toBeInTheDocument();
-  });
-
-  it('shows no second Buy, Wait or Watch call when the engine\'s call is already on screen', () => {
-    render(<ResearchBriefView brief={brief(assessment())} instrument={null} engineShown />);
-    const hero = screen.getByRole('region', { name: 'Primary assessment' });
-    expect(within(hero).getByText('71.4')).toBeInTheDocument();                                   // the score stays, as evidence
-    for (const word of ['Wait', 'Buy', 'Watch', 'Avoid']) expect(within(hero).queryByText(word)).toBeNull();
-    expect(within(hero).queryByText(/a risk gate withheld it/)).toBeNull();
-    expect(within(hero).getByText(/The Buy, Watch or Avoid call is the one above/)).toBeInTheDocument();
-  });
-
-  it('shows the precise blocker for a blocked horizon and for blocked components, never a placeholder score', () => {
+  it('keeps legacy scores, factor breakdowns, and model internals out of the stock report', () => {
     render(<ResearchBriefView brief={brief(assessment())} instrument={null} />);
-    fireEvent.click(screen.getByRole('tab', { name: /Swing/ }));
-    expect(screen.getByText('Technical Intelligence is required for Swing and is blocked.')).toBeInTheDocument();
-    expect(screen.getAllByText('Latest bar 2026-11-03; expected 2026-11-04.').length).toBeGreaterThan(0);
-    expect(within(screen.getByLabelText('technical Intelligence')).getByText('Not scored')).toBeInTheDocument();
-    expect(within(screen.getByLabelText('technical Intelligence')).queryByText(/\d+\.\d/)).toBeNull();
-  });
-
-  it('switches the primary assessment when a horizon is selected', () => {
-    render(<ResearchBriefView brief={brief(assessment())} instrument={null} />);
-    fireEvent.click(screen.getByRole('tab', { name: /Long-term/ }));
-    expect(within(screen.getByRole('region', { name: 'Primary assessment' })).getAllByText('66').length).toBeGreaterThan(0);
-    expect(screen.getByText(/How Long-term is weighted/)).toBeInTheDocument();
-  });
-
-  it('explains a legacy report without an assessment instead of inventing scores', () => {
-    render(<ResearchBriefView brief={brief(undefined)} instrument={null} />);
-    expect(screen.getByText(/generated before the scoring engine was added/)).toBeInTheDocument();
-  });
-
-  it('surfaces a scoring error without hiding the evidence tabs', () => {
-    render(<ResearchBriefView brief={brief(assessment({ error: 'Scoring failed (ValueError); evidence is unaffected.' }))} instrument={null} />);
-    expect(screen.getByText(/Scoring failed \(ValueError\)/)).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Primary assessment' })).toBeNull();
+    expect(screen.queryByText('71.4')).toBeNull();
+    expect(screen.queryByText(/Scoring breakdown|Provisional model|Evidence quality|Fundamental Intelligence/)).toBeNull();
     expect(screen.getByRole('tab', { name: 'Evidence' })).toBeInTheDocument();
   });
 
@@ -113,7 +75,7 @@ describe('ResearchBriefView', () => {
     render(<ResearchBriefView brief={b} instrument={null} />);
     fireEvent.click(screen.getByRole('tab', { name: 'Technicals' }));
     expect(screen.getByText(/last completed NSE session is 2026-11-04/)).toBeInTheDocument();
-    expect(screen.getByText(/predates the technical engine/)).toBeInTheDocument();
+    expect(screen.queryByText(/predates the technical engine/)).toBeNull();
   });
 
   it('renders empty states for news and financial statements', () => {
@@ -228,14 +190,12 @@ describe('Compact layout controls', () => {
     expect(buttons.some((b) => b.textContent === 'Show more')).toBe(true); // the long reasoning is clamped with its own toggle
   });
 
-  it('shows valuation blockers concisely in the overview with the detailed reasons expandable', () => {
+  it('does not expose internal valuation blockers in the report', () => {
     const base = assessment();
     const withValuation = { ...base, components: { ...base.components, valuation: component('valuation', { status: 'blocked', score: null, interpretation: null, confidence: null, blockers: ['Only 0 groups scored.', 'Why: no comparable peers.'] }) } } as Assessment;
     render(<ResearchBriefView brief={brief(withValuation)} instrument={null} />);
-    const summaries = screen.getAllByText(/Insufficient evidence — details/); // technical, news and valuation are all blocked in this fixture
-    expect(summaries.length).toBeGreaterThanOrEqual(3);
-    summaries.forEach((summary) => expect(summary.closest('details')).not.toHaveAttribute('open'));
-    expect(screen.getAllByText('Why: no comparable peers.').length).toBeGreaterThan(0); // present in the DOM, collapsed
+    expect(screen.queryByText(/Insufficient evidence/)).toBeNull();
+    expect(screen.queryByText('Why: no comparable peers.')).toBeNull();
   });
 
   it('keeps every Research tab reachable and switchable', () => {
@@ -250,14 +210,13 @@ describe('Compact layout controls', () => {
 });
 
 describe('Research horizons', () => {
-  it('offers only Swing, Positional and Long-term, even for a stored report that still contains an intraday assessment', () => {
+  it('does not expose legacy horizon scores, including intraday, in the report', () => {
     const legacy = assessment();
     (legacy.horizons as Record<string, unknown>).intraday = horizon('swing', { score: 12, recommendation: 'AVOID' });
     (legacy.weights as Record<string, unknown>).intraday = { fundamental: 0.05, technical: 0.55, financial_trends: 0.1, news_sentiment: 0.3 };
     render(<ResearchBriefView brief={brief(legacy)} instrument={null} />);
-    const tabs = screen.getAllByRole('tab').filter((tab) => tab.id.startsWith('rt-horizon-'));
-    expect(tabs.map((tab) => tab.id)).toEqual(['rt-horizon-swing', 'rt-horizon-positional', 'rt-horizon-long_term']);
     expect(screen.queryByText(/Intraday/i)).toBeNull();
+    expect(screen.queryByText(/Score 70|Score 12/)).toBeNull();
   });
 });
 
@@ -280,7 +239,7 @@ describe('Valuation tab', () => {
     peer_comparison: { status: 'insufficient_peers', peer_group: 'industry: Banks', note: 'n', metrics: { pe_ttm: { peer_count: 2, status: 'insufficient_peers', reason: 'only 2 comparable peer(s) (minimum 5)' } } },
   });
 
-  it('shows a clean dashboard: available metrics only, subtle source labels, one note, provenance collapsed', () => {
+  it('shows available valuation metrics and source labels without exposing calculation methodology', () => {
     const b = brief(assessment());
     (b.sections as unknown as Record<string, unknown>).valuation = valuation();
     render(<ResearchBriefView brief={b} instrument={null} />);
@@ -291,14 +250,13 @@ describe('Valuation tab', () => {
     expect(screen.getByText('20.00%')).toBeInTheDocument();
     expect(screen.getByText('Yahoo')).toBeInTheDocument();
     expect(screen.getByText('Dhan')).toBeInTheDocument();
-    expect(screen.getByText(/contributes to Research scoring only where sufficient reliable evidence/)).toBeInTheDocument();
     expect(screen.queryByText('Unavailable')).toBeNull(); // no placeholder cards
     expect(document.querySelectorAll('.rt-vcard').length).toBe(3); // market cap, P/E, ROE; the unavailable and not-meaningful metrics get no card
-    expect(screen.getByText('Sources, freshness and methodology').closest('details')).not.toHaveAttribute('open');
-    expect(screen.getByText(/cannot be calculated without: cash and equivalents/)).toBeInTheDocument(); // reasons stay in the details list
+    expect(screen.queryByText('Sources, freshness and methodology')).toBeNull();
+    expect(screen.queryByText(/cannot be calculated without: cash and equivalents/)).toBeNull();
   });
 
-  it('renders a missing peer percentile and a missing score as unknown, never as 0 / cheapest', () => {
+  it('keeps the internal peer ranking and valuation score out of the report', () => {
     const b = brief(assessment());
     const v = valuation();
     (v as unknown as { peer_comparison: unknown }).peer_comparison = { status: 'compared', peer_group: 'industry: Banks', note: 'n',
@@ -307,21 +265,19 @@ describe('Valuation tab', () => {
     (b.sections as unknown as Record<string, unknown>).valuation = v;
     render(<ResearchBriefView brief={b} instrument={null} />);
     fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
-    expect(screen.getByText(/percentile —/)).toBeInTheDocument();
-    expect(screen.queryByText(/cheaper than/)).toBeNull();
-    expect(document.querySelector('.rt-vpeer-dot')).toBeNull();
-    expect(screen.queryByText(/Score 0/)).toBeNull();
-    expect(screen.getByText(/Score — · x/)).toBeInTheDocument();
+    expect(screen.queryByText('Peer comparison')).toBeNull();
+    expect(screen.queryByText(/percentile/)).toBeNull();
+    expect(screen.queryByText(/Score/)).toBeNull();
   });
 
-  it('shows the valuation score when the production component is scored', () => {
+  it('keeps the production valuation score private', () => {
     const b = brief(assessment());
     const v = valuation();
     (v as unknown as { scoring: unknown }).scoring = { version: 'valuation-score-0.2.0-provisional', status: 'scored', score: 72.4, label: 'attractive', confidence: 60, coverage_pct: 100, sector_family: 'default', blockers: [] };
     (b.sections as unknown as Record<string, unknown>).valuation = v;
     render(<ResearchBriefView brief={b} instrument={null} />);
     fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
-    expect(screen.getByText(/Score 72 · attractive/)).toBeInTheDocument();
+    expect(screen.queryByText(/Score 72 · attractive/)).toBeNull();
   });
 
   it('explains reports generated before valuation existed and still renders a model-0.1.0 assessment without a valuation component', () => {

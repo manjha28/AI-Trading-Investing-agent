@@ -11,8 +11,8 @@ export function EngineSummary({ row, horizon, onHorizon }: { row: Row; horizon: 
   const levels = row.levels?.[horizon];
   return <section className="rt-card rt-engine" aria-label="Recommendation">
     <div className="rt-hz" role="tablist" aria-label="Horizon">
-      {ORDER.map((h) => { const e = row.engine?.horizons?.[h]; return <button key={h} type="button" role="tab" aria-selected={horizon === h} className={`rt-hz-card${horizon === h ? ' active' : ''}`} onClick={() => onHorizon(h)}>
-        <small>{HZ[h]}</small><b>{e?.label ?? '—'}</b></button>; })}
+      {ORDER.map((h) => { const e = row.engine?.horizons?.[h]; return <button key={h} type="button" role="tab" aria-selected={horizon === h} className={`rt-hz-card${horizon === h ? ' active' : ''}`} title={e?.why?.join(' ') || undefined} onClick={() => onHorizon(h)}>
+        <small>{HZ[h]}</small><b>{e?.label ?? '—'}</b>{e?.score != null && <span>Score {Math.round(e.score)}/100</span>}</button>; })}
     </div>
     <div><b>{HZ[horizon]}: {eng.label}</b>{(eng.why ?? []).slice(0, 1).map((w) => <p key={w} className="rt-note">{w}</p>)}</div>
     {levels?.status === 'available' && <Ladder levels={levels} lastClose={row.last_close} />}

@@ -382,6 +382,6 @@ def test_public_daily_report_hides_model_weights_and_calculation_details():
     public = _hide_research_calculations(row)
     assert "stock_verdicts" not in public and "ml_rank" not in public and "confidence" not in public
     assert public["horizons"]["swing"] == {"data_note": "current"}
-    assert public["engine"]["horizons"]["swing"] == {"decision": "buy_now", "label": "Buy now", "why": ["plain reason"]}
+    assert public["engine"]["horizons"]["swing"] == {"decision": "buy_now", "label": "Buy now", "score": 80, "why": ["plain reason"]}
     assert public["levels"]["swing"]["targets"] == [{"label": "T1", "price": "12"}]
     assert public["levels"]["swing"]["gates"] == {"event_calendar_note": "calendar warning"}

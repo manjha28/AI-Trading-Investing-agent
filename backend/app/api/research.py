@@ -863,7 +863,8 @@ def _hide_research_calculations(row: dict) -> dict:
         engine = dict(engine)
         engine.pop("version", None)
         engine["horizons"] = {
-            h: {k: v for k, v in value.items() if k not in {"parts", "version", "confidence", "band"}}
+            h: ({k: v for k, v in value.items() if k not in {"parts", "version", "confidence", "band"}}
+                | ({"score": value["confidence"]} if value.get("confidence") is not None else {}))
             for h, value in (engine.get("horizons") or {}).items() if isinstance(value, dict)
         }
         headline = engine.get("headline")

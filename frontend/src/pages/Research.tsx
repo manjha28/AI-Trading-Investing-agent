@@ -8,7 +8,6 @@ import { Multibagger } from './Multibagger';
 import { MlScreener } from './MlScreener';
 import { MultibaggerMLCard } from './MultibaggerMLCard';
 import { StockHero } from './StockHero';
-import { StockVerdictPanel } from './StockVerdictPanel';
 import { formatIST } from '../lib/formatIST';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -63,7 +62,6 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
     void apiRequest<Instrument>(`/market-data/instruments/${focus.instrumentId}`).then((i) => { setBatchResults([]); setSelected(i); setInstruments([]); setView('stock'); }).catch(() => undefined);
   }, [focus?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   const [horizon, setHorizon] = useState<HorizonKey>('positional');
-  const [engineShown, setEngineShown] = useState(false);   // engine v4's call is on the stock page: the older verdict panels step back
   const [brief, setBrief] = useState<Brief | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefLoadError, setBriefLoadError] = useState<string | null>(null);
@@ -508,7 +506,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
 
   return (
     <div className="rt-root research-pipeline-page">
-      <p className="rt-disclaimer-top">Decision support, not investment advice. Scores are calculated by the backend from stored data and are a provisional, unvalidated model.</p>
+      <p className="rt-disclaimer-top">Decision support, not investment advice.</p>
       {error && <p className="rt-alert rt-alert-error" role="alert">{error}</p>}
       {notice && <p className="rt-alert" role="status">{notice}</p>}
 
@@ -632,12 +630,10 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
           <strong>Research running…</strong>
           {selectedResult.run_id && <button className="rt-btn rt-ghost" type="button" onClick={() => void cancelResearchRun(selectedResult.run_id!)}>Cancel run</button>}
         </section>}
-        <StockHero instrument={selected} brief={brief} onEngineShown={setEngineShown} loading={briefLoading} loadError={briefLoadError} onRetry={() => setBriefReload((n) => n + 1)} horizon={horizon} onHorizon={setHorizon} busy={busy} watched={watched(selected)}
+        <StockHero instrument={selected} brief={brief} loading={briefLoading} loadError={briefLoadError} onRetry={() => setBriefReload((n) => n + 1)} horizon={horizon} onHorizon={setHorizon} busy={busy} watched={watched(selected)}
           onRun={() => void runResearch()} onRefresh={() => void refreshSelectedData()}
-          onToggleWatch={() => void (watched(selected) ? removeInstrumentFromWatchlist(selected.id) : addInstrumentToWatchlist(selected.id, selected.symbol))}
-          onJump={() => document.getElementById('research-report')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
-        {!engineShown && <StockVerdictPanel symbol={selected.symbol} />}
-        {brief && <ResearchBriefView brief={brief} instrument={selected} horizon={horizon} onHorizon={setHorizon} sentimentHistory={selectedSentimentHistory} showAi engineShown={engineShown} />}
+          onToggleWatch={() => void (watched(selected) ? removeInstrumentFromWatchlist(selected.id) : addInstrumentToWatchlist(selected.id, selected.symbol))} />
+        {brief && <ResearchBriefView brief={brief} instrument={selected} horizon={horizon} onHorizon={setHorizon} sentimentHistory={selectedSentimentHistory} />}
 
         <details className="rt-card rt-collapsible">
           <summary>Custom source URLs · {sourceLinks.length}</summary>
@@ -700,7 +696,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
           </div>
         </details>
       </>}
-      {!selected && <section className="rt-card rt-empty-state"><h3>Select a stock to begin</h3><p>Search for an instrument, choose a horizon and run research to see scored, evidence-linked assessments.</p></section>}
+      {!selected && <section className="rt-card rt-empty-state"><h3>Select a stock to begin</h3><p>Search for an instrument, choose a horizon and run research to see its latest verdict and supporting evidence.</p></section>}
       </>}
     </div>
   );
