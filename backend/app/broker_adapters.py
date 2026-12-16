@@ -365,12 +365,12 @@ _dhan_pre_reserved = threading.local()
 
 
 class DhanRateLimiterUnavailable(RuntimeError):
-    """Shared Dhan request coordination is unavailable; the request must fail closed."""
+    """Kept for callers that still catch it; the limiter no longer raises it (it falls back to spacing within the process)."""
 
 
 @contextmanager
 def _dhan_rate_limit_slot(kind: str):
-    """Coordinate Dhan REST requests across API and worker processes using Postgres advisory locks."""
+    """Space Dhan REST requests across the API and worker processes: each request reserves a start time in dhan_rate_slots, then waits with no lock held."""
     if kind not in _dhan_rate_locks:
         raise ValueError("Unknown Dhan rate-limit class")
     from app.config import settings
@@ -406,33 +406,35 @@ def _dhan_rate_limit_slot(kind: str):
                 _dhan_rate_next_at[kind] = max(started + gap, time.monotonic())
         return
 
+    # Postgres: reserve this request's start time in one short UPDATE (row lock held for that statement only), then
+    # sleep and call Dhan with no lock and no database connection held. Threads of one process queue on the local lock
+    # only while reserving, so waiting requests never tie up the connection pool. If the shared slot table cannot be
+    # used (not migrated yet, database busy), the request is spaced by this process alone and logged, never refused.
     from sqlalchemy import text
-    lock_key = 7_291_000_000 + (1 if kind == "quote" else 0)
+    wait = None
     try:
-        connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
-    except Exception as error:
-        raise DhanRateLimiterUnavailable from error
-    acquired = False
-    try:
-        try:
-            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": lock_key})
-        except Exception as error:
-            raise DhanRateLimiterUnavailable from error
-        acquired = True
-        started = time.monotonic()
-        try:
-            yield
-        finally:
-            remaining = gap - (time.monotonic() - started)
-            if remaining > 0:
-                time.sleep(remaining)
-    finally:
-        if acquired:
-            try:
-                connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
-            except Exception:
-                pass
-        connection.close()
+        with _dhan_rate_locks[kind]:
+            with engine.begin() as connection:
+                connection.execute(text("SET LOCAL lock_timeout = '5s'"))
+                connection.execute(text("SET LOCAL statement_timeout = '5s'"))
+                row = connection.execute(text(
+                    "UPDATE dhan_rate_slots SET next_at = GREATEST(next_at, EXTRACT(EPOCH FROM clock_timestamp())) + :gap "
+                    "WHERE kind = :kind RETURNING next_at - :gap - EXTRACT(EPOCH FROM clock_timestamp())"),
+                    {"gap": gap, "kind": kind}).first()
+                if row is not None:
+                    wait = max(0.0, float(row[0]))
+    except Exception as error:  # noqa: BLE001 - coordination is best effort; Dhan's own 429 handling still applies
+        logger.warning("dhan_rate_slot_shared_unavailable kind=%s error_class=%s", kind, type(error).__name__)
+    if wait is None:
+        with _dhan_rate_locks[kind]:
+            now = time.monotonic()
+            wait = max(0.0, _dhan_rate_next_at[kind] - now)
+            _dhan_rate_next_at[kind] = max(now, _dhan_rate_next_at[kind]) + gap
+    if wait > 5:
+        logger.info("dhan_rate_slot_wait kind=%s wait_s=%.1f", kind, wait)
+    if wait:
+        time.sleep(wait)
+    yield
 
 
 def _wait_for_dhan_history() -> None:
