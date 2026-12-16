@@ -16,7 +16,7 @@ export function EngineSummary({ row, horizon, onHorizon }: { row: Row; horizon: 
     </div>
     <div><b>{HZ[horizon]}: {eng.label}</b>{(eng.why ?? []).slice(0, 1).map((w) => <p key={w} className="rt-note">{w}</p>)}</div>
     {levels?.status === 'available' && <Ladder levels={levels} lastClose={row.last_close} />}
-    <details className="rt-fold rt-why"><summary>Why this verdict?</summary><EngineWhy eng={eng} /></details>
+    <details className="rt-fold rt-why"><summary>Why this verdict?</summary><EngineWhy eng={eng} held={row.held} /></details>
     <p className="rt-disclaimer">Researched {when(row.researched_at)}. Decision support, not investment advice.</p>
   </section>;
 }

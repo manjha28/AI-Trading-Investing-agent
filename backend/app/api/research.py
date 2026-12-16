@@ -444,6 +444,14 @@ def instrument_research(
     )
 
 
+def _public_sections(sections: dict | None) -> dict | None:
+    """Engine v5's internal scores and odds stay on the server; everything else in the brief is unchanged."""
+    if not isinstance(sections, dict) or "engine_v5" not in sections:
+        return sections
+    from app.services import engine_v5
+    return {**sections, "engine_v5": engine_v5.public(sections["engine_v5"])}
+
+
 def _brief_response(
     run: InstrumentResearchRun, brief: InstrumentResearchBrief
 ) -> ResearchBriefResponse:
@@ -457,7 +465,7 @@ def _brief_response(
         sources_succeeded=run.sources_succeeded,
         failures=run.failures,
         renderer=brief.renderer,
-        sections=brief.sections,
+        sections=_public_sections(brief.sections),
         data_quality=brief.data_quality,
         created_at=brief.created_at,
     )

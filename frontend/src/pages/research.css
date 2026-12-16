@@ -553,3 +553,4 @@
 .rt-call-record { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-2); margin: 8px 0; }
 .rt-call-record > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--rt-border); border-radius: var(--radius-sm); background: var(--rt-panel); }
 .rt-call-record small { color: var(--rt-muted); }
+.rt-v5-value { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 6px 0; font-size: 12px; } .rt-v5-value dt { color: var(--rt-muted); } .rt-v5-value dd { margin: 0; }

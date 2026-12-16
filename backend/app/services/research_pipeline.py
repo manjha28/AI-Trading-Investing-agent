@@ -930,6 +930,17 @@ def render_brief(
     except Exception as exc:  # noqa: BLE001
         logger.exception("research_levels_failed error_class=%s", type(exc).__name__)
         sections["levels"] = {"error": f"Levels failed ({type(exc).__name__}); other sections are unaffected."}
+    # Engine v5 (owner, 16 Dec 2026): its own rules per horizon; reads stored statements and prices, never V1-V4's scores or verdicts. Fails alone.
+    try:
+        from app.services import engine_v5
+        v5_frame = _daily_frame(db, instrument.id, technicals.get("source")) if technicals.get("status") == "available" else None
+        if v5_frame is not None:
+            from app.services import gates_v2
+            v5_frame = gates_v2.drop_forming_bar(v5_frame, datetime.now(timezone.utc))
+        sections["engine_v5"] = engine_v5.build_section(db, instrument, sections, v5_frame, _benchmark_series(db), datetime.now(IST).date())
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("research_engine_v5_failed error_class=%s", type(exc).__name__)
+        sections["engine_v5"] = {"status": "unavailable", "error": f"Verdict engine v5 failed ({type(exc).__name__}); other sections are unaffected."}
     # Each added section fails alone: a gap in one never blanks the report.
     try:
         sections["shareholding_history"] = _shareholding_history(periods)

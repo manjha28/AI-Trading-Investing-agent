@@ -249,6 +249,34 @@ def _engine(sections: dict[str, Any] | None, v3_for_inst: dict[str, dict[str, An
     return {"version": engine_v4.VERSION, "horizons": out, "headline": engine_v4.headline(out)}
 
 
+_V5_SHOWN = ("decision", "label", "confidence", "band", "why", "exits", "notes", "warnings", "flags", "sell_triggers", "quality", "fair_value")
+
+
+def _engine_v5(sections: dict[str, Any] | None, held: bool, stale: bool) -> dict[str, Any] | None:
+    """Engine v5 from the brief, as {engine, levels}: the shown decision per horizon and the levels of each buy horizon. None when the brief has no v5
+    (researched before it existed, or v5 failed) or v4 is chosen in settings; the row then keeps v4."""
+    from app.services import engine_v5
+    v5 = (sections or {}).get("engine_v5")
+    if settings.verdict_engine != "v5" or not isinstance(v5, dict) or not isinstance(v5.get("horizons"), dict):
+        return None
+    horizons: dict[str, dict[str, Any]] = {}
+    levels: dict[str, Any] = {}
+    for h in HORIZONS:
+        hv = v5["horizons"].get(h) or {}
+        if not hv.get("decision"):
+            return None
+        out = {k: hv.get(k) for k in _V5_SHOWN if k in hv}
+        out["version"] = engine_v5.VERSION
+        if stale:
+            out.update(decision="not_assessable", label=engine_v5.LABELS["not_assessable"], confidence=None, band=None, why=["The price data is not current, so there is no call today."])
+        elif held and out["decision"] == "avoid":
+            out.update(decision="review_exit", label=engine_v5.LABELS["review_exit"], why=(out.get("why") or [])[:2] + ["You hold it, so review whether to keep it."])
+        horizons[h] = out
+        if out["decision"] in BUY_VERDICTS and isinstance(hv.get("levels"), dict):
+            levels[h] = hv["levels"]
+    return {"engine": {"version": engine_v5.VERSION, "horizons": horizons, "headline": engine_v5.headline(horizons)}, "levels": levels}
+
+
 WIDE_SHOWN_BUCKETS = ("buy", "setup_waiting", "radar")
 _WIDE_SEEN: dict[Any, dict[Any, tuple[Any, Any, bool]]] = {}     # user -> instrument -> (latest brief's run start, finish, brief has a BUY recommendation); each brief is read once
 
@@ -447,10 +475,16 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             data_note=(((sections.get("market_data_recovery") or {}).get("latest_candle") or {}).get("reason") if stale else None),
         )
         row["engine"] = _engine(sections, eng_v3.get(instrument.id) or {}, screener_pct.get(instrument.id), row["held"], bool(stale or stale_close), wide_ml.get(instrument.id))
-        # V4 is the single user-facing verdict. Earlier versions remain stored and continue running as background evidence.
-        if row["held"] and row["bucket"] == "not_enough_data":
+        v5 = _engine_v5(sections, row["held"], bool(stale or stale_close))
+        if v5 is not None:          # V5 is the user-facing verdict (owner, 16 Dec 2026); V4 and earlier keep running and stay on the row as background evidence
+            row["engine_v4"], row["engine"], row["levels"] = row["engine"], v5["engine"], v5["levels"]
+            row.pop("stock_verdicts", None)
+            head = v5["engine"].get("headline") or {}
+            row["confidence"] = {"score": head.get("confidence"), "band": head.get("band"), "kind": "engine_v5"} if head.get("confidence") is not None else None
+        # The engine (V5, or V4 for a brief without V5) is the single user-facing verdict. Earlier versions remain stored and continue running as background evidence.
+        if row["held"] and row["bucket"] == "not_enough_data" and v5 is None:
             row["bucket"], row["action"] = "hold", "In your portfolio: the latest research does not have enough evidence for a new verdict."
-        if row["bucket"] not in ("stale_data", "not_enough_data"):
+        if row["bucket"] != "stale_data" and (v5 is not None or row["bucket"] != "not_enough_data"):
             previous_candidate = row["bucket"] in ("buy", "setup_waiting", "radar")
             decisions = [row["engine"]["horizons"][h]["decision"] for h in HORIZONS]
             if row["held"] and any(decision in BUY_VERDICTS for decision in decisions):
@@ -463,7 +497,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
                 row["bucket"], row["action"] = "hold", "In your portfolio: review the latest research verdict before changing your position."
             elif "watch" in decisions and previous_candidate:
                 row["bucket"], row["action"] = "radar", "On radar: the latest research verdict is watch."
-            elif "not_assessable" in decisions:
+            elif ("not_assessable" in decisions) if v5 is None else all(d == "not_assessable" for d in decisions):
                 row["bucket"], row["action"] = "not_enough_data", "Not enough current evidence for a verdict."
             else:
                 row["bucket"], row["action"] = "no_new_entry", "The latest research verdict does not support a new entry."

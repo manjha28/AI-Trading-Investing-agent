@@ -34,7 +34,9 @@ const IN_TRADE = new Set(['open', 'book_profit']);
 export type WinConfidence = { line: string; band?: string | null; band_label?: string | null; tooltip?: string | null; expected_r?: number | null };
 export type Confidence = { score: number; win_confidence?: WinConfidence | null; band: string; kind?: 'factor_v2'; label?: string; grade?: string | null; measured_line?: string | null; factor_rank?: { rank: number; of: number; composite: number; percentile: number; as_of?: string; universe_size?: number; text: string } | null; setup?: { label: string; checks: { key: string; label: string; result: string; reason: string; veto: boolean }[]; failed_vetoes: string[] }; note: string; parts: { key: string; label: string; value: number; weight: number }[]; horizon?: string };
 /** The latest user-facing verdict per horizon; older research versions remain in the background. */
-export type EngineHorizon = { decision: string; label: string; score?: number | null; why?: string[] };
+export type FairValue = { bear: string; base: string; bull: string; buy_below: string; method?: string; implied_growth_pct?: number | null };
+export type EngineHorizon = { decision: string; label: string; score?: number | null; why?: string[]; exits?: string[]; notes?: string[]; warnings?: string[]; flags?: string[];
+  sell_triggers?: string[]; quality?: string | null; fair_value?: FairValue | null };
 export type Engine = { horizons: Record<string, EngineHorizon>; headline: ({ horizon: string } & EngineHorizon) | null };
 type HorizonRec = { recommendation: string | null; verdict?: string | null; score: number | null; confidence: number | null; buy_confidence?: Confidence | null; why_not: string[]; data_note?: string | null };
 type Bucket = 'buy' | 'setup_waiting' | 'in_trade' | 'radar' | 'hold' | 'no_new_entry' | 'stale_data' | 'not_enough_data';
@@ -126,8 +128,20 @@ export function Ring({ score, band }: { score: number; band: string | null }) {
 }
 
 /** The one number on a card: how strongly everything the app knows supports this call. */
-export function EngineWhy({ eng }: { eng: EngineHorizon }) {
-  return <ul className="rt-checks">{(eng.why ?? []).map((w) => <li key={w}>{w}</li>)}</ul>;
+export function EngineWhy({ eng, held = false }: { eng: EngineHorizon; held?: boolean }) {
+  const fv = eng.fair_value;
+  const extra = [...(eng.warnings ?? []), ...(eng.notes ?? [])].filter((w) => !(eng.why ?? []).includes(w));
+  return <>
+    <ul className="rt-checks">{(eng.why ?? []).map((w) => <li key={w}>{w}</li>)}</ul>
+    {(eng.quality || fv) && <dl className="rt-v5-value">
+      {eng.quality && <><dt>Business quality</dt><dd>{eng.quality}</dd></>}
+      {fv && <><dt>Fair value range</dt><dd>{inr(fv.bear)} to {inr(fv.bull)} (middle {inr(fv.base)})</dd><dt>Worth buying below</dt><dd>{inr(fv.buy_below)}</dd></>}
+      {fv?.implied_growth_pct != null && <><dt>Today's price assumes</dt><dd>sales growth starting near {fv.implied_growth_pct}% a year, slowing over a decade</dd></>}
+    </dl>}
+    {extra.length > 0 && <ul className="rt-checks rt-v5-notes">{extra.map((w) => <li key={w}>{w}</li>)}</ul>}
+    {held && (eng.sell_triggers ?? []).length > 0 && <p className="rt-note"><b>Sell signals now:</b> {(eng.sell_triggers ?? []).join(' ')}</p>}
+    {(eng.exits ?? []).length > 0 && <><p className="rt-note"><b>When to exit</b></p><ul className="rt-checks">{(eng.exits ?? []).map((w) => <li key={w}>{w}</li>)}</ul></>}
+  </>;
 }
 
 function PriceLine({ price }: { price: PriceBlock | null | undefined }) {
@@ -235,7 +249,7 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
     {levels?.status === 'available' && levels.gates?.event_calendar_note?.startsWith('EVENT CALENDAR UNRELIABLE') && <p className="rt-note">{levels.gates.event_calendar_note}</p>}
     {levels?.status === 'available' && (levels.pivot_support || levels.pivot_resistance) && <p className="rt-note">Pivot support {levels.pivot_support ? `${inr(levels.pivot_support.price)} (${levels.pivot_support.name})` : 'none below price'} · pivot resistance {levels.pivot_resistance ? `${inr(levels.pivot_resistance.price)} (${levels.pivot_resistance.name})` : 'none above price'}</p>}</div>
     {eng && <details className="rt-fold rt-why"><summary>Why this verdict?</summary>
-      <EngineWhy eng={eng} />
+      <EngineWhy eng={eng} held={row.held} />
     </details>}
     {!eng && <p className="rt-note">A current verdict is not available for this stock.</p>}
     <footer><small>Researched {when(row.researched_at)}</small><button type="button" className="rt-btn rt-ghost" onClick={() => onOpen(row)}>Full research →</button></footer>
