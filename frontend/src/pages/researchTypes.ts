@@ -26,7 +26,7 @@ export type Note = {
   confidence: 'low' | 'medium' | 'high';
   stale: boolean;
 };
-export type FieldValue = { value: string | null; field_path: string; source?: string; fetched_at?: string; basis?: string; derived?: boolean };
+export type FieldValue = { value: string | null; field_path: string; source?: string; source_url?: string; fetched_at?: string; basis?: string; derived?: boolean };
 export type FundamentalPeriod = {
   period_type: 'annual' | 'quarterly';
   period_end: string;

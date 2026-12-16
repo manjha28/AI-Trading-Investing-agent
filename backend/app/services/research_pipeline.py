@@ -324,7 +324,8 @@ def _fundamentals_section(
             if provenance and value is not None:
                 # A field filled by another provider (e.g. Screener) keeps its own source/time/basis.
                 values[field].update(source=provenance.get("source"), fetched_at=provenance.get("fetched_at"),
-                                     basis=provenance.get("basis"), derived=bool(provenance.get("derived")))
+                                     basis=provenance.get("basis"), derived=bool(provenance.get("derived")),
+                                     source_url=provenance.get("source_url"))
             if value is None:
                 expected = expected_blank(row.period_type, field, lender)
                 quality.append({

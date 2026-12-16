@@ -28,7 +28,7 @@ def _value(period: dict[str, Any], field: str) -> Decimal | None:
 def _field_ref(period: dict[str, Any], field: str) -> dict[str, str]:
     entry = (period.get("values") or {}).get(field)
     entry = entry if isinstance(entry, dict) else {}
-    return {key: str(entry[key]) for key in ("field_path", "source", "fetched_at") if entry.get(key)}
+    return {key: str(entry[key]) for key in ("field_path", "source", "fetched_at", "source_url") if entry.get(key)}
 
 
 LENDER_REASON = ("Not applied to banks and finance companies: their operating cash flow moves with lending and deposits, "

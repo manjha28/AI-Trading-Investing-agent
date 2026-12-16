@@ -2,8 +2,8 @@
 
 Polite by construction: one request stream, at least ``nse_min_interval_seconds`` (2.2 s) between requests, exponential backoff on errors, every response cached on disk with its download date (the raw
 file is kept), and after 5 consecutive failures the client STOPS and logs (``NseBlocked``) instead of hammering. No credentials, no tokens. Source order for statements: Dhan first (no statements endpoint
-exists on the owner's plan, see the report), then NSE's filed results (official and dated), then Yahoo, which only fills what NSE lacks; where NSE and an existing Yahoo value disagree by more than 2%
-NSE wins, Yahoo stays in provenance and the conflict is logged. Filing (broadcast) dates are stored as ``filed_on`` = the point-in-time "known from" date.
+exists on the owner's plan, see the report), then NSE's filed results (official and dated), then Yahoo, which only fills what NSE lacks; every exact value conflict is logged and NSE's filed value takes priority.
+Filing (broadcast) dates are stored as ``filed_on`` = the point-in-time "known from" date.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import time
+from urllib.parse import urlparse
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -22,7 +23,6 @@ from lxml import etree
 logger = logging.getLogger(__name__)
 SOURCE = "nse_results"
 SHP_SOURCE = "nse_shp"
-CONFLICT_TOLERANCE = Decimal("0.02")
 
 
 class NseDocumentUnavailable(RuntimeError):
@@ -210,8 +210,8 @@ def parse_shareholding_xbrl(content: bytes) -> dict[str, Any]:
     return out
 
 
-RESULT_TAGS = {"revenue": ("RevenueFromOperations",), "other_income": ("OtherIncome",), "total_income": ("Income",), "interest": ("FinanceCosts",), "pbt": ("ProfitBeforeTax",),
-               "net_income": ("ProfitLossForPeriod",), "depreciation": ("DepreciationDepreciationAndAmortisationExpense", "DepreciationAndAmortisationExpense"),
+RESULT_TAGS = {"revenue": ("RevenueFromOperations", "InterestEarned"), "other_income": ("OtherIncome",), "total_income": ("Income",), "interest": ("FinanceCosts",), "pbt": ("ProfitBeforeTax",),
+               "net_income": ("ProfitLossForPeriod", "ProfitLossForThePeriod", "ProfitLossFromOrdinaryActivitiesAfterTax"), "depreciation": ("DepreciationDepreciationAndAmortisationExpense", "DepreciationAndAmortisationExpense"),
                "eps": ("BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations", "BasicEarningsLossPerShareFromContinuingOperations")}
 
 
@@ -297,9 +297,19 @@ def parse_balance_cash_xbrl(content: bytes, period_end: date, cf_days: tuple[int
     return out or None
 
 
-def store_balance_cash(db: Any, instrument_id: Any, period_end: date, vals: dict[str, Decimal], filed_on: date | None, basis: str, now: datetime, conflicts_log: list[dict[str, Any]] | None = None, period_type: str = "annual") -> str:
-    """Gap-fill the ANNUAL row with the NSE-filed balance sheet and cash flow: a missing value is filled; a value within 2% is confirmed; a value more than 2% apart is replaced by NSE's (the earlier value and
-    its source are kept in the conflict log), exactly as for the P&L. Source order: Dhan (no statements) -> NSE -> Yahoo."""
+def _official_filing_url(url: str | None) -> str | None:
+    """Keep only HTTPS links to NSE-controlled filing hosts as user-visible evidence."""
+    if not url:
+        return None
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not (host == "nseindia.com" or host.endswith(".nseindia.com")):
+        return None
+    return url
+
+
+def store_balance_cash(db: Any, instrument_id: Any, period_end: date, vals: dict[str, Decimal], filed_on: date | None, basis: str, now: datetime, conflicts_log: list[dict[str, Any]] | None = None, period_type: str = "annual", source_url: str | None = None) -> str:
+    """Gap-fill annual statements from NSE; any unequal existing value is logged and NSE's filed value takes priority."""
     from sqlalchemy import select
 
     from app.models import InstrumentFundamental
@@ -312,6 +322,7 @@ def store_balance_cash(db: Any, instrument_id: Any, period_end: date, vals: dict
     else:
         created = False
     fs, extras = dict(row.field_sources or {}), dict(row.extra_metrics or {})
+    filing_url = _official_filing_url(source_url)
     cols = {"equity": "total_equity", "assets": "total_assets", "debt": "total_debt", "cfo": "operating_cash_flow"}
     changed = created
     for key, col in cols.items():
@@ -321,24 +332,27 @@ def store_balance_cash(db: Any, instrument_id: Any, period_end: date, vals: dict
         old = getattr(row, col)
         if old is None:
             setattr(row, col, new)
-        elif old != 0 and abs(new - old) / abs(old) > CONFLICT_TOLERANCE:
+        elif new != old:
             conflict = {"field": col, "period_end": str(period_end), "nse": str(new), "previous": str(old), "previous_source": (fs.get(col) or {}).get("source") or row.source, "logged_at": iso}
             extras.setdefault("conflicts", []).append(conflict)
             if conflicts_log is not None:
                 conflicts_log.append(conflict)
             setattr(row, col, new)
         elif (fs.get(col) or {}).get("source") == SOURCE:
+            if filing_url and not (fs.get(col) or {}).get("source_url"):
+                fs[col] = prov(basis, iso, filing_url)
+                changed = True
             continue
-        fs[col] = prov(basis, iso)
+        fs[col] = prov(basis, iso, filing_url)
         changed = True
     for key, new in vals.items():
         if key in cols or new is None:
             continue
         cur = _num(extras.get(key))
-        if cur is not None and cur != 0 and abs(new - cur) / abs(cur) > CONFLICT_TOLERANCE:
+        if cur is not None and new != cur:
             extras.setdefault("conflicts", []).append({"field": key, "period_end": str(period_end), "nse": str(new), "previous": str(cur), "previous_source": (extras.get(key) or {}).get("source"), "logged_at": iso})
-        if cur is None or (extras.get(key) or {}).get("source") != SOURCE:
-            extras[key] = {"value": str(new), "source": SOURCE, "fetched_at": iso, "basis": basis}
+        if cur is None or (extras.get(key) or {}).get("source") != SOURCE or (filing_url and not (extras.get(key) or {}).get("source_url")):
+            extras[key] = {"value": str(new), **prov(basis, iso, filing_url)}
             changed = True
     if filed_on is not None and row.filed_on is None:
         row.filed_on = filed_on
@@ -387,26 +401,29 @@ def _num(v: Any) -> Decimal | None:
         return None
 
 
-def prov(basis: str, iso: str) -> dict[str, Any]:
-    """Per-field provenance in the shape the statement readers expect: {source, fetched_at, basis, derived}."""
-    return {"source": SOURCE, "fetched_at": iso, "basis": basis, "derived": False}
+def prov(basis: str, iso: str, source_url: str | None = None) -> dict[str, Any]:
+    """Per-field provenance, including a validated official filing link when available."""
+    out = {"source": SOURCE, "fetched_at": iso, "basis": basis, "derived": False}
+    if source_url:
+        out["source_url"] = source_url
+    return out
 
 
-def store_results(db: Any, instrument_id: Any, period_type: str, period_end: date, vals: dict[str, Any], filed_on: date | None, basis: str, now: datetime, conflicts_log: list[dict[str, Any]] | None = None) -> str:
-    """Upsert one NSE-filed period into instrument_fundamentals. Returns 'inserted' | 'updated' | 'unchanged'. NSE wins where it disagrees with an existing value by more than 2% (Yahoo's value
-    stays in provenance and the conflict is logged); fields NSE does not have are never blanked."""
+def store_results(db: Any, instrument_id: Any, period_type: str, period_end: date, vals: dict[str, Any], filed_on: date | None, basis: str, now: datetime, conflicts_log: list[dict[str, Any]] | None = None, source_url: str | None = None) -> str:
+    """Upsert one NSE-filed period. Any unequal pre-existing value is logged before NSE's filed value takes priority; absent NSE fields never blank an existing value."""
     from sqlalchemy import select
 
     from app.models import InstrumentFundamental
     row = db.scalar(select(InstrumentFundamental).where(InstrumentFundamental.instrument_id == instrument_id, InstrumentFundamental.period_type == period_type, InstrumentFundamental.period_end == period_end))
     iso = now.isoformat()
+    filing_url = _official_filing_url(source_url)
     extras_in = {"interest_expense": vals.get("interest"), "profit_before_tax": vals.get("pbt"), "depreciation": vals.get("depreciation"), "operating_profit": vals.get("operating_profit"),
                  "other_income": vals.get("other_income"), "total_income": vals.get("total_income")}
     if row is None:
         row = InstrumentFundamental(instrument_id=instrument_id, period_type=period_type, period_end=period_end, currency="INR", revenue=vals.get("revenue"), net_income=vals.get("net_income"), eps=vals.get("eps"),
                                     operating_margin=vals.get("operating_margin"), source=SOURCE, fetched_at=now, statement_basis=basis, filed_on=filed_on,
-                                    field_sources={k: prov(basis, iso) for k in ("revenue", "net_income", "eps", "operating_margin") if vals.get(k) is not None},
-                                    extra_metrics={k: {"value": str(v), "source": SOURCE, "fetched_at": iso, "basis": basis} for k, v in extras_in.items() if v is not None} or None)
+                                    field_sources={k: prov(basis, iso, filing_url) for k in ("revenue", "net_income", "eps", "operating_margin") if vals.get(k) is not None},
+                                    extra_metrics={k: {"value": str(v), **prov(basis, iso, filing_url)} for k, v in extras_in.items() if v is not None} or None)
         db.add(row)
         return "inserted"
     changed = False
@@ -418,32 +435,32 @@ def store_results(db: Any, instrument_id: Any, period_type: str, period_end: dat
             continue
         if old is None:
             setattr(row, field, new)
-            fs[field] = prov(basis, iso)
+            fs[field] = prov(basis, iso, filing_url)
             changed = True
-        elif old != 0 and abs(new - old) / abs(old) > CONFLICT_TOLERANCE:
+        elif new != old:
             conflict = {"field": field, "period_end": str(period_end), "nse": str(new), "previous": str(old), "previous_source": (fs.get(field) or {}).get("source") or row.source, "logged_at": iso}
             extras.setdefault("conflicts", []).append(conflict)
             logger.warning("nse_yahoo_conflict field=%s period_end=%s nse=%s previous=%s", field, period_end, new, old)
             if conflicts_log is not None:
                 conflicts_log.append(conflict)
             setattr(row, field, new)
-            fs[field] = prov(basis, iso)
+            fs[field] = prov(basis, iso, filing_url)
             changed = True
-        elif (fs.get(field) or {}).get("source") != SOURCE:
-            fs[field] = prov(basis, iso)                                        # NSE confirms the value within 2%: provenance records both
+        elif (fs.get(field) or {}).get("source") != SOURCE or (filing_url and not (fs.get(field) or {}).get("source_url")):
+            fs[field] = prov(basis, iso, filing_url)
             changed = True
     for k, v in extras_in.items():
         if v is None:
             continue
         cur = _num(extras.get(k))
-        if cur is None or (cur != 0 and abs(v - cur) / abs(cur) > CONFLICT_TOLERANCE) or (extras.get(k) or {}).get("source") != SOURCE:
-            if cur is not None and cur != 0 and abs(v - cur) / abs(cur) > CONFLICT_TOLERANCE:
+        if cur is None or cur != v or (extras.get(k) or {}).get("source") != SOURCE or (filing_url and not (extras.get(k) or {}).get("source_url")):
+            if cur is not None and cur != v:
                 extras.setdefault("conflicts", []).append({"field": k, "period_end": str(period_end), "nse": str(v), "previous": str(cur), "previous_source": (extras.get(k) or {}).get("source"), "logged_at": iso})
-            extras[k] = {"value": str(v), "source": SOURCE, "fetched_at": iso, "basis": basis}
+            extras[k] = {"value": str(v), **prov(basis, iso, filing_url)}
             changed = True
     if row.operating_margin is None and vals.get("operating_margin") is not None:
         row.operating_margin = vals["operating_margin"]
-        fs["operating_margin"] = prov(basis, iso)
+        fs["operating_margin"] = prov(basis, iso, filing_url)
         changed = True
     if filed_on is not None and row.filed_on is None:
         row.filed_on = filed_on
@@ -463,11 +480,11 @@ def pick_filings(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[d
         pe = _first_date(r.get("toDate"))
         if pe and r.get("xbrl"):
             items.append({"period_end": pe, "kind": "annual" if str(r.get("period", "")).lower().startswith("annual") else "quarterly", "consolidated": str(r.get("consolidated", "")).lower().startswith("consol"),
-                          "filed_on": _d(r.get("broadCastDate")) or _d(r.get("filingDate")), "xbrl": r["xbrl"], "stamp": r.get("broadCastDate") or ""})
+                          "filed_on": _d(r.get("broadCastDate")) or _d(r.get("filingDate")), "xbrl": r["xbrl"], "source_url": r.get("ixbrl") or r.get("pdf_attach") or r["xbrl"], "stamp": r.get("broadCastDate") or ""})
     for r in new:
         pe = _first_date(r.get("qe_Date"))
         if pe and r.get("xbrl"):
-            items.append({"period_end": pe, "kind": "quarterly", "consolidated": str(r.get("consolidated", "")).lower().startswith("consol"), "filed_on": _d(r.get("broadcast_Date")), "xbrl": r["xbrl"],
+            items.append({"period_end": pe, "kind": "quarterly", "consolidated": str(r.get("consolidated", "")).lower().startswith("consol"), "filed_on": _d(r.get("broadcast_Date")), "xbrl": r["xbrl"], "source_url": r.get("ixbrl") or r.get("pdf_attach") or r["xbrl"],
                           "stamp": r.get("broadcast_Date") or ""})
     best: dict[tuple[date, bool], dict[str, Any]] = {}
     for it in items:
@@ -497,8 +514,10 @@ def sync_results(db: Any, client: PoliteNse, instrument: Any, *, since: date, no
         year_end = f["period_end"].month == 3
         half_year = f["period_end"].month in (3, 9)                      # March and September filings carry the statement of assets and liabilities and the cash flow (6 / 12 months)
         arow = have.get(("annual", f["period_end"])) if year_end else have.get(("quarterly", f["period_end"]))
-        need_balance = half_year and not ((arow is not None) and (arow.field_sources or {}).get("total_equity", {}).get("source") == SOURCE)
-        if row is not None and row.filed_on is not None and (row.field_sources or {}).get("revenue", {}).get("source") == SOURCE and not need_balance:
+        balance_provenance = (arow.field_sources or {}).get("total_equity", {}) if arow is not None else {}
+        need_balance = half_year and not (balance_provenance.get("source") == SOURCE and balance_provenance.get("source_url"))
+        revenue_provenance = (row.field_sources or {}).get("revenue", {}) if row is not None else {}
+        if row is not None and row.filed_on is not None and revenue_provenance.get("source") == SOURCE and revenue_provenance.get("source_url") and not need_balance:
             out["skipped"] += 1                                       # already stored from this filing
             continue
         if max_filings is not None and n >= max_filings:
@@ -522,7 +541,7 @@ def sync_results(db: Any, client: PoliteNse, instrument: Any, *, since: date, no
         for kind, vals in parsed.items():
             if kind != ("annual" if f["kind"] == "annual" else "quarterly") and not (f["kind"] == "quarterly" and kind == "annual" and f["period_end"].month == 3):
                 continue
-            res = store_results(db, instrument.id, kind, f["period_end"], vals, f["filed_on"], basis, now)
+            res = store_results(db, instrument.id, kind, f["period_end"], vals, f["filed_on"], basis, now, source_url=f.get("source_url") or f["xbrl"])
             out[res] += 1
         if half_year:                                                 # the March filing carries the balance sheet and the year's cash flow; the September filing the half-year balance sheet and 6-month cash flow
             try:
@@ -533,7 +552,7 @@ def sync_results(db: Any, client: PoliteNse, instrument: Any, *, since: date, no
             if bal and not year_end and "cfo" in bal:
                 bal = {**bal, "cfo_6m": bal.pop("cfo")}                     # a 6-month figure never goes in the per-period cash-flow column
             if bal:
-                key = "balance_" + store_balance_cash(db, instrument.id, f["period_end"], bal, f["filed_on"], basis, now, period_type="annual" if year_end else "quarterly")
+                key = "balance_" + store_balance_cash(db, instrument.id, f["period_end"], bal, f["filed_on"], basis, now, period_type="annual" if year_end else "quarterly", source_url=f.get("source_url") or f["xbrl"])
                 out[key] = out.get(key, 0) + 1
     db.commit()
     return out

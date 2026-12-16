@@ -5,8 +5,8 @@ def period(end: str, pat: str | None, cfo: str | None, *, basis: str | None = "c
     return {
         "period_type": "annual", "period_end": end, "currency": currency, "statement_basis": basis,
         "values": {
-            "net_income": {"value": pat, "field_path": f"net_income:{end}", "source": "filing"},
-            "operating_cash_flow": {"value": cfo, "field_path": f"operating_cash_flow:{end}", "source": "filing"},
+            "net_income": {"value": pat, "field_path": f"net_income:{end}", "source": "filing", "source_url": f"https://nsearchives.nseindia.com/{end}.html"},
+            "operating_cash_flow": {"value": cfo, "field_path": f"operating_cash_flow:{end}", "source": "filing", "source_url": f"https://nsearchives.nseindia.com/{end}.html"},
         },
     }
 
@@ -23,6 +23,7 @@ def test_cumulative_conversion_uses_decimal_and_reports_sources_without_finding(
     assert "formula" not in result["cash_conversion"] and "threshold" not in result["cash_conversion"]
     assert result["findings"] == []
     assert result["cash_conversion"]["evidence"][0]["source"] == "filing"
+    assert result["cash_conversion"]["evidence"][0]["source_url"] == "https://nsearchives.nseindia.com/2023-03-31.html"
 
 
 def test_low_conversion_and_positive_pat_negative_cashflow_are_review_indicators():

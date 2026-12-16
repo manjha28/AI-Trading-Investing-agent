@@ -437,3 +437,4 @@
 - 2026-12-16: Research shows company sentiment history, clearer current setup vs locked call horizons, date-matched NIFTY 50 call comparisons and return assumptions, visible coverage attempts and ranking refresh; model validation card is hidden.
 - Make Overview the daily research home, surface call record, and mark unvalidated screen experimental.
 - Add a source-linked cash-flow quality review to stored equity research briefs.
+- Research: validate NSE FY25 XBRL on seven issuers; remove the 2% value-conflict tolerance, add bank result tags, and expose validated filing links from statement evidence.
