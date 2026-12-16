@@ -380,6 +380,7 @@ def _fundamentals_section(
         "status": "available" if has_fundamental_values else "unavailable",
         "snapshot": snapshot_section,
         "periods": period_values,
+        "lender": lender,
     }, rows
 
 
@@ -848,7 +849,7 @@ def render_brief(
     # they are review indicators, not fraud labels or inputs to trade-level signals.
     try:
         from app.services.financial_forensics import analyze_cash_flow_quality
-        sections["financial_forensics"] = analyze_cash_flow_quality(fundamentals.get("periods") or [])
+        sections["financial_forensics"] = analyze_cash_flow_quality(fundamentals.get("periods") or [], lender=bool(fundamentals.get("lender")))
     except Exception as exc:  # noqa: BLE001 - forensic diagnostics must not blank otherwise valid research
         logger.exception("research_financial_forensics_failed error_class=%s", type(exc).__name__)
         sections["financial_forensics"] = {"version": "cash-flow-review-0.1.0", "status": "unavailable", "reason": "Cash-flow quality review failed; the underlying statements are unchanged.", "findings": [], "cash_conversion": None}

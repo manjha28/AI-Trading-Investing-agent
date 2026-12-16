@@ -20,7 +20,7 @@ def test_cumulative_conversion_uses_decimal_and_reports_sources_without_finding(
 
     assert result["status"] == "available"
     assert result["cash_conversion"]["value"] == "1.060606060606060606060606061"
-    assert result["cash_conversion"]["formula"] == "sum(operating_cash_flow) / sum(net_income)"
+    assert "formula" not in result["cash_conversion"] and "threshold" not in result["cash_conversion"]
     assert result["findings"] == []
     assert result["cash_conversion"]["evidence"][0]["source"] == "filing"
 
@@ -88,3 +88,15 @@ def test_missing_latest_cashflow_period_does_not_fall_back_to_older_years():
     ])
     assert result["cash_conversion"] is None
     assert result["status"] == "insufficient_data"
+
+
+def test_no_cut_off_or_formula_reaches_the_app():
+    result = analyze_cash_flow_quality([period("2024-03-31", "100", "-10"), period("2025-03-31", "120", "50")])
+    text = repr(result)
+    assert "0.75" not in text and "threshold" not in text and "formula" not in text
+
+
+def test_lenders_are_not_checked():
+    result = analyze_cash_flow_quality([period("2024-03-31", "100", "-500"), period("2025-03-31", "120", "-900")], lender=True)
+    assert result["status"] == "not_applicable"
+    assert result["findings"] == [] and result["cash_conversion"] is None

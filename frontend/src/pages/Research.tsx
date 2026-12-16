@@ -634,7 +634,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
         <StockHero instrument={selected} brief={brief} loading={briefLoading} loadError={briefLoadError} onRetry={() => setBriefReload((n) => n + 1)} horizon={horizon} onHorizon={setHorizon} busy={busy} watched={watched(selected)}
           onRun={() => void runResearch()} onRefresh={() => void refreshSelectedData()}
           onToggleWatch={() => void (watched(selected) ? removeInstrumentFromWatchlist(selected.id) : addInstrumentToWatchlist(selected.id, selected.symbol))} />
-        {brief && <ResearchBriefView brief={brief} instrument={selected} horizon={horizon} onHorizon={setHorizon} sentimentSummary={selectedSentiment} sentimentHistory={selectedSentimentHistory} onRunResearch={() => void runResearch()} />}
+        {brief && <ResearchBriefView brief={brief} instrument={selected} horizon={horizon} onHorizon={setHorizon} sentimentSummary={selectedSentiment} sentimentHistory={selectedSentimentHistory} />}
 
         <details className="rt-card rt-collapsible">
           <summary>Custom source URLs · {sourceLinks.length}</summary>

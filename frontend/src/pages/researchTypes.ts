@@ -89,7 +89,7 @@ export type SentimentAggregate = {
 export type SentimentHistoryPoint = { date: string; score: number; event_count: number; article_count: number };
 export type FinancialForensics = {
   version: string; status: string; reason?: string; basis?: string; currency?: string; periods_reviewed?: string[];
-  cash_conversion?: { value: string; periods: string[]; formula: string; threshold: string; evidence: Record<string, string>[] } | null;
+  cash_conversion?: { value: string; periods: string[]; evidence: Record<string, string>[] } | null;
   findings: { code: string; severity: string; state: string; period_end: string; message: string; evidence: Record<string, string>[] }[];
   limitations?: string[];
 };

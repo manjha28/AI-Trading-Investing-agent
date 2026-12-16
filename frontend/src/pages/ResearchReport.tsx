@@ -416,50 +416,9 @@ function ShareholdingPanel({ shareholding, history }: { shareholding: Shareholdi
   </>;
 }
 
-type SavedImportResult = {
-  basis: string;
-  created_periods: string[];
-  filled_fields: Record<string, string[]>;
-  conflicts: unknown[];
-  gaps_before: Record<string, { stored_periods: number }>;
-  gaps_after: Record<string, { stored_periods: number }>;
-};
-
-function SavedFinancialImport({ instrumentId, onRunResearch }: { instrumentId: string; onRunResearch?: () => void }) {
-  const [html, setHtml] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [result, setResult] = useState<SavedImportResult | null>(null);
-  async function importSavedPage() {
-    setBusy(true); setError(''); setResult(null);
-    try {
-      const response = await apiRequest<SavedImportResult>(`/research/instruments/${instrumentId}/screener-import`, {
-        method: 'POST', body: JSON.stringify({ html }),
-      });
-      setResult(response); setHtml('');
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Saved financial page could not be imported.');
-    } finally { setBusy(false); }
-  }
-  return <details className="rt-fold">
-    <summary>Fill missing financial periods from a saved company page</summary>
-    <p className="rt-note">Save the company page from your browser and paste its HTML here. Nexus processes that saved page; it does not fetch the site. Existing values are preserved and source conflicts are listed.</p>
-    <label className="rt-note" htmlFor="saved-financial-html">Saved page HTML</label>
-    <textarea id="saved-financial-html" value={html} onChange={(event) => setHtml(event.target.value)} rows={5} maxLength={3_000_000} className="rt-source-textarea" />
-    <button className="rt-btn rt-ghost" type="button" disabled={busy || !html.trim()} onClick={() => void importSavedPage()}>{busy ? 'Importing…' : 'Import saved page'}</button>
-    {error && <p className="rt-alert" role="alert">{error}</p>}
-    {result && <div role="status" className="rt-note">
-      <p>Import complete ({result.basis}). Added {result.created_periods.length} period(s); found {result.conflicts.length} source conflict(s).</p>
-      <p>Annual periods: {result.gaps_before.annual?.stored_periods ?? '—'} → {result.gaps_after.annual?.stored_periods ?? '—'}. Quarterly periods: {result.gaps_before.quarterly?.stored_periods ?? '—'} → {result.gaps_after.quarterly?.stored_periods ?? '—'}.</p>
-      {result.conflicts.length > 0 && <p>Conflicting values were not averaged. Review their source details in the research evidence.</p>}
-      {onRunResearch && <button className="rt-btn rt-ghost" type="button" onClick={onRunResearch}>Refresh research report</button>}
-    </div>}
-  </details>;
-}
-
-export function ResearchBriefView({ brief, instrument, sentimentSummary = null, sentimentHistory = [], onRunResearch }: {
+export function ResearchBriefView({ brief, instrument, sentimentSummary = null, sentimentHistory = [] }: {
   brief: Brief; instrument?: Instrument | null; horizon?: HorizonKey; onHorizon?: (h: HorizonKey) => void; sentimentSummary?: SentimentAggregate | null; sentimentHistory?: SentimentHistoryPoint[]; showAi?: boolean;
-  engineShown?: boolean; onRunResearch?: () => void;   // the engine's call is on screen above: show this report's score as evidence only, with no second Buy/Watch
+  engineShown?: boolean;   // the engine's call is on screen above: show this report's score as evidence only, with no second Buy/Watch
 }) {
   const [tab, setTab] = useState<Tab>('Summary');
   const { fundamentals, technicals, news, news_sentiment: sentiment, collector_status: collectors, data_quality: quality } = brief.sections;
@@ -506,7 +465,7 @@ export function ResearchBriefView({ brief, instrument, sentimentSummary = null, 
         <section className="rt-sec" id="rt-sec-factors"><h3>Company fundamentals</h3><p className="rt-note">Financial data and its source periods are available in the Statements and Valuation sections.</p>
           <h4>Cash-flow quality review</h4>
           {brief.sections.financial_forensics?.status === 'available' ? <>
-            {brief.sections.financial_forensics.cash_conversion && <p className="rt-note">Cumulative operating cash flow / cumulative net income: <b>{num(brief.sections.financial_forensics.cash_conversion.value, 2)}×</b> across {brief.sections.financial_forensics.cash_conversion.periods.join(', ')}. The review threshold is provisional.</p>}
+            {brief.sections.financial_forensics.cash_conversion && <p className="rt-note">Cash from operations against reported profit: <b>{num(brief.sections.financial_forensics.cash_conversion.value, 2)}×</b> across {brief.sections.financial_forensics.cash_conversion.periods.join(', ')}.</p>}
             {brief.sections.financial_forensics.findings.length ? <ul className="rt-list">{brief.sections.financial_forensics.findings.map((finding, index) => <li key={`${finding.code}-${finding.period_end}-${index}`}><span className="rt-pill rt-q-conflicting">Review</span> {finding.message} <small>{finding.period_end}</small></li>)}</ul> : <p className="rt-note">No cash-flow review indicator was triggered in the available periods.</p>}
             {brief.sections.financial_forensics.limitations?.map((item) => <small className="rt-note" key={item}>{item}</small>)}
           </> : <p className="rt-note">{brief.sections.financial_forensics?.reason ?? 'Cash-flow quality review is unavailable in this report.'}</p>}
@@ -517,7 +476,6 @@ export function ResearchBriefView({ brief, instrument, sentimentSummary = null, 
         <section className="rt-sec" id="rt-sec-statements">
         <h3>Financial statements</h3>
         <StatementsTable brief={brief} />
-        {instrument && !instrument.is_synthetic && <SavedFinancialImport instrumentId={instrument.id} onRunResearch={onRunResearch} />}
 
         </section>
       </>}

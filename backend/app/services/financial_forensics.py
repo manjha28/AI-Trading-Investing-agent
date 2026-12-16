@@ -31,7 +31,11 @@ def _field_ref(period: dict[str, Any], field: str) -> dict[str, str]:
     return {key: str(entry[key]) for key in ("field_path", "source", "fetched_at") if entry.get(key)}
 
 
-def analyze_cash_flow_quality(periods: list[dict[str, Any]]) -> dict[str, Any]:
+LENDER_REASON = ("Not applied to banks and finance companies: their operating cash flow moves with lending and deposits, "
+                 "so it running below profit is normal for them.")
+
+
+def analyze_cash_flow_quality(periods: list[dict[str, Any]], lender: bool = False) -> dict[str, Any]:
     """Return evidence-backed checks; never infer zero for a missing statement line.
 
     Cash conversion is cumulative operating cash flow / cumulative net income over
@@ -40,6 +44,8 @@ def analyze_cash_flow_quality(periods: list[dict[str, Any]]) -> dict[str, Any]:
     A value below 0.75 is a review indicator; positive PAT with negative CFO in an
     individual year is separately surfaced. The threshold is provisional.
     """
+    if lender:
+        return {"version": VERSION, "status": "not_applicable", "reason": LENDER_REASON, "findings": [], "cash_conversion": None}
     annual = sorted((p for p in periods if p.get("period_type") == "annual"), key=lambda p: str(p.get("period_end") or ""))[-WINDOW_YEARS:]
     if len(annual) < 2:
         return {"version": VERSION, "status": "insufficient_data", "reason": "At least two annual periods are needed for cash-flow quality review.", "findings": [], "cash_conversion": None}
@@ -81,17 +87,15 @@ def analyze_cash_flow_quality(periods: list[dict[str, Any]]) -> dict[str, Any]:
         cumulative_cfo = sum((_value(p, "operating_cash_flow") for p in complete), Decimal(0))
         if cumulative_pat > 0:
             ratio = cumulative_cfo / cumulative_pat
-            cash_conversion = {
+            cash_conversion = {      # the review cut-off and the formula stay in code: the app shows the company's own figure only
                 "value": str(ratio), "periods": [p["period_end"] for p in complete],
-                "formula": "sum(operating_cash_flow) / sum(net_income)",
-                "threshold": str(LOW_CASH_CONVERSION),
                 "evidence": [_field_ref(p, name) for p in complete for name in ("net_income", "operating_cash_flow")],
             }
             if ratio < LOW_CASH_CONVERSION:
                 findings.append({
                     "code": "low_cumulative_cash_conversion", "severity": "review", "state": "indicator",
                     "period_end": complete[-1]["period_end"],
-                    "message": f"Operating cash flow was {ratio:.2f}x cumulative reported net income over the available comparable periods (review threshold {LOW_CASH_CONVERSION}x). Investigate working capital and non-cash earnings.",
+                    "message": "Cash from operations has run well below reported profit over the recent comparable years; review working capital and non-cash earnings.",
                     "evidence": cash_conversion["evidence"],
                 })
 
@@ -102,5 +106,5 @@ def analyze_cash_flow_quality(periods: list[dict[str, Any]]) -> dict[str, Any]:
         "periods_reviewed": [p["period_end"] for p in annual],
         "cash_conversion": cash_conversion,
         "findings": findings,
-        "limitations": ["Indicators flag areas for review; they do not establish misconduct.", "The 0.75x cash-conversion review threshold is provisional."] if findings else [],
+        "limitations": ["Indicators flag areas for review; they do not establish misconduct."] if findings else [],
     }
