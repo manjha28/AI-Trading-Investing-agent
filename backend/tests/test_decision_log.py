@@ -32,12 +32,13 @@ def _world():
 
 
 def test_every_engine_is_its_own_row_and_internal_parts_stay_out():
-    items = decision_log.items_for("i", DAY, SECTIONS, {"swing": {"verdict": "buy_on_trigger", "evidence": {"score": 64}}},
+    items = decision_log.items_for("i", DAY, SECTIONS, {"swing": {"verdict": "buy_on_trigger", "evidence": {"score": 64}, "model_version": "stock-verdict-test"}},
                                    {"version": "engine-v4-test", "horizons": {"swing": {"decision": "buy_on_trigger", "confidence": 61}}})
     swing = {it["engine"]: it for it in items if it["horizon"] == "swing"}
     assert set(swing) == {"v1", "v2", "v3", "v4", "v5"}
     assert (swing["v1"]["decision"], swing["v2"]["score"], swing["v3"]["decision"], swing["v4"]["score"]) == ("BUY", 82.0, "buy_on_trigger", 61.0)
     assert "_internal" not in str(swing["v5"]["detail"]) and "chance_pct" not in str(swing["v5"]["detail"])
+    assert swing["v3"]["version"] == "stock-verdict-test"
 
 
 def test_a_decision_is_written_once_and_never_changed():

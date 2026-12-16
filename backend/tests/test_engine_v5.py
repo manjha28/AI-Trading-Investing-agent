@@ -17,6 +17,9 @@ def year(y, revenue, pat, *, cfo=None, equity=1000.0, debt=100.0, cash=50.0, int
                               "cash": {"value": str(cash)}, "capital_expenditure": {"value": str(capex)}, "other_income": {"value": "5"}}}
 
 
+GOV_SINCE = date(2020, 1, 1)
+
+
 def good_company(**kw):
     rows = [year(2022 + i, 1000 * 1.15 ** i, 180 * 1.15 ** i, equity=800 * 1.12 ** i, **kw) for i in range(5)]
     return v5.annual_rows(rows)
@@ -28,7 +31,7 @@ def test_rebuilds_ebit_and_ebitda_from_filed_figures_not_a_stored_operating_prof
 
 
 def test_quality_business_at_a_low_price_is_a_buy_with_usable_levels():
-    res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])
+    res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
     assert res["decision"] == "buy_now" and res["label"] in ("Buy", "Strong buy")
     lv = res["levels"]
     assert float(lv["stop"]) < float(lv["planned_entry"]) < float(lv["targets"][0]["price"])
@@ -37,8 +40,8 @@ def test_quality_business_at_a_low_price_is_a_buy_with_usable_levels():
 
 
 def test_same_business_above_the_buy_price_waits_for_price():
-    fv = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])["fair_value"]
-    res = v5.long_term(good_company(), kind="operating", price=float(fv["base"]) * 1.05, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])
+    fv = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)["fair_value"]
+    res = v5.long_term(good_company(), kind="operating", price=float(fv["base"]) * 1.05, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
     assert res["decision"] == "buy_on_trigger" and res["label"] == "Wait for price"
     assert float(res["levels"]["planned_entry"]) == float(fv["buy_below"])
 
@@ -68,19 +71,38 @@ def test_stale_annual_results_are_not_enough():
 def test_lenders_are_exempt_from_interest_cover_and_cash_conversion():
     rows = v5.annual_rows([year(2022 + i, 1000 * 1.12 ** i, 150 * 1.12 ** i, cfo=-500, interest=900, pbt=200 * 1.12 ** i, equity=1000 * 1.1 ** i, assets=10000 * 1.1 ** i)
                            for i in range(5)])
-    res = v5.long_term(rows, kind="lender", price=100.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])
+    res = v5.long_term(rows, kind="lender", price=100.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
     assert not res["flags"] and not any("cash" in w for w in res["warnings"])
     assert res["fair_value"] is None or res["fair_value"]["method"] == "justified price to book"
 
 
 def test_weak_cash_conversion_caps_at_watch_and_is_a_warning_not_a_score():
-    res = v5.long_term(good_company(cfo=10.0), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])
+    res = v5.long_term(good_company(cfo=10.0), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
     assert res["decision"] in ("watch", "avoid") and any("cash" in w for w in res["warnings"])
 
 
-def test_missing_governance_data_is_disclosed_not_assumed_clean():
+def test_missing_governance_or_pledge_data_caps_long_term_at_watch():
     res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=None)
-    assert any("not checked" in n for n in res["notes"])
+    assert res["decision"] == "watch" and any("could not be checked" in x for x in res["warnings"])
+    res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=None, governance_events=[], governance_since=GOV_SINCE)
+    assert res["decision"] == "watch" and any("pledge" in x for x in res["warnings"])
+    res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=35.0, governance_events=None)
+    assert res["decision"] == "avoid"                      # a known red flag still decides when other evidence is missing
+
+
+def test_yearly_and_quarterly_comparisons_never_mix_statement_bases():
+    rows = good_company()
+    mixed = [dict(r) for r in rows]
+    mixed[-2]["basis"] = "standalone"
+    assert len(v5.last_years(mixed, 5)) == 1
+    unknown = [dict(r) for r in rows]
+    unknown[-1]["basis"] = None
+    assert v5.last_years(unknown, 5) == []
+    q = [{"period_end": date(2025, 6, 30), "basis": "consolidated", "revenue": 10.0, "pat": 1.0},
+         {"period_end": date(2026, 6, 30), "basis": "standalone", "revenue": 12.0, "pat": 2.0}]
+    assert v5.quarterly_growth(q)["comparisons"] == 0
+    q[1]["basis"] = "consolidated"
+    assert v5.quarterly_growth(q) == {"comparisons": 1, "revenue_up": 1, "profit_up": 1}
 
 
 def test_industry_peers_replace_fixed_anchors_when_there_are_enough():
@@ -157,6 +179,18 @@ def test_report_shows_v5_and_keeps_v4_as_background(monkeypatch):
     assert rr._engine_v5({}, held=False, stale=False) is None
 
 
+def test_a_long_term_sell_trigger_on_a_holding_becomes_a_review(monkeypatch):
+    from app.config import settings
+    from app.services import research_report as rr
+    monkeypatch.setattr(settings, "verdict_engine", "v5")
+    res = v5.assess(annual=good_company(), quarters=[], kind="operating", daily=_daily(), bench=None, as_of=AS_OF, shares=100.0, pledge_pct=0.0,
+                    governance_events=[], governance_since=GOV_SINCE)
+    res["horizons"]["long_term"]["sell_triggers"] = ["Sales have fallen two years in a row."]
+    held = rr._engine_v5({"engine_v5": res}, held=True, stale=False)["engine"]["horizons"]["long_term"]
+    assert held["decision"] == "review_exit" and held["why"][0].startswith("Sales have fallen")
+    assert rr._engine_v5({"engine_v5": res}, held=False, stale=False)["engine"]["horizons"]["long_term"]["decision"] != "review_exit"
+
+
 def test_a_watch_never_shows_a_buy_like_confidence():
     res = v5.positional(_daily(drift=0.003), rs_pct=95.0, quarters=[], long_term_decision="watch", results_in_sessions=None)
     if res["decision"] == "watch":
@@ -175,7 +209,7 @@ def test_a_missing_other_income_is_unknown_not_zero():
 def test_debt_is_needed_in_every_one_of_the_five_years():
     rows = good_company()
     rows[0]["debt"] = None
-    res = v5.long_term(rows, kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])
+    res = v5.long_term(rows, kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
     assert res["decision"] == "not_assessable" and "debt" in " ".join(res["why"])
 
 
@@ -198,13 +232,13 @@ def test_auditor_resignations_and_sebi_orders_are_read_from_announcements():
     res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=ev[1:2], governance_since=date(2024, 1, 1))
     assert res["decision"] == "avoid" and any("SEBI" in f for f in res["flags"])
     res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=ev[2:3], governance_since=date(2024, 1, 1))
-    assert res["decision"] != "avoid" and not any("not checked" in n for n in res["notes"])
+    assert res["decision"] != "avoid" and not any("could not be checked" in x for x in res["warnings"])
     res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=date(2026, 9, 1))
-    assert any("checked only from" in n for n in res["notes"])
+    assert res["decision"] == "watch" and any("stored only from" in x for x in res["warnings"])
 
 
 def test_insurers_and_holding_companies_are_not_assessed_yet():
-    res = v5.long_term(good_company(), kind="insurer_or_holding", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])
+    res = v5.long_term(good_company(), kind="insurer_or_holding", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
     assert res["decision"] == "not_assessable" and "Insurers" in res["why"][0]
 
 

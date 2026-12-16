@@ -271,6 +271,10 @@ def _engine_v5(sections: dict[str, Any] | None, held: bool, stale: bool) -> dict
             out.update(decision="not_assessable", label=engine_v5.LABELS["not_assessable"], confidence=None, band=None, why=["The price data is not current, so there is no call today."])
         elif held and out["decision"] == "avoid":
             out.update(decision="review_exit", label=engine_v5.LABELS["review_exit"], why=(out.get("why") or [])[:2] + ["You hold it, so review whether to keep it."])
+        elif held and h == "long_term" and out.get("sell_triggers") and out["decision"] != "not_assessable":
+            # the nightly research does not know what is held; a long-term sell trigger on a holding is a review, whatever the buy verdict
+            out.update(decision="review_exit", label=engine_v5.LABELS["review_exit"], confidence=None, band=None,
+                       why=list(out["sell_triggers"])[:2] + ["You hold it, so review whether to keep it."])
         horizons[h] = out
         if out["decision"] in BUY_VERDICTS and isinstance(hv.get("levels"), dict):
             levels[h] = hv["levels"]
@@ -354,7 +358,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
                 v3_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {"verdict": v.verdict, "evidence_score": v.evidence_score, "grade": (v.reasons or {}).get("grade"), "levels": (v.reasons or {}).get("levels")}
             rs = v.reasons or {}
             eng_v3.setdefault(v.instrument_id, {})[v.horizon] = {"verdict": v.verdict, "veto": rs.get("veto"), "evidence": rs.get("evidence") or {"score": v.evidence_score},
-                                                                  "confidence": rs.get("confidence") or {}, "grade": rs.get("grade")}
+                                                                  "confidence": rs.get("confidence") or {}, "grade": rs.get("grade"), "model_version": v.model_version}
             wc = rs.get("confidence") or {}
             if wc.get("line"):                                   # the measured win probability (Phase 7b), whatever the verdict flag says: a number with its sample, never an order
                 win_by_instrument.setdefault(v.instrument_id, {})[v.horizon] = {k: wc.get(k) for k in ("line", "band", "band_label", "tooltip", "expected_r", "calibrated", "n_matches", "base_rate_pct")}

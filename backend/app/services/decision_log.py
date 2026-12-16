@@ -44,12 +44,12 @@ def items_for(instrument_id: Any, as_of: date, sections: dict[str, Any], v3: dic
         if f.get("status") == "available":
             add(h, "v2", (sections.get("factor_rank") or {}).get("version"), "rank", f.get("percentile"))
         s = v3.get(h) or {}
-        add(h, "v3", None, s.get("verdict"), ((s.get("evidence") or {}).get("score")), {"veto": s.get("veto"), "grade": s.get("grade")})
+        add(h, "v3", s.get("model_version"), s.get("verdict"), ((s.get("evidence") or {}).get("score")), {"veto": s.get("veto"), "grade": s.get("grade")})
         e = ((v4 or {}).get("horizons") or {}).get(h) or {}
         add(h, "v4", (v4 or {}).get("version"), e.get("decision"), e.get("confidence"))
         n = (v5.get("horizons") or {}).get(h) or {}
         add(h, "v5", n.get("version"), n.get("decision"), n.get("confidence"),
-            {k: n.get(k) for k in ("levels", "why", "flags", "warnings", "quality", "fair_value") if n.get(k)})
+            {k: n.get(k) for k in ("levels", "why", "flags", "warnings", "notes", "sell_triggers", "quality", "fair_value") if n.get(k)})
     return out
 
 

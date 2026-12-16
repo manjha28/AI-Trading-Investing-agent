@@ -163,16 +163,19 @@ def quarterly_rows(rows: Iterable[Any]) -> list[dict[str, Any]]:
         g = (lambda k: r.get(k)) if isinstance(r, dict) else (lambda k: getattr(r, k, None))
         if g("period_type") != "quarterly" or g("period_end") is None:
             continue
-        out.append({"period_end": g("period_end"), "revenue": _f(g("revenue")), "pat": _f(g("net_income"))})
+        out.append({"period_end": g("period_end"), "basis": g("statement_basis"), "revenue": _f(g("revenue")), "pat": _f(g("net_income"))})
     return sorted(out, key=lambda d: d["period_end"])
 
 
 def last_years(annual: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
-    """The latest run of consecutive yearly rows on one statement basis (up to n), oldest first."""
+    """The latest run of consecutive yearly rows on one known statement basis (up to n), oldest first; standalone and consolidated years never mix, and a
+    year of unknown basis joins nothing."""
     if not annual:
         return []
     basis = annual[-1]["basis"]
-    rows = [r for r in annual if basis is None or r["basis"] in (None, basis)]
+    if basis is None:
+        return []                               # an unknown basis can't be shown to match any other year
+    rows = [r for r in annual if r["basis"] == basis]
     run = [rows[-1]]
     for r in reversed(rows[:-1]):
         gap = (run[0]["period_end"] - r["period_end"]).days
@@ -425,12 +428,13 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
         pats, cfos = [r["pat"] for r in years], [r["cfo"] for r in years]
         if None not in pats and None not in cfos and sum(pats) > 0 and sum(cfos) / sum(pats) < cfg.cfo_pat_min:
             warnings.append("Profits have not been turning into cash: operating cash flow is well below reported profit.")
+    # unknown governance is not a clean record: it caps the call at Watch (a known red flag above still means Avoid)
     if governance_events is None or governance_since is None:
-        notes.append("Auditor and regulator filings are not checked yet; this verdict does not cover them.")
+        warnings.append("Auditor and regulator filings for this stock are not stored, so its governance could not be checked.")
     elif (as_of - governance_since).days < 365 * cfg.governance_years:
-        notes.append(f"Auditor and regulator filings are checked only from {governance_since.strftime('%d %b %Y')}, not the full two years.")
+        warnings.append(f"Auditor and regulator filings for this stock are stored only from {governance_since.strftime('%d %b %Y')}, not the full two years.")
     if pledge_pct is None:
-        notes.append("Promoter pledge data is not stored for this stock.")
+        warnings.append("Promoter pledge data is not stored for this stock, so the pledge could not be checked.")
     sell_triggers: list[str] = list(flags)
     revs = [r["revenue"] for r in years]
     if len(revs) >= 3 and None not in revs[-3:] and revs[-1] < revs[-2] < revs[-3]:
@@ -531,11 +535,12 @@ def weekly(daily: Any) -> Any:
 
 
 def quarterly_growth(quarters: list[dict[str, Any]]) -> dict[str, Any]:
-    """Year-on-year change for each of the last four quarters (same quarter a year earlier). up counts are of the comparisons that could be made."""
+    """Year-on-year change for each of the last four quarters (same quarter a year earlier, same known statement basis). up counts are of the comparisons
+    that could be made."""
     comps = []
     for q in quarters[-4:]:
         prev = next((p for p in quarters if 350 <= (q["period_end"] - p["period_end"]).days <= 380), None)
-        if prev is None:
+        if prev is None or q.get("basis") is None or prev.get("basis") != q.get("basis"):     # only like with like: same known statement basis
             continue
         comps.append((q, prev))
     rev_up = sum(1 for q, p in comps if q["revenue"] is not None and p["revenue"] is not None and q["revenue"] > p["revenue"])
@@ -823,8 +828,6 @@ def _results_in_sessions(db: Any, instrument_id: Any, today: date, window: int) 
 
 _AUDITOR_RESIGNED = re.compile(r"resignation of (the )?(statutory |joint statutory )?auditors?|auditors?('s)? resignation|auditors? (has |have )?resigned", re.I)
 _REG_ORDER = re.compile(r"orders? passed|action\(s\) (taken|initiated)|adjudication order|final order|interim order|penalty|debar|restrain|prohibit|impound", re.I)
-_GOV_SINCE: dict[date, date | None] = {}
-
 
 def governance_events_from(items: Iterable[tuple[str, str | None, date]]) -> list[dict[str, Any]]:
     """Auditor resignations and regulator orders from NSE announcements [(headline, category, date)]. An order is material only when SEBI passed it (not a show cause
@@ -842,17 +845,15 @@ def governance_events_from(items: Iterable[tuple[str, str | None, date]]) -> lis
 
 
 def _governance(db: Any, instrument_id: Any, today: date, cfg: V5Config = CFG) -> tuple[list[dict[str, Any]] | None, date | None]:
-    """Governance events from the stored NSE announcements in the last two years, and the date the stored announcements start (None: none stored)."""
+    """Governance events from this stock's stored NSE announcements in the last two years, and the date this stock's stored announcements start (None:
+    none stored for it). Coverage is per stock: another stock's older filings say nothing about this one's."""
     from datetime import datetime, time, timezone
 
     from sqlalchemy import func, select
 
     from app.models import NewsItem
-    if today not in _GOV_SINCE:
-        first = db.scalar(select(func.min(NewsItem.published_at)).where(NewsItem.source == "nse"))
-        _GOV_SINCE.clear()
-        _GOV_SINCE[today] = None if first is None else first.date()
-    since = _GOV_SINCE[today]
+    first = db.scalar(select(func.min(NewsItem.published_at)).where(NewsItem.instrument_id == instrument_id, NewsItem.source == "nse"))
+    since = None if first is None else first.date()
     if since is None:
         return None, None
     start = datetime.combine(today - timedelta(days=365 * cfg.governance_years), time.min, tzinfo=timezone.utc)
@@ -887,7 +888,9 @@ def build_section(db: Any, instrument: Any, sections: dict[str, Any], frame: Any
         if shares is None or abs(implied - shares) / implied > 0.3:
             shares = implied                    # the current share count from market value; a stored count far from it is out of date or in other units
     snaps = list(db.scalars(select(ShareholdingSnapshot).where(ShareholdingSnapshot.instrument_id == instrument.id).order_by(ShareholdingSnapshot.captured_on)))
-    pledges = [float(s.pledged_pct_of_promoter) for s in snaps if s.pledged_pct_of_promoter is not None]
+    # a company with no promoter group (latest filing shows 0% promoter holding) has nothing pledged
+    pledges = [float(s.pledged_pct_of_promoter) if s.pledged_pct_of_promoter is not None else 0.0 for s in snaps
+               if s.pledged_pct_of_promoter is not None or (s.promoter_pct is not None and float(s.promoter_pct) == 0.0)]
     rs = None
     fr = ((sections.get("factor_rank") or {}).get("horizons") or {}).get("positional") or {}
     for g in fr.get("groups") or []:
