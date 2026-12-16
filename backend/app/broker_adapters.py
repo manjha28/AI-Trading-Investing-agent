@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from email.utils import parsedate_to_datetime
 import hashlib
 import csv
@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 import math
+import os
 import re
 import random
 import struct
@@ -358,37 +359,94 @@ class BrokerRateLimited(BrokerAdapterError):
         )
 
 
-_dhan_request_lock = threading.Lock()
-_dhan_next_request_at = 0.0
+_dhan_rate_locks = {"data": threading.Lock(), "quote": threading.Lock()}
+_dhan_rate_next_at = {"data": 0.0, "quote": 0.0}
+_dhan_pre_reserved = threading.local()
 
 
-def _wait_for_dhan_market_data() -> None:
-    global _dhan_next_request_at
-    with _dhan_request_lock:
-        now = time.monotonic()
-        delay = max(0.0, _dhan_next_request_at - now)
-        _dhan_next_request_at = now + delay + 1.0
-    if delay:
-        time.sleep(delay)
+class DhanRateLimiterUnavailable(RuntimeError):
+    """Shared Dhan request coordination is unavailable; the request must fail closed."""
 
 
-_dhan_history_lock = threading.Lock()
-_dhan_next_history_at = 0.0
+@contextmanager
+def _dhan_rate_limit_slot(kind: str):
+    """Coordinate Dhan REST requests across API and worker processes using Postgres advisory locks."""
+    if kind not in _dhan_rate_locks:
+        raise ValueError("Unknown Dhan rate-limit class")
+    from app.config import settings
+
+    gap = 1.0 if kind == "quote" else float(getattr(settings, "dhan_history_min_gap_seconds", 0.4))
+    # Tests use mocked transport and local SQLite; they must never depend on production Postgres.
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        lock = _dhan_rate_locks[kind]
+        with lock:
+            now = time.monotonic()
+            next_at = _dhan_rate_next_at[kind]
+            if now < next_at:
+                time.sleep(next_at - now)
+            started = time.monotonic()
+            try:
+                yield
+            finally:
+                _dhan_rate_next_at[kind] = max(started + gap, time.monotonic())
+        return
+
+    from app.db import engine
+    if engine.dialect.name != "postgresql":
+        lock = _dhan_rate_locks[kind]
+        with lock:
+            now = time.monotonic()
+            delay = max(0.0, _dhan_rate_next_at[kind] - now)
+            if delay:
+                time.sleep(delay)
+            started = time.monotonic()
+            try:
+                yield
+            finally:
+                _dhan_rate_next_at[kind] = max(started + gap, time.monotonic())
+        return
+
+    from sqlalchemy import text
+    lock_key = 7_291_000_000 + (1 if kind == "quote" else 0)
+    try:
+        connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    except Exception as error:
+        raise DhanRateLimiterUnavailable from error
+    acquired = False
+    try:
+        try:
+            connection.execute(text("SELECT pg_advisory_lock(:key)"), {"key": lock_key})
+        except Exception as error:
+            raise DhanRateLimiterUnavailable from error
+        acquired = True
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            remaining = gap - (time.monotonic() - started)
+            if remaining > 0:
+                time.sleep(remaining)
+    finally:
+        if acquired:
+            try:
+                connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
+            except Exception:
+                pass
+        connection.close()
 
 
 def _wait_for_dhan_history() -> None:
-    """Spacing for Dhan's candle (historical/intraday chart) requests only. Dhan allows about 5 Data API requests a second, but every Dhan call used to share the
-    one-a-second gate above, so a zone board pass over ~780 stocks took 17 minutes. Quotes, company info and the derivatives client keep the one-a-second gate,
-    so candles at the configured gap (0.3 s by default) plus those stay under 5 a second together."""
-    global _dhan_next_history_at
-    from app.config import settings
-    gap = float(getattr(settings, "dhan_history_min_gap_seconds", 1.0))
-    with _dhan_history_lock:
-        now = time.monotonic()
-        delay = max(0.0, _dhan_next_history_at - now)
-        _dhan_next_history_at = now + delay + gap
-    if delay:
-        time.sleep(delay)
+    """Reserve a shared data-API slot for legacy callers that gate before invoking the adapter."""
+    with _dhan_rate_limit_slot("data"):
+        pass
+    _dhan_pre_reserved.kind = "data"
+
+
+def _wait_for_dhan_market_data() -> None:
+    """Reserve a shared quote-API slot for legacy callers that gate before invoking the adapter."""
+    with _dhan_rate_limit_slot("quote"):
+        pass
+    _dhan_pre_reserved.kind = "quote"
 
 
 def _dhan_disconnect_message(packet: bytes, offset: int = 8) -> str:
@@ -485,8 +543,23 @@ def _request(
     **kwargs: Any,
 ) -> Any:
     path = urlsplit(url).path
+    host = urlsplit(url).hostname or ""
+    rate_kind = (
+        "quote" if host == "api.dhan.co" and path.startswith("/v2/marketfeed/")
+        else "data" if host == "api.dhan.co" and (
+            path.startswith("/v2/charts/") or path == "/v2/data/companyinfo"
+        )
+        else None
+    )
     try:
-        response = httpx.request(method, url, timeout=20.0, **kwargs)
+        if rate_kind and getattr(_dhan_pre_reserved, "kind", None) == rate_kind:
+            _dhan_pre_reserved.kind = None
+            response = httpx.request(method, url, timeout=20.0, **kwargs)
+        elif rate_kind:
+            with _dhan_rate_limit_slot(rate_kind):
+                response = httpx.request(method, url, timeout=20.0, **kwargs)
+        else:
+            response = httpx.request(method, url, timeout=20.0, **kwargs)
     except httpx.HTTPError as error:
         if diagnostic_stage is not None:
             _log_dhan_request_failure(
@@ -496,6 +569,14 @@ def _request(
                 description="Upstream request did not complete.",
             )
         raise BrokerAdapterError("Broker is unavailable") from None
+    except Exception as error:
+        if rate_kind:
+            logger.error("Dhan shared rate limiter unavailable class=%s error_class=%s", rate_kind, type(error).__name__)
+            raise BrokerAdapterError(
+                "Dhan data request paused because shared rate coordination is unavailable",
+                category="rate_limiter_unavailable",
+            ) from None
+        raise
     if diagnostic_stage is not None and response.is_error:
         try:
             error_payload = response.json()
@@ -1327,7 +1408,6 @@ class DhanAdapter(BrokerAdapter):
             raise BrokerAdapterError("Dhan company info requires a verified equity security")
         if not metrics or not set(metrics) <= {"CO", "RATIOS", "SHP"}:
             raise BrokerAdapterError("Dhan company info metrics must be a non-empty subset of CO, RATIOS, SHP")
-        _wait_for_dhan_market_data()
         payload = _request(
             "POST",
             f"{self.api_root}/v2/data/companyinfo",
@@ -1388,7 +1468,6 @@ class DhanAdapter(BrokerAdapter):
         Looks back 10 days to step over weekends and holidays; returns None when Dhan has no bar. Today's bar counts only once the day is done (the caller decides)."""
         if not str(security_id).isdigit():
             return None
-        _wait_for_dhan_market_data()
         payload = _request(
             "POST", f"{self.api_root}/v2/charts/historical", diagnostic_stage="historical_data_api_request",
             headers={"access-token": access_token, "Accept": "application/json", "Content-Type": "application/json"},
@@ -1415,7 +1494,6 @@ class DhanAdapter(BrokerAdapter):
         ids = [str(i) for i in security_ids if str(i).isdigit()]
         if segment != "MCX_COMM" or not ids:
             return {}
-        _wait_for_dhan_market_data()
         payload = _request(
             "POST", f"{self.api_root}/v2/marketfeed/quote", diagnostic_stage="market_quote_api_request",
             headers={"access-token": access_token, "client-id": tokens["client_id"], "Accept": "application/json", "Content-Type": "application/json"},
@@ -1469,7 +1547,6 @@ class DhanAdapter(BrokerAdapter):
             body: dict[str, list[int]] = {}
             for seg, sid in chunk:
                 body.setdefault(seg, []).append(int(sid))
-            _wait_for_dhan_market_data()
             payload = _request(
                 "POST", f"{self.api_root}/v2/marketfeed/quote", diagnostic_stage="market_quote_api_request",
                 headers={"access-token": access_token, "client-id": tokens["client_id"], "Accept": "application/json", "Content-Type": "application/json"},
@@ -1551,7 +1628,6 @@ class DhanAdapter(BrokerAdapter):
                     for segment, _ids in normalized
                 }
 
-            _wait_for_dhan_market_data()
             payload = _request(
                 "POST",
                 f"{self.api_root}/v2/marketfeed/quote",
@@ -1690,7 +1766,6 @@ class DhanAdapter(BrokerAdapter):
                 "1h": "60",
                 "60m": "60",
             }[interval]
-        _wait_for_dhan_market_data()
         payload = _request(
             "POST",
             f"{self.api_root}{path}",

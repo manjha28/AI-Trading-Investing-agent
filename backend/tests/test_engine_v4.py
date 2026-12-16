@@ -52,8 +52,7 @@ def test_the_model_is_left_out_until_it_passes_its_test():
     base = e.assess("positional", v1=V1_BUY, v3=v3(), factor_pct=85, screener_pct=80)
     shadow = e.assess("positional", v1=V1_BUY, v3=v3(), factor_pct=85, screener_pct=80, ml={"p": 0.9, "p0": 0.33, "validated": False, "auc": 0.52})
     assert shadow["confidence"] == base["confidence"]
-    ml_row = next(p for p in shadow["parts"] if p["key"] == "ml_model")
-    assert not ml_row["used"] and "not used yet" in ml_row["note"]
+    assert "parts" not in shadow
     used = e.assess("positional", v1=V1_BUY, v3=v3(), factor_pct=85, screener_pct=80, ml={"p": 0.9, "p0": 0.33, "validated": True, "auc": 0.62})
     assert used["confidence"] > base["confidence"]
 

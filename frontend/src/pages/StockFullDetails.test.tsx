@@ -61,11 +61,12 @@ describe('StockFullDetails', () => {
     expect(screen.queryByText(/Scoring breakdown/)).toBeNull();
   });
 
-  it('shows scores, key numbers, ownership, news and risks from the stored research', async () => {
+  it('shows user-facing research while hiding proprietary score components', async () => {
     render(<StockFullDetails instrumentId="id-TST" symbol="TST" />);
-    const score = await screen.findByRole('region', { name: 'Scorecard' });
-    expect(within(score).getByRole('img', { name: 'Business quality 70 of 100' })).toBeTruthy();
-    expect(within(score).getByText('Too few quarters stored')).toBeTruthy();                                   // a dimension that wasn't scored says why
+    await screen.findByRole('region', { name: 'Valuation' });
+    expect(screen.queryByRole('region', { name: 'Scorecard' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Going for it' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Watch out for' })).toBeNull();
     const val = screen.getByRole('region', { name: 'Valuation' });
     expect(within(val).getByText('Expensive')).toBeTruthy();
     expect(within(val).getByText('31.3×')).toBeTruthy();
@@ -75,17 +76,11 @@ describe('StockFullDetails', () => {
     const growth = screen.getByRole('region', { name: 'Growth' });
     expect(within(growth).getByText('+20.0%')).toBeTruthy();
     expect(within(growth).getByText('-120.0%')).toBeTruthy();
-    const price = screen.getByRole('region', { name: 'Price trend' });
-    expect(within(price).getByText('+5.3%')).toBeTruthy();                                                     // 100 vs a 95 average
-    expect(within(price).getByText('-9.1%')).toBeTruthy();                                                     // 100 vs a 110 average
-    expect(within(price).getByText('Overbought')).toBeTruthy();
-    expect(within(price).getByRole('img', { name: /52-week range ₹80.* to ₹125.*; the price is 44% of the way up/ })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Price trend' })).toBeNull();
     const own = screen.getByRole('region', { name: 'Who owns it' });
     expect(within(own).getByText('52.5%')).toBeTruthy();
     expect(within(own).getByText('+2.50 pts in the quarter')).toBeTruthy();
     expect(within(screen.getByRole('region', { name: 'In the news' })).getByText('Test Ltd wins an order')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: 'Going for it' })).getByText('ROE: 21.0 %')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: 'Watch out for' })).getByText('Debt rose sharply')).toBeTruthy();
     expect(screen.getByText('1 gap in the data behind this page')).toBeTruthy();                              // repeated reasons are counted once
     expect(screen.getByText(/Decision support, not investment advice/)).toBeTruthy();
   });

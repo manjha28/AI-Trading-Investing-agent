@@ -188,13 +188,6 @@ def assess(horizon: str, *, v1: dict[str, Any] | None, v3: dict[str, Any] | None
     if avail:
         raw = sum(WEIGHTS[k] * v for k, v in avail.items()) / used_w
         s = 50.0 + (raw - 50.0) * (used_w / possible)
-    part_rows = [{"key": k, "label": PART_LABELS[k], "value": None if parts[k] is None else round(parts[k]), "weight": WEIGHTS[k], "used": parts[k] is not None} for k in WEIGHTS]
-    if ml is not None:
-        auc_txt = "" if ml.get("auc") is None else " (AUC %s, needs %s)" % (ml["auc"], ML_MIN_AUC)
-        part_rows[3]["note"] = "Used: passed its walk-forward test" if ml.get("validated") else "Learning, not used yet: did not pass its test" + auc_txt
-    else:
-        part_rows[3]["note"] = "Learning, not used yet"
-
     why: list[str] = []
     verdict = (v3 or {}).get("verdict")
     rec = (v1 or {}).get("recommendation")
@@ -224,12 +217,7 @@ def assess(horizon: str, *, v1: dict[str, Any] | None, v3: dict[str, Any] | None
             why.append({"buy_now": "Price is in the buy zone and the checks pass.", "buy_on_trigger": "The setup is ready; buy only if price reaches the entry zone.",
                         "watch": "No buy setup yet; worth keeping an eye on."}[base])
     conf = None if decision == "not_assessable" or s is None else round(_clamp(100.0 - s if decision in ("avoid", "review_exit") else s))
-    if decision != "not_assessable":
-        strong = sorted((r for r in part_rows if r["used"] and r["key"] != "data"), key=lambda r: -abs((r["value"] or 50) - 50))[:2]
-        why += [f"{r['label']}: {r['value']}/100." for r in strong]
-        if used_w < possible:
-            why.append("Some inputs are missing, so the score is pulled toward the middle.")
-    return {"version": VERSION, "decision": decision, "label": DECISIONS[decision], "confidence": conf, "band": band(conf), "why": why[:4], "parts": part_rows}
+    return {"version": VERSION, "decision": decision, "label": DECISIONS[decision], "confidence": conf, "band": band(conf), "why": why[:2]}
 
 
 def headline(horizons: dict[str, dict[str, Any]]) -> dict[str, Any] | None:

@@ -6,7 +6,6 @@ import { ResearchBriefView, plainText } from './ResearchReport';
 import { DailyReport } from './DailyReport';
 import { Multibagger } from './Multibagger';
 import { MlScreener } from './MlScreener';
-import { EngineModelCard, EngineModelStatus } from './EngineModelCard';
 import { MultibaggerMLCard } from './MultibaggerMLCard';
 import { StockHero } from './StockHero';
 import { StockVerdictPanel } from './StockVerdictPanel';
@@ -519,9 +518,9 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
         <button type="button" className={view === 'multibagger' ? 'active' : ''} aria-pressed={view === 'multibagger'} onClick={() => setView('multibagger')}>Multibagger screen</button>
         <button type="button" className={view === 'screener' ? 'active' : ''} aria-pressed={view === 'screener'} onClick={() => setView('screener')}>Model ranking</button>
       </nav>
-      {view === 'today' && <><EngineModelStatus onOpen={() => setView('screener')} /><DailyReport onOpen={openStock} /></>}
+      {view === 'today' && <DailyReport onOpen={openStock} />}
       {view === 'multibagger' && <><Multibagger /><MultibaggerMLCard /></>}
-      {view === 'screener' && <><EngineModelCard /><MlScreener /></>}
+      {view === 'screener' && <MlScreener />}
       {view === 'stock' && <>
       {backTo && <button type="button" className="rt-back-link" onClick={backTo.onBack}>← Back to {backTo.label}</button>}
       <section className="rt-card rt-command rt-command-slim" aria-label="Research command bar">

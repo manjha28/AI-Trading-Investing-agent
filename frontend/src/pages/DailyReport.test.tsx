@@ -6,9 +6,12 @@ import { DailyReport } from './DailyReport';
 // Test data only: a hand-written API payload, never a runtime path.
 const levels = { status: 'available', entry_zone: { low: '100.00', high: '103.00' }, stop: '95.00', reference_close: '101.50', prior_high_reference: '110.00', targets: [{ label: '2R', price: '115.00' }, { label: '3.5R', price: '125.00' }], derivation: { rule: 'rule text', inputs: { atr14_wilder: 2 }, tick: '0.05' } };
 const conf = { score: 72.4, band: 'High', note: 'Stop is 2.0 ATR away.', parts: [{ key: 'evidence', label: 'Evidence quality', value: 80, weight: 0.4 }] };
+const engine = { headline: { horizon: 'positional', decision: 'buy_now', label: 'Buy now' }, horizons: {
+  swing: { decision: 'watch', label: 'Watch', why: ['No buy setup yet.'] }, positional: { decision: 'buy_now', label: 'Buy now', why: ['Price is in the buy zone and the checks pass.'] }, long_term: { decision: 'avoid', label: 'Avoid', why: ['The evidence points against a new entry.'] },
+} };
 const buy = { instrument_id: 'i1', symbol: 'AAA', name: 'Alpha Ltd', held: false, quantity: null, bucket: 'buy', action: 'Can be bought', researched_at: '2026-11-20T11:00:00Z', stale: false, last_close: '101.50',
   horizons: { swing: { recommendation: 'HOLD', score: 50, confidence: 60, why_not: [] }, positional: { recommendation: 'BUY', score: 80, confidence: 80, buy_confidence: conf, why_not: [] }, long_term: { recommendation: 'AVOID', score: 30, confidence: 60, why_not: [] } },
-  levels: { positional: levels }, confidence: conf };
+  levels: { positional: levels }, confidence: conf, engine };
 const hold = { instrument_id: 'i2', symbol: 'BBB', name: 'Beta Ltd', held: true, quantity: '10', bucket: 'hold', action: 'In your portfolio: keep holding.', researched_at: null, stale: false, horizons: {}, levels: {} };
 const report = { as_of: '2026-11-21T05:00:00Z', buckets: { buy: [buy], hold: [hold], no_new_entry: [], not_enough_data: [] }, counts: { buy: 1, hold: 1, no_new_entry: 0, not_enough_data: 0 }, scope: 's', disclaimer: 'Decision support, not investment advice.', researching: [] };
 
@@ -22,11 +25,12 @@ vi.mock('../api', () => ({ apiRequest: (...a: unknown[]) => mockApi(...a) }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe('DailyReport', () => {
-  it('shows the buy card with confidence, levels and the hold row, and opens a stock', async () => {
+  it('shows the current verdict and levels without exposing its calculation score', async () => {
     const onOpen = vi.fn();
     render(<DailyReport onOpen={onOpen} />);
     await waitFor(() => expect(screen.getByText('Alpha Ltd')).toBeTruthy());
-    expect(screen.getByRole('img', { name: /Score 72 out of 100, unproven/ })).toBeTruthy();
+    expect(screen.getAllByText('Buy now').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('img', { name: /Score \d+ out of 100/ })).toBeNull();
     expect(screen.getByText('₹95.00')).toBeTruthy();
     expect(screen.getByText(/keep holding/)).toBeTruthy();
     expect(screen.getByText(/Decision support, not investment advice/)).toBeTruthy();
@@ -34,11 +38,11 @@ describe('DailyReport', () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'i1', symbol: 'AAA' }));
   });
 
-  it('v2: shows a neutral factor rank with the setup grade, a Wait for entry group, and no confidence wording', async () => {
+  it('hides background factor rankings and keeps the active verdict visible', async () => {
     mockApi.mockImplementation(() => Promise.resolve(reportV2));
     render(<DailyReport onOpen={vi.fn()} />);
     await waitFor(() => expect(screen.getByText('Alpha Ltd')).toBeTruthy());
-    expect(screen.getAllByText('Factor rank 12th of 249 (factor screen)').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Factor rank 12th of 249 (factor screen)')).toBeNull();
     expect(screen.getByText('Gamma Ltd')).toBeTruthy();
     expect(screen.getAllByText(/Wait for entry/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/^(In buy band|Wait:)/).length).toBeGreaterThan(0);                 // a short status chip; the full reason is its tooltip
@@ -56,12 +60,13 @@ describe('DailyReport', () => {
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 
-  it('shows the measured win probability with its sample, band label and expected R, and nothing when the backend sends none', async () => {
+  it('does not show measured model internals on the user-facing report', async () => {
     const win = { line: 'Confidence 38% (avg setup 27%) · based on 212 similar past setups', band_label: 'High (not yet separating)', tooltip: '80% interval 31-45%.', expected_r: 0.21 };
     const card = (c: typeof confV2 & { win_confidence?: typeof win }) => ({ ...buy, horizons: { positional: { recommendation: 'BUY', score: 80, confidence: 80, buy_confidence: c, why_not: [] } }, confidence: c });
     mockApi.mockImplementation(() => Promise.resolve({ ...reportV2, buckets: { ...reportV2.buckets, buy: [card({ ...confV2, win_confidence: win })], setup_waiting: [] } }));
     const first = render(<DailyReport onOpen={vi.fn()} />);
-    await waitFor(() => expect(screen.getByText(/Confidence 38% \(avg setup 27%\) · based on 212 similar past setups · High \(not yet separating\) · expected \+0.21R/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Alpha Ltd')).toBeTruthy());
+    expect(screen.queryByText(/based on 212 similar past setups/)).toBeNull();
     first.unmount();
     mockApi.mockImplementation(() => Promise.resolve({ ...reportV2, buckets: { ...reportV2.buckets, buy: [card(confV2)], setup_waiting: [] } }));
     render(<DailyReport onOpen={vi.fn()} />);
@@ -70,12 +75,13 @@ describe('DailyReport', () => {
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 
-  it('v2: shows the measured line only when the backend sends one, and shows the grade alone otherwise', async () => {
+  it('does not show stored model outcome details', async () => {
     const withLine = { ...confV2, measured_line: 'T1 before stop in 34% of 119 past setups, average +0.41R after costs' };
     const card = (c: typeof confV2) => ({ ...buy, horizons: { positional: { recommendation: 'BUY', score: 80, confidence: 80, buy_confidence: c, why_not: [] } }, confidence: c });
     mockApi.mockImplementation(() => Promise.resolve({ ...reportV2, buckets: { ...reportV2.buckets, buy: [card(withLine)], setup_waiting: [] } }));
     const first = render(<DailyReport onOpen={vi.fn()} />);
-    await waitFor(() => expect(screen.getByText(/T1 before stop in 34% of 119 past setups/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Alpha Ltd')).toBeTruthy());
+    expect(screen.queryByText(/T1 before stop in 34% of 119 past setups/)).toBeNull();
     first.unmount();
     mockApi.mockImplementation(() => Promise.resolve({ ...reportV2, buckets: { ...reportV2.buckets, buy: [card(confV2)], setup_waiting: [] } }));
     render(<DailyReport onOpen={vi.fn()} />);
@@ -84,16 +90,15 @@ describe('DailyReport', () => {
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 
-  it('sorts Buy now by exactly the number shown on each card and hides the prior high when it is missing', async () => {
+  it('sorts Buy now alphabetically without showing a score and hides missing prior highs', async () => {
     const mk = (id: string, sym: string, shown: number, headline: number, withPrior: boolean) => ({ ...buy, instrument_id: id, symbol: sym, name: `${sym} Ltd`,
       horizons: { positional: { recommendation: 'BUY', score: 80, confidence: 80, buy_confidence: { ...conf, score: shown }, why_not: [] } }, confidence: { ...conf, score: headline },
       levels: { positional: { ...levels, prior_high_reference: withPrior ? '110.00' : undefined } } });
-    // headline (best horizon) order would be A, B, C; the number shown on the cards is 71, 75, 72
     mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, buy: [mk('a', 'AAA', 71, 90, true), mk('b', 'BBB', 75, 80, false), mk('c', 'CCC', 72, 70, true)] }, counts: { ...report.counts, buy: 3 } }));
     render(<DailyReport onOpen={vi.fn()} />);
     await waitFor(() => expect(screen.getByText('BBB Ltd')).toBeTruthy());
     const order = screen.getAllByRole('button').map((b) => b.textContent).filter((t) => ['AAA', 'BBB', 'CCC'].includes(t ?? ''));
-    expect(order.slice(0, 3)).toEqual(['BBB', 'CCC', 'AAA']);
+    expect(order.slice(0, 3)).toEqual(['AAA', 'BBB', 'CCC']);
     expect(screen.getAllByText(/prior high/).length).toBe(2);                                    // BBB has no prior high: that part of the line is hidden, not "prior high —"
     expect(screen.queryByText(/prior high —/)).toBeNull();
     mockApi.mockImplementation(() => Promise.resolve(report));
@@ -110,14 +115,14 @@ describe('DailyReport', () => {
 });
 
 describe('DailyReport · compact payload, full card on demand', () => {
-  it('fetches a card in full only when its Why section is opened, and shows its parts', async () => {
+  it('fetches a card in full only when its verdict reason is opened', async () => {
     const compact = { ...buy, confidence: { ...conf, parts: undefined }, horizons: { ...buy.horizons, positional: { ...buy.horizons.positional, buy_confidence: { ...conf, parts: undefined } } } };
     mockApi.mockImplementation((path: unknown) => Promise.resolve(String(path).startsWith('/research/daily-report/i1') ? buy : { ...report, buckets: { ...report.buckets, buy: [compact] } }));
     render(<DailyReport onOpen={vi.fn()} />);
     await screen.findByText('Alpha Ltd');
     expect(mockApi.mock.calls.some((c) => String(c[0]) === '/research/daily-report/i1')).toBe(false);   // nothing is fetched per card up front
-    fireEvent.click(await screen.findByText(/Why 72\/100\?/));
-    expect(await screen.findByText(/Evidence quality/)).toBeTruthy();
+    fireEvent.click(await screen.findByText('Why this verdict?'));
+    expect(await screen.findByText(/Price is in the buy zone/)).toBeTruthy();
     expect(mockApi.mock.calls.filter((c) => String(c[0]) === '/research/daily-report/i1').length).toBe(1);
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
@@ -125,13 +130,13 @@ describe('DailyReport · compact payload, full card on demand', () => {
 
 describe('DailyReport · every horizon button is clickable', () => {
   it('opens a Hold horizon and explains it instead of leaving a dead button', async () => {
-    const withWhy = { ...buy, horizons: { ...buy.horizons, swing: { recommendation: 'HOLD', score: 50, confidence: 60, why_not: ['Trend is flat'], data_note: null } } };
+    const withWhy = { ...buy, horizons: { ...buy.horizons, swing: { recommendation: 'HOLD', score: 50, confidence: 60, why_not: ['Trend is flat'], data_note: null } }, engine: { ...engine, horizons: { ...engine.horizons, swing: { decision: 'watch', label: 'Hold', why: ['Trend is flat.'] } } } };
     mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, buy: [withWhy] } }));
     render(<DailyReport onOpen={vi.fn()} />);
     const swing = await screen.findByRole('tab', { name: /Swing/ });
     expect((swing as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(swing);
-    expect(await screen.findByText(/Swing: Hold\./)).toBeTruthy(); expect(screen.getByText(/Trend is flat/)).toBeTruthy();
+    expect(await screen.findByText(/Swing: Hold\./)).toBeTruthy(); expect(screen.getAllByText(/Trend is flat/).length).toBeGreaterThan(0);
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 });
@@ -146,10 +151,10 @@ describe('DailyReport · card header (24 Nov layout)', () => {
     await screen.findByText('Alpha Ltd');
     expect(screen.getByText('₹2,040.50')).toBeTruthy();                                              // current price in large type
     expect(screen.getByText(/\+₹12\.40 \(\+0\.61%\)/)).toBeTruthy(); expect(screen.getByText(/as of 13:05 IST/)).toBeTruthy();
-    expect(screen.getByText('Win rate 50% · 118 past setups')).toBeTruthy();                      // the short chip
-    expect(screen.getByRole('img', { name: /Score 72 out of 100, unproven/ })).toBeTruthy();        // no "High" next to "not yet separating"
+    expect(screen.queryByText(/Win rate 50%/)).toBeNull();
+    expect(screen.queryByRole('img', { name: /Score \d+ out of 100/ })).toBeNull();
     expect(screen.queryByText('High')).toBeNull();
-    expect(screen.getByText(/Measured win rate 50% \(avg setup 38%\)/).closest('details')).toBeTruthy();   // the full sentence is in the Why fold
+    expect(screen.queryByText(/Measured win rate 50%/)).toBeNull();
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 
@@ -160,7 +165,7 @@ describe('DailyReport · card header (24 Nov layout)', () => {
     mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, buy: [card] } }));
     render(<DailyReport onOpen={vi.fn()} />);
     await screen.findByText('Alpha Ltd');
-    expect(screen.getByRole('img', { name: /Score 72 out of 100, High/ })).toBeTruthy();
+    expect(screen.queryByRole('img', { name: /Score \d+ out of 100/ })).toBeNull();
     expect(screen.getByText(/stale/)).toBeTruthy(); expect(screen.getByText('₹99.00').closest('.rt-priceline')?.className).toContain('stale');
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
@@ -198,32 +203,31 @@ describe('DailyReport · the other lists share one table', () => {
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 
-  it('sorts by the one confidence score, highest first, with stocks that have no score always last', async () => {
-    const eng = (decision: string, label: string, confidence: number | null, band: string | null) => ({ version: 'engine-v4-0.1.0', headline: { horizon: 'positional', decision, label, confidence, band },
-      horizons: { swing: { decision: 'watch', label: 'Watch', confidence: 40, band: 'Low' }, positional: { decision, label, confidence, band }, long_term: { decision: 'watch', label: 'Watch', confidence: 45, band: 'Low' } } });
-    const high = { ...hold, instrument_id: 'i8', symbol: 'CFHI', name: 'Conf High Ltd', engine: eng('watch', 'Watch', 66, 'Medium') };
-    const none = { ...hold, instrument_id: 'i9', symbol: 'CFNO', name: 'Conf None Ltd', engine: eng('not_assessable', 'Not enough data', null, null) };
-    const low = { ...hold, instrument_id: 'i10', symbol: 'CFLO', name: 'Conf Low Ltd', engine: eng('avoid', 'Avoid', 31, 'Low') };
+  it('shows only the final verdicts in the table, with no score column', async () => {
+    const eng = (decision: string, label: string) => ({ headline: { horizon: 'positional', decision, label },
+      horizons: { swing: { decision: 'watch', label: 'Watch' }, positional: { decision, label }, long_term: { decision: 'watch', label: 'Watch' } } });
+    const high = { ...hold, instrument_id: 'i8', symbol: 'CFHI', name: 'Conf High Ltd', engine: eng('watch', 'Watch') };
+    const none = { ...hold, instrument_id: 'i9', symbol: 'CFNO', name: 'Conf None Ltd', engine: eng('not_assessable', 'Not enough data') };
+    const low = { ...hold, instrument_id: 'i10', symbol: 'CFLO', name: 'Conf Low Ltd', engine: eng('avoid', 'Avoid') };
     mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, hold: [none, low, high] }, counts: { ...report.counts, hold: 3 } }));
     render(<DailyReport onOpen={vi.fn()} />);
     const table = await screen.findByRole('table', { name: 'Everything else' });
     expect(within(table).queryByRole('columnheader', { name: 'ML rank' })).toBeNull();
-    const header = within(table).getByRole('columnheader', { name: 'Confidence' });
-    fireEvent.click(within(header).getByRole('button'));
+    expect(within(table).queryByRole('columnheader', { name: 'Confidence' })).toBeNull();
     const rows = () => table.querySelectorAll('tr[data-row]');
-    expect(rows()[0].textContent).toContain('CFHI');
-    expect(rows()[1].textContent).toContain('CFLO');
-    expect(rows()[2].textContent).toContain('CFNO');  // no score is always last, never treated as best
-    expect(rows()[0].textContent).toContain('Watch');  // the engine's call per horizon
+    expect(Array.from(rows()).map((row) => row.textContent).join(' ')).toContain('CFHI');
+    expect(Array.from(rows()).map((row) => row.textContent).join(' ')).toContain('CFLO');
+    expect(Array.from(rows()).map((row) => row.textContent).join(' ')).toContain('CFNO');
+    expect(rows()[0].textContent).toContain('Watch');
     mockApi.mockImplementation(() => Promise.resolve(report));
   });
 
-  it('shows one confidence score on a card, with no win rate or expected R', async () => {
-    const card = { ...report.buckets.buy[0], engine: { version: 'engine-v4-0.1.0', headline: { horizon: 'positional', decision: 'buy_now', label: 'Buy now', confidence: 74, band: 'High' },
-      horizons: { swing: { decision: 'watch', label: 'Watch', confidence: 48, band: 'Low' }, positional: { decision: 'buy_now', label: 'Buy now', confidence: 74, band: 'High' }, long_term: { decision: 'watch', label: 'Watch', confidence: 52, band: 'Medium' } } } };
+  it('shows a verdict without confidence or model outcome details', async () => {
+    const card = { ...report.buckets.buy[0], engine };
     mockApi.mockImplementation(() => Promise.resolve({ ...report, buckets: { ...report.buckets, buy: [card] } }));
     render(<DailyReport onOpen={vi.fn()} />);
-    expect(await screen.findByRole('img', { name: 'Confidence 74 out of 100, High' })).toBeTruthy();
+    expect((await screen.findAllByText('Buy now')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Confidence \d+/)).toBeNull();
     expect(screen.queryByText(/expected [+-]?\d/)).toBeNull();
     expect(screen.queryByText(/Win rate/)).toBeNull();
     mockApi.mockImplementation(() => Promise.resolve(report));

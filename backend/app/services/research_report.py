@@ -429,11 +429,26 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             data_note=(((sections.get("market_data_recovery") or {}).get("latest_candle") or {}).get("reason") if stale else None),
         )
         row["engine"] = _engine(sections, eng_v3.get(instrument.id) or {}, screener_pct.get(instrument.id), row["held"], bool(stale or stale_close), wide_ml.get(instrument.id))
-        eng_buy = [h for h in HORIZONS if row["engine"]["horizons"][h]["decision"] in BUY_VERDICTS]
-        if row["bucket"] in ("buy", "setup_waiting") and not eng_buy:       # engine v4 has the last word on a buy card: a buy signal without enough overall confidence waits on the radar
-            first = next((row["engine"]["horizons"][h] for h in HORIZONS if row["engine"]["horizons"][h]["decision"] == "watch"), None)
-            row["bucket"], row["action"] = "radar", "On radar: a buy signal exists, but the overall confidence is not strong enough yet."
-            row["radar_reasons"] = [f"{h.replace('_', '-').title()}: confidence {row['engine']['horizons'][h]['confidence']}" for h in HORIZONS if row["engine"]["horizons"][h]["confidence"] is not None and row["engine"]["horizons"][h] is first]
+        # V4 is the single user-facing verdict. Earlier versions remain stored and continue running as background evidence.
+        if row["held"] and row["bucket"] == "not_enough_data":
+            row["bucket"], row["action"] = "hold", "In your portfolio: the latest research does not have enough evidence for a new verdict."
+        if row["bucket"] not in ("stale_data", "not_enough_data"):
+            previous_candidate = row["bucket"] in ("buy", "setup_waiting", "radar")
+            decisions = [row["engine"]["horizons"][h]["decision"] for h in HORIZONS]
+            if row["held"] and any(decision in BUY_VERDICTS for decision in decisions):
+                row["bucket"], row["action"] = "hold", f"Already held ({row.get('held_text') or 'in your portfolio'}): the latest verdict is actionable at its stated levels."
+            elif "buy_now" in decisions:
+                row["bucket"], row["action"] = "buy", "Ready to buy: the latest research verdict is buy now."
+            elif "buy_on_trigger" in decisions:
+                row["bucket"], row["action"] = "setup_waiting", "Wait for the entry price: the latest research verdict is buy on trigger."
+            elif row["held"]:
+                row["bucket"], row["action"] = "hold", "In your portfolio: review the latest research verdict before changing your position."
+            elif "watch" in decisions and previous_candidate:
+                row["bucket"], row["action"] = "radar", "On radar: the latest research verdict is watch."
+            elif "not_assessable" in decisions:
+                row["bucket"], row["action"] = "not_enough_data", "Not enough current evidence for a verdict."
+            else:
+                row["bucket"], row["action"] = "no_new_entry", "The latest research verdict does not support a new entry."
         win = row.pop("_win", {})
         row["calls"] = []                                                  # filled by call_book.lock_rows below
         row["verdict_as_of"] = verdict_day[instrument.id].isoformat() if instrument.id in verdict_day else None

@@ -367,3 +367,21 @@ def test_news_display_title_and_key_line_are_honest():
     assert nh.key_line("Acme Q2 results", "Acme Q2 results") is None            # text that only repeats the headline is not a key line
     assert nh.key_line("Acme wins order", "Acme wins order. The company said net profit rose 12% to Rs 340 crore in the quarter.") == \
         "The company said net profit rose 12% to Rs 340 crore in the quarter."
+
+
+def test_public_daily_report_hides_model_weights_and_calculation_details():
+    from app.api.research import _hide_research_calculations
+
+    row = {
+        "stock_verdicts": {"swing": "buy_now"}, "ml_rank": 2, "radar_reasons": ["confidence 80"],
+        "confidence": {"score": 80, "parts": [{"weight": 0.3}], "note": "internal"},
+        "horizons": {"swing": {"recommendation": "BUY", "verdict": "buy_now", "score": 80, "confidence": 80, "why_not": ["internal"], "data_note": "current"}},
+        "levels": {"swing": {"status": "available", "entry_zone": {"low": "10", "high": "11"}, "stop": "9", "targets": [{"label": "T1", "price": "12", "risk_reward": 2, "basis": "ATR formula"}], "derivation": {"rule": "secret"}, "gates": {"event_calendar_note": "calendar warning", "liquidity": {"score": 90}}}},
+        "engine": {"version": "private-v4", "horizons": {"swing": {"decision": "buy_now", "label": "Buy now", "confidence": 80, "band": "High", "parts": [{"weight": 0.3}], "why": ["plain reason"]}}},
+    }
+    public = _hide_research_calculations(row)
+    assert "stock_verdicts" not in public and "ml_rank" not in public and "confidence" not in public
+    assert public["horizons"]["swing"] == {"data_note": "current"}
+    assert public["engine"]["horizons"]["swing"] == {"decision": "buy_now", "label": "Buy now", "why": ["plain reason"]}
+    assert public["levels"]["swing"]["targets"] == [{"label": "T1", "price": "12"}]
+    assert public["levels"]["swing"]["gates"] == {"event_calendar_note": "calendar warning"}

@@ -70,9 +70,9 @@ def test_a_ready_to_buy_card_for_a_dhan_holding_moves_to_hold_with_already_held_
     buy = {"swing": "BUY", "positional": "HOLD", "long_term": "HOLD"}
     monkeypatch.setattr(rr.research_pipeline, "latest_brief", lambda d, u, iid: _brief(buy))
     rep = rr.build_report(db, uid, NOW)
-    by = {r["symbol"]: r for r in rep["buckets"]["hold"] + rep["buckets"]["buy"]}
+    by = {r["symbol"]: r for rows in rep["buckets"].values() for r in rows}
     assert by["JAMNAAUTO"]["bucket"] == "hold" and "Already held (Held at Dhan: 7)" in by["JAMNAAUTO"]["action"] and by["JAMNAAUTO"]["levels"].get("swing")
-    assert by["NEWCO"]["bucket"] == "buy"                                                      # an unheld stock with the same research stays in Ready to buy
+    assert by["NEWCO"]["bucket"] == "setup_waiting"                                             # the latest engine verdict is the only public call
 
 
 def test_not_enough_data_is_split_into_not_current_and_insufficient_evidence(db, monkeypatch):
@@ -116,7 +116,8 @@ def test_with_the_stock_verdict_flag_on_the_buckets_follow_the_verdicts(db, monk
     db.commit()
     monkeypatch.setattr(settings, "stock_verdict_enabled", False)
     off = rr.build_report(db, uid, NOW)
-    assert {r["symbol"] for r in off["buckets"]["buy"]} == {"NOWCO", "TRIGCO"}                          # v1: all three carry a BUY horizon, but engine v4 also reads the verdict:
+    assert {r["symbol"] for r in off["buckets"]["buy"]} == {"NOWCO"}                          # v4 is the sole public decision source
+    assert {r["symbol"] for r in off["buckets"]["setup_waiting"]} == {"TRIGCO"}
     assert {r["symbol"] for r in off["buckets"]["radar"]} == {"NOCO"}                                    # no horizon of NOCO is a buy there, so it waits on the radar
     noco = off["buckets"]["radar"][0]["engine"]
     assert noco["headline"]["decision"] in ("watch", "avoid") and all(h["decision"] not in ("buy_now", "buy_on_trigger") for h in noco["horizons"].values())

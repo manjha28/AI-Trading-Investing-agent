@@ -348,24 +348,30 @@ class DhanV2Adapter:
         url = f"{self._base_url}{path}"
         started = time.monotonic()
         try:
+            from app.broker_adapters import DhanRateLimiterUnavailable, _dhan_rate_limit_slot
+
             with httpx.Client(
                 timeout=REQUEST_TIMEOUT,
                 follow_redirects=False,
             ) as client:
-                response = client.post(
-                    url,
-                    json=body,
-                    headers={
-                        "access-token": self.access_token,
-                        "Content-Type": "application/json",
-                    },
-                )
+                with _dhan_rate_limit_slot("data"):
+                    response = client.post(
+                        url,
+                        json=body,
+                        headers={
+                            "access-token": self.access_token,
+                            "Content-Type": "application/json",
+                        },
+                    )
         except httpx.TimeoutException:
             self._record_http_diagnostic(url, None, None, started, body)
             raise MarketDataProviderError("provider_timeout") from None
         except httpx.TransportError:
             self._record_http_diagnostic(url, None, None, started, body)
             raise MarketDataProviderError("provider_network_error") from None
+        except DhanRateLimiterUnavailable:
+            self._record_http_diagnostic(url, None, None, started, body)
+            raise MarketDataProviderError("provider_rate_limiter_unavailable") from None
         response_body = response.text
         self._record_http_diagnostic(
             str(response.request.url),

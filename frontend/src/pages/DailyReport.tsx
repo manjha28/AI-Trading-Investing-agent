@@ -33,10 +33,9 @@ const ACTIVE_CALL = new Set(['waiting', 'open', 'book_profit']);
 const IN_TRADE = new Set(['open', 'book_profit']);
 export type WinConfidence = { line: string; band?: string | null; band_label?: string | null; tooltip?: string | null; expected_r?: number | null };
 export type Confidence = { score: number; win_confidence?: WinConfidence | null; band: string; kind?: 'factor_v2'; label?: string; grade?: string | null; measured_line?: string | null; factor_rank?: { rank: number; of: number; composite: number; percentile: number; as_of?: string; universe_size?: number; text: string } | null; setup?: { label: string; checks: { key: string; label: string; result: string; reason: string; veto: boolean }[]; failed_vetoes: string[] }; note: string; parts: { key: string; label: string; value: number; weight: number }[]; horizon?: string };
-/** Engine v4: one decision and one confidence (0-100) per horizon, blended from every earlier version (which keep running). */
-export type EnginePart = { key: string; label: string; value: number | null; weight: number; used: boolean; note?: string };
-export type EngineHorizon = { decision: string; label: string; confidence: number | null; band: string | null; why?: string[]; parts?: EnginePart[] };
-export type Engine = { version: string; horizons: Record<string, EngineHorizon>; headline: ({ horizon: string } & EngineHorizon) | null };
+/** The latest user-facing verdict per horizon; older research versions remain in the background. */
+export type EngineHorizon = { decision: string; label: string; why?: string[] };
+export type Engine = { horizons: Record<string, EngineHorizon>; headline: ({ horizon: string } & EngineHorizon) | null };
 type HorizonRec = { recommendation: string | null; verdict?: string | null; score: number | null; confidence: number | null; buy_confidence?: Confidence | null; why_not: string[]; data_note?: string | null };
 type Bucket = 'buy' | 'setup_waiting' | 'in_trade' | 'radar' | 'hold' | 'no_new_entry' | 'stale_data' | 'not_enough_data';
 export type PriceBlock = { value: string; kind: 'ltp' | 'close'; as_of: string | null; change: string | null; change_pct: string | null; stale: boolean };
@@ -127,24 +126,8 @@ export function Ring({ score, band }: { score: number; band: string | null }) {
 }
 
 /** The one number on a card: how strongly everything the app knows supports this call. */
-export function ConfidenceRing({ eng }: { eng: EngineHorizon }) {
-  const r = 26; const c = 2 * Math.PI * r; const v = eng.confidence;
-  return <div className={`rt-ring rt-ring-${eng.band ? bandClass(eng.band) : 'neutral'}`} role="img" aria-label={v == null ? 'Confidence not available' : `Confidence ${v} out of 100, ${eng.band}`}>
-    <div className="rt-ring-dial">
-      <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r={r} className="rt-ring-bg" /><circle cx="32" cy="32" r={r} className="rt-ring-fg" strokeDasharray={`${((v ?? 0) / 100) * c} ${c}`} transform="rotate(-90 32 32)" /></svg>
-      <b>{v ?? '—'}</b>
-    </div>
-    <small>Confidence</small>
-  </div>;
-}
-
 export function EngineWhy({ eng }: { eng: EngineHorizon }) {
-  return <>
-    {(eng.why ?? []).length > 0 && <ul className="rt-checks">{(eng.why ?? []).map((w) => <li key={w}>{w}</li>)}</ul>}
-    <ul className="rt-parts">{(eng.parts ?? []).map((p) => <li key={p.key}><span>{p.label}<small> · {p.used ? `${Math.round(p.weight * 100)}% weight` : p.note ?? 'not available'}</small></span><div className="rt-bar"><i style={{ width: `${p.value ?? 0}%` }} /></div><b>{p.used && p.value != null ? p.value : '—'}</b></li>)}</ul>
-    {!eng.parts && <p className="rt-note">Loading the details…</p>}
-    <p className="rt-note">One score from everything the app knows about this stock: research evidence, agreement between the app&apos;s rankings, how similar past setups did, setup quality and data completeness. Missing inputs pull it toward 50. Not a probability of profit.</p>
-  </>;
+  return <ul className="rt-checks">{(eng.why ?? []).map((w) => <li key={w}>{w}</li>)}</ul>;
 }
 
 function PriceLine({ price }: { price: PriceBlock | null | undefined }) {
@@ -210,19 +193,15 @@ export function entryFor(row: Row): { horizon: string | undefined; inRange: bool
   return waits.length ? { horizon: waits[0].h, inRange: false, gap: waits[0].gap } : { horizon: buys[0], inRange: false, gap: Infinity };
 }
 
-/** The horizon a card opens on; the list is sorted by exactly the number shown for it. */
+/** The horizon a card opens on. */
 export function displayedHorizon(row: Row): string | undefined {
   return entryFor(row).horizon;
 }
-export function displayedScore(row: Row): number {
-  const h = displayedHorizon(row);
-  const ec = h ? row.engine?.horizons?.[h]?.confidence : row.engine?.headline?.confidence;
-  if (ec != null) return ec;
-  const c = (h ? row.horizons[h]?.buy_confidence : null) ?? row.confidence;
-  return c ? c.score : -1;
-}
-export function sortByDisplayedScore(rows: Row[]): Row[] {
-  return [...rows].sort((a, b) => displayedScore(b) - displayedScore(a) || (b.confidence?.score ?? 0) - (a.confidence?.score ?? 0) || a.symbol.localeCompare(b.symbol));
+export function sortByEntryDistance(rows: Row[]): Row[] {
+  return [...rows].sort((a, b) => {
+    const x = entryFor(a); const y = entryFor(b);
+    return Number(y.inRange) - Number(x.inRange) || x.gap - y.gap || a.symbol.localeCompare(b.symbol);
+  });
 }
 
 function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Row; onOpen: (row: Row) => void; showAction?: boolean; waiting?: boolean }) {
@@ -231,17 +210,14 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
   const horizon = chosen ?? displayedHorizon(row) ?? 'positional';
   const price = cardPrice(row);
   const active = HORIZONS.includes(horizon as never) ? horizon : buyHorizons[0];                // any horizon can be opened: a Hold or Avoid horizon explains itself instead of being a dead button
-  const conf = row.horizons[active]?.buy_confidence ?? row.confidence;
   const levels = row.levels[active];
   const eng = row.engine?.horizons?.[active];
-  const evid = eng ? null : evidenceChip(conf);
   return <article className={`rt-buy${showAction ? ` rt-buy-${row.bucket}` : ''}${waiting ? ' rt-buy-waiting' : ''}`}>
     <header className="rt-head">
       <div className="rt-head-id"><button type="button" className="rt-sym" onClick={() => onOpen(row)} title={row.symbol}>{row.symbol}</button><span className="rt-name" title={row.name}>{row.name}</span></div>
-      {eng ? <ConfidenceRing eng={eng} /> : conf && (conf.kind === 'factor_v2' ? <RankRing conf={conf} /> : <Ring score={conf.score} band={shownBand(conf)} />)}
     </header>
     <PriceLine price={row.price} />
-    <div className="rt-chips">{evid && <span className="rt-chip rt-chip-evidence" title={evid.title}>{evid.text}</span>}{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{row.stale && <span className="rt-chip rt-chip-warn">Not current</span>}<CallChips calls={row.calls} /></div>
+    <div className="rt-chips">{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{row.stale && <span className="rt-chip rt-chip-warn">Not current</span>}<CallChips calls={row.calls} /></div>
     <div className="rt-seg" role="tablist" aria-label={`${row.symbol} horizon`}>
       {HORIZONS.map((h) => {
         const on = buyLike(row, h);
@@ -258,17 +234,10 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
     {levels?.status === 'available' && levels.event_gate && <p className="rt-note"><b>Event:</b> {levels.event_gate}</p>}
     {levels?.status === 'available' && levels.gates?.event_calendar_note?.startsWith('EVENT CALENDAR UNRELIABLE') && <p className="rt-note">{levels.gates.event_calendar_note}</p>}
     {levels?.status === 'available' && (levels.pivot_support || levels.pivot_resistance) && <p className="rt-note">Pivot support {levels.pivot_support ? `${inr(levels.pivot_support.price)} (${levels.pivot_support.name})` : 'none below price'} · pivot resistance {levels.pivot_resistance ? `${inr(levels.pivot_resistance.price)} (${levels.pivot_resistance.name})` : 'none above price'}</p>}</div>
-    {eng && <details className="rt-fold rt-why"><summary>{eng.confidence == null ? 'Why no score?' : `Why confidence ${eng.confidence}?`}</summary>
+    {eng && <details className="rt-fold rt-why"><summary>Why this verdict?</summary>
       <EngineWhy eng={eng} />
-      {levels?.explanation && <p className="rt-note">{levels.explanation}</p>}{levels?.derivation && <p className="rt-note"><b>Levels:</b> {levels.derivation.rule}</p>}</details>}
-    {!eng && conf && <details className="rt-fold rt-why"><summary>{conf.kind === 'factor_v2' ? 'Why this rank and grade?' : `Why ${Math.round(conf.score)}/100?`}</summary>
-      <WinLine conf={conf} />
-      {conf.measured_line && <p className="rt-note rt-measured" title="Hypothetical past results of similar setups on a survivor-free replay; not a forecast">{conf.measured_line}</p>}
-      <ul className="rt-parts">{(conf.parts ?? []).map((p) => <li key={p.key}><span>{p.label}<small> · {Math.round(p.weight * 100)}% weight</small></span><div className="rt-bar"><i style={{ width: `${p.value}%` }} /></div><b>{Math.round(p.value)}</b></li>)}</ul>
-      {conf.kind === 'factor_v2' && conf.setup && <ul className="rt-checks">{(conf.setup.checks ?? []).map((c) => <li key={c.key}><b>{c.result === 'pass' ? 'Pass' : c.result === 'not_evaluated' ? 'Not evaluated' : c.veto ? 'Fail (veto)' : 'Fail'}</b> {c.label}<small> · {c.reason}</small></li>)}</ul>}
-      <p className="rt-note">{conf.note}{conf.kind === 'factor_v2' ? '' : ' Provisional ranking of conviction, not a probability of profit.'}</p>
-      {levels?.explanation && <p className="rt-note">{levels.explanation}</p>}{levels?.derivation && <p className="rt-note"><b>Levels:</b> {levels.derivation.rule}</p>}</details>}
-    {!eng && !conf && <div className="rt-why rt-why-empty" aria-hidden="true" />}
+    </details>}
+    {!eng && <p className="rt-note">A current verdict is not available for this stock.</p>}
     <footer><small>Researched {when(row.researched_at)}</small><button type="button" className="rt-btn rt-ghost" onClick={() => onOpen(row)}>Full research →</button></footer>
   </article>;
 }
@@ -306,12 +275,11 @@ function OtherStocks({ rows, title, onOpen }: { rows: Row[]; title: string; onOp
     { key: 'symbol', header: 'Stock', sticky: true, sortValue: (r) => r.symbol, render: (r) => <><strong>{r.symbol}</strong>{r.name !== r.symbol && <small className="ui-muted"> {r.name}</small>}</> },
     { key: 'status', header: 'Status', sortValue: (r) => STATUS_OF[r.bucket]?.order ?? 9, render: (r) => <><Chip tone={STATUS_OF[r.bucket]?.tone ?? 'neutral'}>{STATUS_OF[r.bucket]?.label ?? r.bucket}</Chip><CallChips calls={r.calls} /></> },
     { key: 'close', header: 'Last close', align: 'right', sortValue: (r) => (r.last_close == null ? null : Number(r.last_close)), render: (r) => inr(r.last_close) },
-    ...HORIZONS.map((h): Column<Row> => ({ key: h, header: HORIZON_NAME[h], sortValue: (r) => r.engine?.horizons?.[h]?.confidence ?? r.horizons[h]?.score, firstSort: 'desc', render: (r) => {
+    ...HORIZONS.map((h): Column<Row> => ({ key: h, header: HORIZON_NAME[h], render: (r) => {
       const e = r.engine?.horizons?.[h];
       if (e) return <Chip tone={DECISION_TONE[e.decision] ?? 'neutral'} title={r.horizons[h]?.data_note ?? undefined}>{e.label}</Chip>;
       const rec = r.horizons[h]?.recommendation; const text = REC_TEXT[rec ?? ''] ?? '—'; return <Chip tone={REC_TONE[rec ?? ''] ?? 'neutral'} title={r.horizons[h]?.data_note ?? undefined}>{text}</Chip>; } })),
     { key: 'held', header: 'You hold', align: 'right', sortValue: (r) => (r.held ? Number(r.quantity ?? 0) : null), render: (r) => (r.held ? Number(r.quantity ?? 0).toLocaleString('en-IN') : '—') },
-    { key: 'confidence', header: 'Confidence', align: 'right', firstSort: 'desc', title: 'How strongly everything the app knows supports the call on the main horizon (0-100)', sortValue: (r) => r.engine?.headline?.confidence ?? null, render: (r) => (r.engine?.headline?.confidence == null ? '—' : <Chip tone={r.engine.headline.band === 'High' ? 'positive' : r.engine.headline.band === 'Medium' ? 'info' : 'neutral'}>{r.engine.headline.confidence}</Chip>) },
     { key: 'why', header: 'What to do', render: (r) => <span className="rt-why-cell" title={reasonOf(r)}>{reasonOf(r)}</span> },
     { key: 'when', header: 'Researched', sortValue: (r) => r.researched_at, render: (r) => <span className="ui-muted">{when(r.researched_at)}</span> },
   ];
@@ -377,18 +345,16 @@ const PAGE = 24;
 /** One group of research tiles with its own search and sort. Tiles are added 24 at a time so the page stays quick to scroll. */
 function CardSection({ title, hint, empty, rows, onOpen, waiting = false }: { title: string; hint: string; empty: string; rows: Row[]; onOpen: (row: Row) => void; waiting?: boolean }) {
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState<'near' | 'score' | 'symbol'>(waiting ? 'near' : 'score');
+  const [sort, setSort] = useState<'near' | 'symbol'>(waiting ? 'near' : 'symbol');
   const [limit, setLimit] = useState(PAGE);
   const term = query.trim().toUpperCase();
   const found = rows.filter((r) => !term || r.symbol.toUpperCase().includes(term) || r.name.toUpperCase().includes(term));
-  const sorted = sort === 'symbol' ? [...found].sort((a, b) => a.symbol.localeCompare(b.symbol))
-    : sort === 'near' ? sortByDisplayedScore(found).sort((a, b) => { const x = entryFor(a).gap; const y = entryFor(b).gap; return x === y ? 0 : x - y; })
-      : sortByDisplayedScore(found);
+  const sorted = sort === 'symbol' ? [...found].sort((a, b) => a.symbol.localeCompare(b.symbol)) : sortByEntryDistance(found);
   return <section className="rt-section" aria-label={title}>
     <div className="rt-section-head">
       <h3 className="rt-h">{title} <b className="rt-count">{found.length}</b> <small>{hint}</small></h3>
       {rows.length > 1 && <div className="rt-v2-bar"><input type="search" placeholder="Search symbol or name" aria-label={`Search ${title}`} value={query} onChange={(e) => setQuery(e.target.value)} />
-        <select aria-label={`Sort ${title}`} value={sort} onChange={(e) => setSort(e.target.value as 'near' | 'score' | 'symbol')}>{waiting && <option value="near">Closest to buy range</option>}<option value="score">Highest score</option><option value="symbol">Symbol A to Z</option></select></div>}
+        <select aria-label={`Sort ${title}`} value={sort} onChange={(e) => setSort(e.target.value as 'near' | 'symbol')}>{waiting && <option value="near">Closest to buy range</option>}<option value="symbol">Symbol A to Z</option></select></div>}
     </div>
     {found.length === 0 ? <p className="rt-note">{rows.length === 0 ? empty : 'No match for this search.'}</p>
       : <div className="rt-buy-grid">{sorted.slice(0, limit).map((r) => <LazyBuyCard key={r.instrument_id} row={r} onOpen={onOpen} waiting={waiting} />)}</div>}

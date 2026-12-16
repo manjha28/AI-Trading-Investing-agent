@@ -831,25 +831,59 @@ def get_fundamentals_gaps(
             "disclaimer": DISCLAIMER}
 
 
-LEVEL_KEEP = ("status", "reason", "entry_zone", "stop", "targets", "entry_status", "entry_label", "reference_close", "prior_high_reference", "ready_to_buy", "event_gate", "selected_setup", "direction", "watch_band", "pivot_support", "pivot_resistance", "gates", "breakout_trigger", "timing")
-HEAVY_CONFIDENCE_KEYS = ("parts", "setup", "note")
+LEVEL_KEEP = ("status", "reason", "entry_zone", "stop", "targets", "entry_status", "entry_label", "reference_close", "ready_to_buy", "event_gate", "breakout_trigger")
+def _hide_research_calculations(row: dict) -> dict:
+    """Keep public research focused on the verdict and usable levels, not internal scoring rules."""
+    out = dict(row)
+    for key in ("stock_verdicts", "ml_composite_score", "ml_rank", "radar_reasons"):
+        out.pop(key, None)
+    out.pop("confidence", None)
+    out["horizons"] = {
+        h: ({k: v for k, v in value.items() if k not in {"score", "confidence", "buy_confidence", "recommendation", "verdict", "why_not"}} if isinstance(value, dict) else value)
+        for h, value in (out.get("horizons") or {}).items()
+    }
+    clean_levels = {}
+    for h, value in (out.get("levels") or {}).items():
+        if not isinstance(value, dict):
+            clean_levels[h] = value
+            continue
+        clean = {k: v for k, v in value.items() if k not in {
+            "explanation", "derivation", "gates", "pivot_support", "pivot_resistance", "pivots",
+            "prior_high_reference", "selected_setup", "direction", "technical_score", "market_regime",
+            "stop_reason", "stop_method", "risk_reward", "r_definition", "watch_band", "timing",
+        }}
+        if isinstance(value.get("targets"), list):
+            clean["targets"] = [{k: target[k] for k in ("label", "price") if k in target} for target in value["targets"] if isinstance(target, dict)]
+        if isinstance(value.get("gates"), dict) and value["gates"].get("event_calendar_note"):
+            clean["gates"] = {"event_calendar_note": value["gates"]["event_calendar_note"]}
+        clean_levels[h] = clean
+    out["levels"] = clean_levels
+    engine = out.get("engine")
+    if isinstance(engine, dict):
+        engine = dict(engine)
+        engine.pop("version", None)
+        engine["horizons"] = {
+            h: {k: v for k, v in value.items() if k not in {"parts", "version", "confidence", "band"}}
+            for h, value in (engine.get("horizons") or {}).items() if isinstance(value, dict)
+        }
+        headline = engine.get("headline")
+        if isinstance(headline, dict):
+            engine["headline"] = {k: v for k, v in headline.items() if k not in {"parts", "version", "confidence", "band"}}
+        out["engine"] = engine
+    return out
 
 
 def _compact_row(row: dict) -> dict:
-    """The list view of a research card: the ladder, state, score and one-line confidence; the long derivations and the "why" parts come from GET /daily-report/{instrument_id}."""
-    def slim_conf(c):
-        return {k: v for k, v in c.items() if k not in HEAVY_CONFIDENCE_KEYS} if isinstance(c, dict) else c
-    out = dict(row)
-    # the list keeps what a row and the ladder need; the derivations, support/resistance lists and pivots come with the full card
-    out["levels"] = {h: ({k: v for k, v in lv.items() if k in LEVEL_KEEP} if isinstance(lv, dict) else lv) for h, lv in (row.get("levels") or {}).items()}
-    keep_detail = row.get("bucket") in ("buy", "setup_waiting", "radar")
-    # a list row needs each horizon's call and score; the reasons it is not a buy ("why_not") and, for stocks that are not candidates, the confidence block come with the full card
-    out["horizons"] = {h: ({k: v for k, v in hv.items() if k != "why_not"} | ({"buy_confidence": slim_conf(hv.get("buy_confidence"))} if keep_detail else {"buy_confidence": None}) if isinstance(hv, dict) else hv)
-                       for h, hv in (row.get("horizons") or {}).items()}
-    out["confidence"] = slim_conf(row.get("confidence"))
-    eng = row.get("engine")
+    """The list view keeps the latest verdict, its plain-language reason and usable price levels."""
+    out = _hide_research_calculations(row)
+    # The public card does not include model internals or level derivations.
+    out["levels"] = {h: ({k: v for k, v in lv.items() if k in LEVEL_KEEP} if isinstance(lv, dict) else lv) for h, lv in (out.get("levels") or {}).items()}
+    # Horizon fields carry only the active engine verdict and data freshness notes.
+    out["horizons"] = {h: ({k: v for k, v in hv.items() if k != "why_not"} if isinstance(hv, dict) else hv)
+                       for h, hv in (out.get("horizons") or {}).items()}
+    eng = out.get("engine")
     if isinstance(eng, dict):       # engine v4: the list needs each horizon's decision and confidence; the "why" and the parts come with the full card
-        out["engine"] = {**eng, "horizons": {h: {k: hv.get(k) for k in ("decision", "label", "confidence", "band")} for h, hv in (eng.get("horizons") or {}).items() if isinstance(hv, dict)}}
+        out["engine"] = {**eng, "horizons": {h: {k: hv.get(k) for k in ("decision", "label")} for h, hv in (eng.get("horizons") or {}).items() if isinstance(hv, dict)}}
     out["compact"] = True
     return out
 
@@ -860,13 +894,8 @@ def _compact_report(report: dict) -> dict:
 
 @router.get("/engine-model")
 def get_engine_model(_session: UserSession = Depends(require_verified_session)) -> dict:
-    """Engine v4: how the one confidence score is built and how its trained model did on its walk-forward test. The model counts only once it passes."""
-    from app.services import engine_v4, engine_v4_wide
-    model = engine_v4.load_model()
-    return {"version": engine_v4.VERSION, "weights": engine_v4.WEIGHTS, "labels": engine_v4.PART_LABELS, "min_auc": engine_v4.ML_MIN_AUC,
-            "buy_min_confidence": engine_v4.BUY_MIN_CONFIDENCE, "built_at": model.get("built_at"), "sample": model.get("sample"),
-            "horizons": {h: {"n": hz.get("n"), "base_rate": hz.get("p0"), "validation": hz.get("validation")} for h, hz in (model.get("horizons") or {}).items()},
-            "wide": engine_v4_wide.summary(), "disclaimer": DISCLAIMER}
+    """Return a user-safe availability note; model weights and validation internals are private."""
+    return {"status": "internal", "message": "Research verdicts are evaluated in the background.", "disclaimer": DISCLAIMER}
 
 
 @router.get("/daily-report/{instrument_id}")
@@ -883,7 +912,7 @@ def get_daily_report_card(
             if row.get("instrument_id") == instrument_id:
                 from app.services import report_prices
                 row = {**row, "price": report_prices.build(db, [row]).get(instrument_id)}
-                return JSONResponse(row, headers={"Cache-Control": "private, max-age=30"})
+                return JSONResponse(_hide_research_calculations(row), headers={"Cache-Control": "private, max-age=30"})
     raise HTTPException(status_code=404, detail="That stock is not in the daily report.")
 
 
@@ -908,7 +937,12 @@ def get_daily_report(
     if request.headers.get("if-none-match") == etag and not researching:
         return Response(status_code=304, headers=headers)
     from app.services import report_prices
-    report = report_prices.attach(db, _compact_report(served["payload"]) if compact else served["payload"])
+    public_payload = _compact_report(served["payload"]) if compact else served["payload"]
+    public_payload = {**public_payload, "buckets": {
+        bucket_name: [_hide_research_calculations(row) for row in rows]
+        for bucket_name, rows in (public_payload.get("buckets") or {}).items()
+    }}
+    report = report_prices.attach(db, public_payload)
     if bucket:
         rows = (report.get("buckets") or {}).get(bucket, [])
         page = rows[offset: offset + limit] if limit else rows[offset:]
