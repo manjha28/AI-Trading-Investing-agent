@@ -84,18 +84,30 @@ function StatementsTable({ brief }: { brief: Brief }) {
   </div>;
 }
 
-type HistoryBars = { bars: { timestamp: string; open: string; high: string; low: string; close: string; volume: string; source?: string }[] };
+type HistoryBars = { bars: { timestamp: string; open: string; high: string; low: string; close: string; volume: string; source?: string }[]; provider?: string | null };
+type IndicatorPayload = { source: string | null; bars_available: number; indicator_series: Record<string, { timestamp: string; value: string }[]> };
 
 function TechnicalChart({ instrument, refreshKey }: { instrument: Instrument; refreshKey?: string }) {
   const [state, setState] = useState<{ status: 'loading' | 'ready' | 'error'; bars: HistoryBars['bars']; error?: string }>({ status: 'loading', bars: [] });
+  const [indicators, setIndicators] = useState<IndicatorPayload | null>(null);
   useEffect(() => {
     let active = true;
     setState({ status: 'loading', bars: [] });
+    setIndicators(null);
     const end = new Date();
     const start = new Date(end.getTime() - 420 * 86_400_000);
     const query = new URLSearchParams({ interval: '1d', start: start.toISOString(), end: end.toISOString(), limit: '300' });
     apiRequest<HistoryBars>(`/market-data/instruments/${instrument.id}/history?${query}`)
-      .then((result) => { if (active) setState({ status: 'ready', bars: result.bars }); })
+      .then((result) => {
+        if (!active) return;
+        setState({ status: 'ready', bars: result.bars });
+        // the same indicator series Market watch plots (moving averages, VWAP, Bollinger bands, RSI, MACD, ATR), from the same stored daily bars
+        const iq = new URLSearchParams({ interval: '1d' });
+        if (result.provider) iq.set('source', result.provider);
+        apiRequest<IndicatorPayload>(`/instruments/${instrument.id}/indicators?${iq}`)
+          .then((value) => { if (active) setIndicators(value); })
+          .catch(() => undefined);   // the candles still show; the indicator toggles stay unavailable
+      })
       .catch((error: Error) => { if (active) setState({ status: 'error', bars: [], error: error.message }); });
     return () => { active = false; };
   }, [instrument.id, refreshKey]);
@@ -103,7 +115,8 @@ function TechnicalChart({ instrument, refreshKey }: { instrument: Instrument; re
   if (state.status === 'error') return <p className="rt-empty" role="alert">Chart unavailable: {state.error}</p>;
   if (!state.bars.length) return <p className="rt-empty">No stored daily bars to chart. Use “Refresh data”.</p>;
   return <div className="rt-chart"><CandleChart bars={state.bars} tickSize={instrument.tick_size ?? null} currency={instrument.currency ?? 'INR'}
-    timezone={instrument.timezone ?? 'Asia/Kolkata'} interval="1d" sessionClose={sessionCloseForVenue(instrument.venue)} /></div>;
+    timezone={instrument.timezone ?? 'Asia/Kolkata'} interval="1d" sessionClose={sessionCloseForVenue(instrument.venue)}
+    preferredSource={indicators?.source} indicatorSeries={indicators?.indicator_series} indicatorBarsAvailable={indicators?.bars_available} /></div>;
 }
 
 function Sparkline({ points }: { points: SentimentHistoryPoint[] }) {

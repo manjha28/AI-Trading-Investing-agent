@@ -41,6 +41,35 @@ function NewsRow({ title, keyLine, chips, sentiment, impact, meta, url, why }: {
   </li>;
 }
 
+/** Where a research run started by hand stands, right above the verdict, so it is always clear whether it is still working. */
+export function RunStatus({ result, onCancel }: { result: BatchRunResult; onCancel: (runId: string) => void }) {
+  const [, tick] = useState(0);
+  const working = result.status === 'preparing' || result.status === 'running';
+  useEffect(() => {
+    if (!working) return undefined;
+    const t = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [working]);
+  const steps = result.progress ?? [];
+  const last = steps[steps.length - 1];
+  const secs = result.started_at ? Math.max(0, Math.round((Date.now() - result.started_at) / 1000)) : null;
+  const elapsed = secs === null ? '' : ` · ${secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${secs} s`}`;
+  const step = last ? `${last.component.replaceAll('_', ' ')}: ${last.state}` : '';
+  if (result.error) return <section className="rt-card" role="alert"><strong>Research did not start.</strong> {result.error}</section>;
+  if (working) return <section className="rt-card" aria-live="polite" aria-busy="true">
+    <strong>{result.status === 'preparing' ? 'Updating price history…' : 'Research running…'}</strong>
+    <span className="rt-note"> {step}{elapsed}</span>
+    {result.status === 'running' && result.run_id && <button className="rt-btn rt-ghost" type="button" onClick={() => onCancel(result.run_id!)}>Cancel run</button>}
+  </section>;
+  const done = result.brief?.finished_at ?? null;
+  const reused = !!result.reused && !!done && !!result.started_at && Date.parse(done) < result.started_at;
+  if (result.status === 'failed' || result.status === 'cancelled') return <section className="rt-card" role="status"><strong>Research {result.status}.</strong> {last?.detail ?? ''}</section>;
+  return <section className="rt-card" role="status">
+    <strong>{reused ? 'Research was already run a few minutes ago' : 'Research finished'}</strong>
+    <span className="rt-note"> {done ? (reused ? `· showing the run that finished ${formatIST(done)}; you can run it again in a few minutes.` : `at ${formatIST(done)}.`) : ''}</span>
+  </section>;
+}
+
 export function Research({ watchlist, addInstrumentToWatchlist, removeInstrumentFromWatchlist, focus, backTo }: {
   focus?: { instrumentId: string; nonce: number } | null;
   watchlist: WatchlistEntry[];
@@ -271,11 +300,12 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
     let successCount = 0;
     const syncWarnings: string[] = [];
     for (const instrument of instrumentsToRun.slice(0, MAX_BATCH_INSTRUMENTS)) {
+      const clickedAt = Date.now();
       try {
         const clientProgress: ResearchProgressEvent[] = [];
         if (!instrument.is_synthetic) {
           clientProgress.push({ component: 'market_data_sync', state: 'running', detail: 'Checking missing daily bars through the existing provider-priority and history-sync path.', updated_at: new Date().toISOString() });
-          setBatchResults((current) => [...current.filter((item) => item.instrument.id !== instrument.id), { instrument, brief: null, error: null, status: 'preparing', progress: [...clientProgress] }]);
+          setBatchResults((current) => [...current.filter((item) => item.instrument.id !== instrument.id), { instrument, brief: null, error: null, status: 'preparing', progress: [...clientProgress], started_at: clickedAt }]);
           const now = new Date();
           const start = new Date(now);
           start.setUTCFullYear(start.getUTCFullYear() - 2);
@@ -306,7 +336,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
         const updateRun = (value: ResearchRunState) => {
           setBatchResults((current) => [...current.filter((item) => item.instrument.id !== instrument.id), {
             instrument, brief: value.brief, error: null, status: value.status,
-            run_id: value.run_id, progress: value.progress,
+            run_id: value.run_id, progress: value.progress, reused: value.reused, started_at: clickedAt,
           }]);
         };
         updateRun(run);
@@ -627,10 +657,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
 
 
       {selected && <>
-        {selectedResult && selectedResult.status === 'running' && <section className="rt-card" aria-live="polite">
-          <strong>Research running…</strong>
-          {selectedResult.run_id && <button className="rt-btn rt-ghost" type="button" onClick={() => void cancelResearchRun(selectedResult.run_id!)}>Cancel run</button>}
-        </section>}
+        {selectedResult && <RunStatus result={selectedResult} onCancel={(id) => void cancelResearchRun(id)} />}
         <StockHero instrument={selected} brief={brief} loading={briefLoading} loadError={briefLoadError} onRetry={() => setBriefReload((n) => n + 1)} horizon={horizon} onHorizon={setHorizon} busy={busy} watched={watched(selected)}
           onRun={() => void runResearch()} onRefresh={() => void refreshSelectedData()}
           onToggleWatch={() => void (watched(selected) ? removeInstrumentFromWatchlist(selected.id) : addInstrumentToWatchlist(selected.id, selected.symbol))} />

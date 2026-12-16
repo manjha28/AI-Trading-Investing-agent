@@ -180,6 +180,8 @@ export type BatchRunResult = {
   status?: ResearchRunState['status'] | 'preparing';
   run_id?: string;
   progress?: ResearchProgressEvent[];
+  reused?: boolean;
+  started_at?: number;
 };
 
 export type ChangeKind =
