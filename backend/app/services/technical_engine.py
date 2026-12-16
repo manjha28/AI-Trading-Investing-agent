@@ -32,6 +32,7 @@ FORWARD_BARS = {"swing": 10, "positional": 30, "long_term": 90}     # daily bars
 CONFIRM = {"swing": "W", "positional": "D", "long_term": "W"}
 LABELS = {"D": "daily", "W": "weekly", "M": "monthly"}
 MIN_BARS = {"D": 120, "W": 40, "M": 24}      # completed candles needed on the primary timeframe
+SHORT_MIN_D = 30         # a recent listing: swing and positional can still be read from this many daily candles, on shorter averages, with less weight
 
 
 @dataclass
@@ -466,8 +467,13 @@ def analyze_horizon(horizon: str, daily: pd.DataFrame, bench_daily: pd.Series | 
     if horizon == "long_term" and len(monthly) < MIN_BARS["M"] and len(weekly) >= MIN_BARS["W"]:
         tf = "W"      # a recent listing: not enough months, so the long-term read uses weekly candles and says so
         limited = f"Limited history: only {len(monthly)} completed months are stored, so the long-term read uses {len(weekly)} weekly candles instead of monthly ones and carries less weight."
+    short = False
+    if horizon in ("swing", "positional") and len({"D": daily, "W": weekly}[tf]) < MIN_BARS[tf] and len(daily) >= SHORT_MIN_D:
+        tf, short = "D", True      # a recent listing: read it from its daily candles on shorter averages, never as an "enter now"
+        limited = (f"Short history: only {len(daily)} completed daily candles are stored, so this read uses shorter averages, "
+                   "carries less weight and only gives a level to buy on, never an enter-now.")
     df = {"D": daily, "W": weekly, "M": monthly}[tf]
-    if len(df) < MIN_BARS[tf]:
+    if not short and len(df) < MIN_BARS[tf]:
         return {"status": "unavailable", "reason": f"Only {len(df)} completed {LABELS[tf]} candles are stored; at least {MIN_BARS[tf]} are needed.", "primary_timeframe": LABELS[tf]}
     ind = indicators(df)
     if not ind["atr14"]:
@@ -533,7 +539,7 @@ def analyze_horizon(horizon: str, daily: pd.DataFrame, bench_daily: pd.Series | 
                 v2info["rules"].append("no_valid_plan")
     else:
         plan = stop_and_targets(horizon, setup, scen.get(setup, {}), status, ind, zones, cfg, lows) if setup != "NO_VALID_SETUP" else None
-    if plan is not None and status == "ENTER_NOW" and not plan["enough_upside"]:
+    if plan is not None and status == "ENTER_NOW" and (short or not plan["enough_upside"]):
         status = "WAIT_FOR_ENTRY"
     if setup != "NO_VALID_SETUP" and plan is None:
         setup, status = "NO_VALID_SETUP", "NO_VALID_SETUP"
@@ -549,6 +555,10 @@ def analyze_horizon(horizon: str, daily: pd.DataFrame, bench_daily: pd.Series | 
         else:
             status = g["status"]
             v2info.update({k2: g[k2] for k2 in ("band_position", "entry_kind", "entry_label", "ready_to_buy", "headroom_note", "breakout_trigger") if k2 in g})
+    if short and status == "ENTER_NOW":
+        status = "WAIT_FOR_ENTRY"
+        if v2info.get("ready_to_buy"):
+            v2info["ready_to_buy"] = False
     watch_only = False
     if setup == "NO_VALID_SETUP":
         fallback = watch_level(ind, zones, cfg, atr_d or ind["atr14"], horizon)
