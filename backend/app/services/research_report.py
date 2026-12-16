@@ -363,6 +363,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     from app.services import engine_v4_wide
     wide_ml = engine_v4_wide.score_universe(db, [i.id for i in universe])   # {} until the wider model has been trained on the server
     completed = last_completed_session(now)
+    completed_graced = last_completed_session(now - STALE_GRACE)
     from app.services import call_book
     locked_ids = call_book.active_instrument_ids(db, user_id)          # a stock with a locked call (waiting or in the trade) stays on the page whatever tonight's research says
     missing = locked_ids - {i.id for i in universe}
@@ -387,10 +388,14 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         sections = brief.sections or {}
         finished = run.finished_at or run.started_at
         finished = finished if finished.tzinfo else finished.replace(tzinfo=timezone.utc)
-        stale = finished < current_cutoff or (sections.get("technicals") or {}).get("status") != "available"
+        from app.research_daily import _bar_day
+        research_close = _bar_day((sections.get("technicals") or {}).get("latest_bar"))
+        close_date = last_closes.get(instrument.id)
+        stale_research_close = research_close is not None and research_close < completed and (   # researched with an older close than the one now stored (or past the grace window)
+            (close_date is not None and close_date >= completed) or research_close < completed_graced)
+        stale = finished < current_cutoff or (sections.get("technicals") or {}).get("status") != "available" or stale_research_close
         horizons = ((sections.get("assessment") or {}).get("horizons") or {})
         recs = {h: (horizons.get(h) or {}).get("recommendation") for h in HORIZONS}
-        close_date = last_closes.get(instrument.id)
         stale_close = close_date is not None and close_date < completed                        # the stored close is older than the last completed session: levels from it would be a guess
         row["last_close_date"], row["stale_close"] = close_date.isoformat() if close_date else None, stale_close
         bucket, action = classify(recs, row["held"], not stale and not stale_close, not is_radar(sections))
@@ -403,7 +408,9 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             if not graded:
                 bucket, action = "radar", "On radar: a buy signal exists, but no horizon passes the setup checks yet (Not ready); the failed checks are listed on the card."
         if bucket == "stale_data":
-            if stale_close and not stale:
+            if stale_research_close and not stale_close:
+                why = f"researched with the {research_close.isoformat()} close; it is being redone with the {completed.isoformat()} close"
+            elif stale_close and not stale:
                 why = f"the last stored close is {close_date.isoformat() if close_date else 'missing'}, older than the last completed session ({completed.isoformat()}); levels are not built from it"
             else:
                 why = (sections.get("technicals") or {}).get("message") or ((sections.get("market_data_recovery") or {}).get("latest_candle") or {}).get("reason") or f"the last research run finished before the {current_cutoff.date().isoformat()} session closed"
@@ -483,7 +490,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     rows_own = [r for r in rows if not r.get("wider_market")]
     researched = [r["researched_at"] for r in rows_own if r.get("researched_at")]
     listed = (listed_counts() or {}) if settings.research_all_listed_enabled else {}
-    coverage = {"universe": len(rows_own), "researched_current": sum(1 for r in rows_own if r.get("researched_at") and not r.get("stale")),
+    coverage = {"universe": len(rows_own), "researched_current": sum(1 for r in rows_own if r.get("researched_at") and not r.get("stale") and not r.get("stale_close")),
                 "stale": sum(1 for r in rows_own if r.get("researched_at") and r.get("stale")),
                 "not_current": sum(1 for r in rows_own if r.get("not_enough_kind") == "not_current"), "insufficient_evidence": sum(1 for r in rows_own if r.get("not_enough_kind") == "insufficient_evidence"), "never_researched": sum(1 for r in rows_own if not r.get("researched_at")),
                 "last_research_at": max(researched) if researched else None,

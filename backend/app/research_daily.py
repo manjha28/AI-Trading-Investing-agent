@@ -9,7 +9,7 @@ import asyncio
 import logging
 import threading
 import time
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -88,6 +88,58 @@ def researched_since(db: Session, user_id: UUID, start: datetime) -> set[UUID]:
     return set(db.scalars(select(InstrumentResearchRun.instrument_id).where(
         InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.status.in_(("complete", "partial", "running")),
         InstrumentResearchRun.started_at >= start).distinct()))
+
+
+CLOSE_RETRY_MINUTES = 60     # a run that missed the session's close is tried again after this long (sooner once the close is stored)
+CLOSE_RETRY_ATTEMPTS = 4     # at most this many runs per session for a stock whose close never arrives (suspended, no trade that day)
+
+
+def _bar_day(value: object) -> date | None:
+    """IST session date of a stored ISO bar timestamp (``technicals.latest_bar``), or None."""
+    if not value:
+        return None
+    try:
+        ts = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).astimezone(IST).date()
+
+
+def done_with_close(db: Session, user_id: UUID, now: datetime) -> set[UUID]:
+    """Stocks whose research for the last completed session is finished: the newest run since the session's close used that session's candle, or is still running.
+    A run that used an older close is done only once it has been retried CLOSE_RETRY_ATTEMPTS times, or tried within CLOSE_RETRY_MINUTES while the close is still not stored."""
+    from app.models import InstrumentResearchBrief, MarketBar
+    from app.services.research_report import last_completed_session, session_cutoff
+    cutoff, completed = session_cutoff(now).astimezone(timezone.utc), last_completed_session(now)
+    used = InstrumentResearchBrief.sections["technicals"]["latest_bar"].as_string()
+    rows = db.execute(select(InstrumentResearchRun.instrument_id, InstrumentResearchRun.started_at, InstrumentResearchRun.status, used)
+                      .outerjoin(InstrumentResearchBrief, InstrumentResearchBrief.run_id == InstrumentResearchRun.id)
+                      .where(InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.status.in_(("complete", "partial", "running")),
+                             InstrumentResearchRun.started_at >= cutoff)).all()
+    runs: dict[UUID, list[tuple[datetime, str, date | None]]] = {}
+    for iid, started, status, bar in rows:
+        runs.setdefault(iid, []).append(((started if started.tzinfo else started.replace(tzinfo=timezone.utc)), status, _bar_day(bar)))
+    waiting: dict[UUID, tuple[datetime, int]] = {}
+    done: set[UUID] = set()
+    for iid, items in runs.items():
+        items.sort(key=lambda r: r[0])
+        last_start, status, bar_day = items[-1]
+        if status == "running" or (bar_day is not None and bar_day >= completed) or len(items) >= CLOSE_RETRY_ATTEMPTS:
+            done.add(iid)
+        else:
+            waiting[iid] = (last_start, len(items))
+    if waiting:
+        ids = list(waiting)
+        stored: dict[UUID, date] = {}
+        for offset in range(0, len(ids), 1000):
+            for iid, ts in db.execute(select(MarketBar.instrument_id, func.max(MarketBar.timestamp)).where(
+                    MarketBar.instrument_id.in_(ids[offset:offset + 1000]), MarketBar.interval == "1d", MarketBar.is_synthetic.is_(False)).group_by(MarketBar.instrument_id)):
+                stored[iid] = (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).astimezone(IST).date()
+        for iid, (last_start, _count) in waiting.items():
+            close_now_stored = (stored.get(iid) or date.min) >= completed
+            if not close_now_stored and now - last_start < timedelta(minutes=CLOSE_RETRY_MINUTES):
+                done.add(iid)
+    return done
 
 
 def researched_on(db: Session, user_id: UUID, instrument_id: UUID, now: datetime, hours: float | None = None) -> bool:
@@ -228,7 +280,6 @@ def run_cycle(now: datetime | None = None) -> dict[str, int]:
 
 def _run_cycle(now: datetime | None = None) -> dict[str, int]:
     """Research every not-yet-done stock of every verified user, up to the per-cycle cap. Failures are counted, never hidden. ``capped`` = stocks are still waiting."""
-    from app.services.research_report import session_cutoff
     now = now or datetime.now(timezone.utc)
     _blue_sky_review_once_a_day(now)
     summary = {"researched": 0, "skipped": 0, "failed": 0, "capped": 0}
@@ -245,7 +296,7 @@ def _run_cycle(now: datetime | None = None) -> dict[str, int]:
             except Exception as exc:  # noqa: BLE001
                 db.rollback()
                 logger.warning("research_benchmark_history_failed error_class=%s", type(exc).__name__)
-            done = researched_since(db, user_id, session_cutoff(now))
+            done = done_with_close(db, user_id, now)     # a run that used an older close is retried once the session's close is stored (or after an hour)
             from app.services import call_book
             done |= call_book.skip_research(db, user_id, now)    # a stock with a locked call is re-researched every few days, not nightly (its candle is kept current by the call book)
             for instrument in research_universe(db, user_id):

@@ -110,7 +110,9 @@ def test_cycle_skips_done_stocks_in_one_query_and_reports_capped(monkeypatch):
     monkeypatch.setattr(research_daily, "Session", FakeSession)
     monkeypatch.setattr(research_daily, "_blue_sky_review_once_a_day", lambda now: None)
     monkeypatch.setattr(research_daily, "research_universe", lambda db, uid: stocks)
-    monkeypatch.setattr(research_daily, "researched_since", lambda db, uid, start: {0, 1})
+    monkeypatch.setattr(research_daily, "done_with_close", lambda db, uid, now: {0, 1})
+    from app.services import call_book
+    monkeypatch.setattr(call_book, "skip_research", lambda db, uid, now: set())
     monkeypatch.setattr(research_daily.research_pipeline, "run_instrument_research", lambda db, uid, inst: ran.append(inst.id))
     monkeypatch.setattr(settings, "research_daily_max_per_cycle", 2)
     monkeypatch.setattr(settings, "research_daily_pause_seconds", 0)
