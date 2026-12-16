@@ -9,6 +9,8 @@ Inputs, all point in time (a value is used only from the session after it was pu
   earnings yield, days since the result; both quarters of a comparison must be on the same statement basis
 - NSE announcements (news_items, source "nse"): each announcement type's average move over the next sessions, learnt only from earlier announcements
 
+Trades: a signal seen at a session's close is entered at the NEXT session's close and exited a horizon later, after costs and slippage.
+
 Test: walk forward by calendar year; a test year is scored by a model trained only on rows whose outcome was known before the year began, less an embargo.
 Long-term stays rules only; this covers swing and positional. Decision support, not investment advice."""
 from __future__ import annotations
@@ -20,9 +22,10 @@ import pandas as pd
 
 from app.services import engine_v4_wide as w
 
-VERSION = "ranking-exp-0.1.0"
+VERSION = "ranking-exp-0.2.0"
 HORIZONS = ("swing", "positional")
-COST = w.COST                                  # round trip, as a fraction of the price
+SLIPPAGE = 0.001                               # per side: the fill is assumed this much worse than the session's close
+COST = w.COST + 2 * SLIPPAGE                   # round trip with slippage, as a fraction of the price
 TOP = 0.2                                      # top and bottom fifth
 MIN_TRAIN_YEARS = 2
 EMBARGO_DAYS = {"swing": 21, "positional": 90}  # calendar days between the last training outcome and the test year
@@ -57,30 +60,30 @@ def result_rows(fund: pd.DataFrame) -> pd.DataFrame:
     out: list[dict[str, Any]] = []
     for iid, g in f.sort_values(["instrument_id", "period_end"]).groupby("instrument_id", sort=False):
         g = g.reset_index(drop=True)
-        changes: list[float] = []                # earlier year-on-year changes, oldest first
+        changes: dict[tuple[str, str], list[float]] = {}     # earlier year-on-year changes, oldest first, kept apart per statement basis and measure
         for k in range(len(g)):
             r = g.iloc[k]
-            prev = g[(g["period_end"] - r["period_end"]).abs().between(pd.Timedelta(days=350), pd.Timedelta(days=380)) & (g["period_end"] < r["period_end"])]
-            prev = prev[prev["basis"] == r["basis"]] if r["basis"] is not None else prev.iloc[0:0]
-            sue = rev_yoy = None
-            if len(prev):
-                p = prev.iloc[-1]
-                use_eps = pd.notna(r["eps"]) and pd.notna(p["eps"])
-                now_e, then_e = (r["eps"], p["eps"]) if use_eps else (r["net_income"], p["net_income"])
-                if pd.notna(now_e) and pd.notna(then_e):
-                    change = float(now_e - then_e)
-                    hist = changes[-SUE_HISTORY:]
-                    if len(hist) >= SUE_MIN_HISTORY:
-                        sd = float(np.std(hist, ddof=1))
-                        sue = change / sd if sd > 0 else None
-                    changes.append(change)
-                if pd.notna(r["revenue"]) and pd.notna(p["revenue"]) and p["revenue"] > 0:
-                    rev_yoy = float(r["revenue"] / p["revenue"] - 1.0)
-            last4 = g.iloc[max(0, k - 3):k + 1]
-            eps_ttm = None
-            if len(last4) == 4 and last4["eps"].notna().all() and (last4["basis"] == r["basis"]).all() and r["basis"] is not None \
-                    and (last4["period_end"].iloc[-1] - last4["period_end"].iloc[0]).days <= 300:
-                eps_ttm = float(last4["eps"].sum())
+            sue = rev_yoy = eps_ttm = None
+            if r["basis"] is not None and pd.notna(r["basis"]):
+                # the basis is chosen first (this quarter's); every comparison and the trailing sum use only quarters on that basis
+                same = g[(g["basis"] == r["basis"]) & (g["period_end"] <= r["period_end"])]
+                prev = same[(r["period_end"] - same["period_end"]).between(pd.Timedelta(days=350), pd.Timedelta(days=380))]
+                if len(prev):
+                    p = prev.iloc[-1]
+                    measure = "eps" if pd.notna(r["eps"]) and pd.notna(p["eps"]) else "net_income"
+                    now_e, then_e = r[measure], p[measure]
+                    if pd.notna(now_e) and pd.notna(then_e):
+                        change = float(now_e - then_e)
+                        hist = changes.setdefault((str(r["basis"]), measure), [])[-SUE_HISTORY:]
+                        if len(hist) >= SUE_MIN_HISTORY:
+                            sd = float(np.std(hist, ddof=1))
+                            sue = change / sd if sd > 0 else None
+                        changes[(str(r["basis"]), measure)].append(change)
+                    if pd.notna(r["revenue"]) and pd.notna(p["revenue"]) and p["revenue"] > 0:
+                        rev_yoy = float(r["revenue"] / p["revenue"] - 1.0)
+                last4 = same.tail(4)
+                if len(last4) == 4 and last4["eps"].notna().all() and (last4["period_end"].iloc[-1] - last4["period_end"].iloc[0]).days <= 300:
+                    eps_ttm = float(last4["eps"].sum())
             out.append({"instrument_id": iid, "known_from": r["filed_on"] + pd.Timedelta(days=1), "sue": sue, "rev_yoy": rev_yoy, "eps_ttm": eps_ttm})
     return pd.DataFrame(out, columns=cols)
 
@@ -253,11 +256,33 @@ def neutralise(pred: np.ndarray, rows: pd.DataFrame, cols: Sequence[str] = NEUTR
     return out
 
 
+# ───────────────────────── outcomes ─────────────────────────
+def labelled_next(feat: pd.DataFrame, horizon: str) -> pd.DataFrame:
+    """Like engine_v4_wide.labelled, but the trade is entered at the next session's close (the signal is only known after the close it was computed
+    on) and held for the horizon from there. finish = the session the outcome is known. Rows whose window spans a data jump are dropped."""
+    n = w.HORIZON_DAYS[horizon]
+    f = feat.copy()
+    g = f.groupby("symbol", sort=False)
+    f["entry_close"] = g["close"].shift(-1)
+    f["fwd_close"] = g["close"].shift(-(n + 1))
+    f["finish"] = g["d"].shift(-(n + 1))
+    ahead = g["_jump"].transform(lambda x: x[::-1].rolling(n + 1, min_periods=1).sum()[::-1].shift(-1))
+    f = f[f[list(w.RANKED)].notna().all(axis=1) & f["entry_close"].notna() & f["fwd_close"].notna() & (ahead.fillna(1) == 0)]
+    dates = np.sort(f["d"].unique())
+    keep = set(dates[::w.SAMPLE_EVERY[horizon]])
+    f = f[f["d"].isin(keep)].copy()
+    f["fwd_ret"] = f["fwd_close"] / f["entry_close"] - 1.0
+    med = f.groupby("d")["fwd_ret"].transform("median")
+    f["win"] = ((f["fwd_ret"] - COST) > med).astype(float)
+    f["fwd_rank"] = f.groupby("d")["fwd_ret"].rank(pct=True)
+    return f.sort_values(["d", "symbol"]).reset_index(drop=True)
+
+
 # ───────────────────────── scoring ─────────────────────────
 def day_scores(rows: pd.DataFrame, pred: np.ndarray) -> pd.DataFrame:
-    """Per test day: rank correlation of the prediction with the forward return, and the top fifth's forward return against the median stock and the
-    bottom fifth, after costs."""
-    df = pd.DataFrame({"d": rows["d"].to_numpy(), "p": pred, "r": rows["fwd_ret"].to_numpy(dtype=float)})
+    """Per test day: rank correlation of the prediction with the forward return, the top fifth's forward return on its own, against the median stock
+    and against the bottom fifth, after costs and slippage, and which stocks made the top fifth (for turnover)."""
+    df = pd.DataFrame({"d": rows["d"].to_numpy(), "p": pred, "r": rows["fwd_ret"].to_numpy(dtype=float), "s": rows["symbol"].to_numpy()})
     out = []
     for d, g in df.groupby("d"):
         if len(g) < w.MIN_STOCKS_PER_DAY:
@@ -266,35 +291,60 @@ def day_scores(rows: pd.DataFrame, pred: np.ndarray) -> pd.DataFrame:
         q = g["p"].rank(pct=True)
         top, bot = g.loc[q > 1 - TOP, "r"], g.loc[q <= TOP, "r"]
         med = g["r"].median()
-        out.append({"d": d, "ic": ic, "top_excess": top.mean() - med - COST, "spread": top.mean() - bot.mean() - 2 * COST})
-    return pd.DataFrame(out, columns=["d", "ic", "top_excess", "spread"])
+        out.append({"d": d, "ic": ic, "top_ret": top.mean() - COST, "top_excess": top.mean() - med - COST, "spread": top.mean() - bot.mean() - 2 * COST,
+                    "top_set": frozenset(g.loc[q > 1 - TOP, "s"])})
+    return pd.DataFrame(out, columns=DAY_COLUMNS)
+
+
+DAY_COLUMNS = ["d", "ic", "top_ret", "top_excess", "spread", "top_set"]
+
+
+def _drawdown(series: pd.Series) -> float | None:
+    """Worst fall of the compounded curve from its previous high, as a fraction (0.25 = a 25% fall)."""
+    if series.empty:
+        return None
+    curve = (1.0 + series.astype(float)).cumprod()
+    return float((1.0 - curve / curve.cummax()).max())
 
 
 def summarise(days: pd.DataFrame, horizon: str) -> dict[str, Any]:
-    """Overall and per-year scores. The t-value uses days at least a horizon apart, so overlapping outcomes don't count twice."""
+    """Overall and per-year scores. The t-value, turnover, drawdown and yearly totals use test days a horizon apart (one non-overlapping holding each),
+    so overlapping outcomes don't count twice."""
+    empty = {"days": 0, "ic": None, "t": None, "top_excess": None, "spread": None, "turnover": None, "drawdown": None, "excess_drawdown": None, "years": {}}
     if days.empty:
-        return {"days": 0, "ic": None, "t": None, "top_excess": None, "spread": None, "years": {}}
+        return empty
     days = days.sort_values("d").reset_index(drop=True)
     step = max(1, int(round(w.HORIZON_DAYS[horizon] / w.SAMPLE_EVERY[horizon])))
-    apart = days.iloc[::step]["ic"].dropna()
+    held = days.iloc[::step].reset_index(drop=True)
+    apart = held["ic"].dropna()
     t = float(apart.mean() / apart.std(ddof=1) * np.sqrt(len(apart))) if len(apart) > 2 and apart.std(ddof=1) > 0 else None
+    turns = [1.0 - len(a & b) / len(b) for a, b in zip(held["top_set"].iloc[:-1], held["top_set"].iloc[1:]) if len(b)]
     years = {}
     for y, g in days.groupby(days["d"].dt.year):
-        years[int(y)] = {"ic": round(float(g["ic"].mean()), 4), "top_excess": round(float(g["top_excess"].mean()), 4), "days": int(len(g))}
+        h = held[held["d"].dt.year == y]
+        years[int(y)] = {"ic": round(float(g["ic"].mean()), 4), "top_excess": round(float(g["top_excess"].mean()), 4), "days": int(len(g)),
+                         "top_return": round(float((1.0 + h["top_ret"]).prod() - 1.0), 4) if len(h) else None,
+                         "excess_total": round(float(h["top_excess"].sum()), 4) if len(h) else None}
     return {"days": int(len(days)), "ic": round(float(days["ic"].mean()), 4), "t": None if t is None else round(t, 2),
-            "top_excess": round(float(days["top_excess"].mean()), 4), "spread": round(float(days["spread"].mean()), 4), "years": years}
+            "top_excess": round(float(days["top_excess"].mean()), 4), "spread": round(float(days["spread"].mean()), 4),
+            "turnover": round(float(np.mean(turns)), 3) if turns else None,
+            "drawdown": None if (dd := _drawdown(held["top_ret"])) is None else round(dd, 4),
+            "excess_drawdown": None if (xd := _drawdown(held["top_excess"])) is None else round(xd, 4), "years": years}
 
 
 def passes(s: dict[str, Any], baseline: dict[str, Any] | None = None) -> bool:
-    """The bar: enough rank correlation, clearly not chance, positive in every test year, the top fifth beats the median stock after costs every year,
-    and better than the simple baseline."""
+    """The bar: enough rank correlation, clearly not chance, positive in every test year, the top fifth beats the median stock after costs and
+    slippage every year, and better than the simple baseline on the ranking AND on the money: the top fifth's excess and the top-minus-bottom spread."""
     if not s.get("years") or s.get("ic") is None or s.get("t") is None:
         return False
     if s["ic"] < PASS["min_ic"] or s["t"] < PASS["min_t"]:
         return False
     if any(v["ic"] <= 0 or v["top_excess"] <= 0 for v in s["years"].values()):
         return False
-    return baseline is None or baseline.get("ic") is None or s["ic"] > baseline["ic"]
+    if baseline is None or baseline.get("ic") is None:
+        return True
+    return (s["ic"] > baseline["ic"] and s["top_excess"] > (baseline.get("top_excess") or float("-inf"))
+            and s["spread"] > (baseline.get("spread") or float("-inf")))
 
 
 _PREDS: dict[tuple[Any, ...], np.ndarray] = {}
@@ -324,7 +374,7 @@ def walk_forward(rows: pd.DataFrame, horizon: str, cols: Sequence[str], kind: st
         if neutral:
             pred = neutralise(pred, test.reset_index(drop=True))
         tested.append(day_scores(test, pred))
-    days = pd.concat(tested) if tested else pd.DataFrame(columns=["d", "ic", "top_excess", "spread"])
+    days = pd.concat(tested) if tested else pd.DataFrame(columns=DAY_COLUMNS)
     return summarise(days, horizon)
 
 

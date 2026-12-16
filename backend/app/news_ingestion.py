@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Instrument, InstrumentProviderIdentifier, MarketBar, NewsIngestionFailure, NewsItem, NewsSourcePoll, WatchlistInstrument
 from app.services.source_registry import _reserve_host_request
+from app.services.nse_coverage import ANNOUNCEMENTS, record_window
 
 logger = logging.getLogger(__name__)
 FILINGS_STALE_HOURS = 24
@@ -262,10 +263,15 @@ def ingest(db: Session, filings_days: int = 30, news_days: int = 2) -> dict[str,
                     counts["nse"] += inserted
                     duplicates["nse"] += int(not inserted)
                 db.commit()
+                if endpoint == "announcements":          # the market-wide feed's window was read in full: V5's governance coverage counts it
+                    record_window(db, ANNOUNCEMENTS, start, date.today(), True, records=len(records))
             except Exception as exc:
+                db.rollback()
                 failures += 1
                 source_failures["nse"] += 1
                 _failure(db, "nse", f"{endpoint}: {type(exc).__name__}: {exc}")
+                if endpoint == "announcements":
+                    record_window(db, ANNOUNCEMENTS, start, date.today(), False, error=f"{type(exc).__name__}: {exc}")
             time.sleep(1.0)
     except Exception as exc:
         failures += 1

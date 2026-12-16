@@ -1244,3 +1244,4 @@ from app.models.live_quote import LiveQuote  # noqa: F401,E402
 from app.models.daily_bar_from_minutes import DailyBarFromMinutes  # noqa: F401,E402
 from app.models.stock_call import CallBookSettings, StockCall  # noqa: F401,E402
 from app.models.engine_decision import EngineDecision  # noqa: F401,E402
+from app.models.nse_feed_window import NseFeedWindow  # noqa: F401,E402

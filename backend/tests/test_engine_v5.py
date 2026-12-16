@@ -269,3 +269,85 @@ def test_swing_waits_for_results_inside_its_hold_and_positional_on_a_stale_calen
 def test_v5_levels_say_how_the_entry_fills():
     lv = v5._levels(100.0, 95.0, 2.0, 3.0, 99.0, 100.0, 99.0, trigger="a close above the high")
     assert lv["entry_status"] == "BUY_STOP" and v5._levels(100.0, 95.0, 2.0, 3.0, 99.0, 100.0, 100.0)["entry_status"] == "ENTER_NOW"
+
+
+def _snap(quarter_end, pledged, promoter=50.0, source="nse_shp"):
+    from types import SimpleNamespace
+    return SimpleNamespace(source=source, quarter_end=quarter_end, captured_on=quarter_end, promoter_pct=promoter, pledged_pct_of_promoter=pledged)
+
+
+def test_only_the_latest_fresh_shareholding_filing_gives_the_pledge():
+    q3, q2 = date(2026, 9, 30), date(2026, 6, 30)
+    assert v5.pledge_state([_snap(q2, 4.0), _snap(q3, 6.0)], AS_OF)[:2] == (6.0, [4.0, 6.0])
+    now, hist, why = v5.pledge_state([_snap(q2, 4.0), _snap(q3, None)], AS_OF)          # the newest filing leaves it blank: unknown, not the older 4%
+    assert now is None and hist == [4.0] and "does not state" in why
+    now, _, why = v5.pledge_state([_snap(date(2026, 3, 31), 0.0)], AS_OF)                # older than two quarters and the filing lag
+    assert now is None and "too old" in why
+    assert v5.pledge_state([_snap(q3, None, promoter=0.0)], AS_OF)[0] == 0.0               # no promoter group: nothing can be pledged
+    assert v5.pledge_state([_snap(q3, None, source="dhan")], AS_OF)[0] is None             # a source that never reports the pledge is not read
+    res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=None, pledge_history=[4.0],
+                       pledge_note=why, governance_events=[], governance_since=GOV_SINCE)
+    assert res["decision"] == "watch" and why in res["warnings"]
+
+
+def test_quarterly_growth_picks_the_latest_basis_first():
+    q = [{"period_end": date(2025, m, 28 if m == 2 else 30), "basis": "consolidated", "revenue": 10.0, "pat": 1.0} for m in (6, 9)]
+    q += [{"period_end": date(2025, 12, 31), "basis": "consolidated", "revenue": 10.0, "pat": 1.0},
+          {"period_end": date(2026, 3, 31), "basis": "consolidated", "revenue": 10.0, "pat": 1.0},
+          {"period_end": date(2026, 6, 30), "basis": "consolidated", "revenue": 12.0, "pat": 2.0},
+          {"period_end": date(2026, 9, 30), "basis": "standalone", "revenue": 12.0, "pat": 2.0}]
+    # the latest quarter is standalone and has no standalone year-ago quarter: nothing is compared, rather than four consolidated comparisons
+    assert v5.quarterly_growth(q)["comparisons"] == 0
+    q[-1]["basis"] = None
+    assert v5.quarterly_growth(q)["comparisons"] == 0
+
+
+def test_reits_and_invits_are_not_assessed_yet():
+    assert v5.entity_kind("Real Estate Investment Trusts", False) == "trust"
+    assert v5.entity_kind("Power", False, "IndiGrid Infrastructure InvIT") == "trust"
+    assert v5.entity_kind("Realty", False, "Embassy Office Parks REIT") == "trust"
+    assert v5.entity_kind("Realty", False, "Reitzel Developers") == "operating"
+    res = v5.long_term(good_company(), kind="trust", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
+    assert res["decision"] == "not_assessable" and "REIT" in res["why"][0]
+
+
+def test_governance_counts_only_the_unbroken_run_of_fetched_feed_windows():
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import Instrument, NewsItem
+    from app.services.nse_coverage import ANNOUNCEMENTS, covered_since, open_gaps, record_window
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(eng)
+    now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    try:
+        with Session(eng) as db:
+            inst = Instrument(symbol="AAA", display_name="AAA", asset_class="equity", venue="NSE", currency="INR", country="IN", timezone="Asia/Kolkata", created_at=now)
+            db.add(inst)
+            db.commit()
+            assert v5._governance(db, inst.id, AS_OF) == (None, None)                    # nothing fetched: unknown
+            start = date(2024, 1, 1)
+            day = start
+            while day <= AS_OF:
+                end = min(day + timedelta(days=6), AS_OF)
+                record_window(db, ANNOUNCEMENTS, day, end, ok=not (date(2025, 5, 1) <= day <= date(2025, 5, 7)))
+                day = end + timedelta(days=1)
+            assert covered_since(db, ANNOUNCEMENTS, AS_OF) > date(2025, 5, 1)             # the failed week breaks the run
+            assert len(open_gaps(db, ANNOUNCEMENTS, start, AS_OF)) == 1
+            assert v5._governance(db, inst.id, AS_OF) == (None, None)                    # covered, but nothing linked to this stock: unknown
+            db.add(NewsItem(external_id="nse:x", source="nse", instrument_id=inst.id, published_at=now - timedelta(days=30), retrieved_at=now,
+                            category="Change in Auditors", headline="Resignation of Statutory Auditors", raw_payload={}))
+            db.commit()
+            ev, since = v5._governance(db, inst.id, AS_OF)
+            assert since > date(2025, 5, 1) and [e["kind"] for e in ev] == ["auditor_resignation"]
+            record_window(db, ANNOUNCEMENTS, date(2025, 4, 28), date(2025, 5, 14), ok=True)  # a later fetch of the failed dates closes the gap
+            assert covered_since(db, ANNOUNCEMENTS, AS_OF) == start and open_gaps(db, ANNOUNCEMENTS, start, AS_OF) == []
+    finally:
+        Base.metadata.drop_all(eng)
+        eng.dispose()
+
+

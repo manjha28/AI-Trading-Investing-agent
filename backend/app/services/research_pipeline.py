@@ -315,9 +315,23 @@ def _fundamentals_section(
             # Yahoo's statement API stores a zero sentinel when its shares-outstanding
             # field is absent. A listed company's outstanding share count is not a
             # meaningful zero, so expose this sentinel as unavailable.
-            if field == "shares_outstanding" and value == Decimal("0"):
+            zero_placeholder = field == "shares_outstanding" and value == Decimal("0")
+            if zero_placeholder:
                 value = None
+            derived_fcf = False
+            if field == "free_cash_flow" and value is None:
+                # not filed as a line: operating cash flow less capital spending, both from the same statement, shown as derived
+                capex = ((row.extra_metrics or {}).get("capital_expenditure") or {})
+                capex_value = capex.get("value") if isinstance(capex, dict) else None
+                if row.operating_cash_flow is not None and capex_value not in (None, ""):
+                    try:
+                        value = Decimal(row.operating_cash_flow) - abs(Decimal(str(capex_value)))
+                        derived_fcf = True
+                    except (ArithmeticError, ValueError):
+                        value = None
             values[field] = {"value": _number(value), "field_path": path}
+            if derived_fcf:
+                values[field].update(derived=True, note="Operating cash flow less capital spending (not filed as a line).")
             provenance = (row.field_sources or {}).get(field)
             if isinstance(provenance, str):      # tolerate a bare source name: never let one oddly shaped provenance entry stop a whole research run
                 provenance = {"source": provenance}
@@ -337,7 +351,7 @@ def _fundamentals_section(
                     "field_path": path,
                     "reason": (
                         "The provider returned a zero placeholder for an absent shares-outstanding value."
-                        if field == "shares_outstanding"
+                        if zero_placeholder
                         else "The stored provider row has no value for this field."
                     ),
                 })

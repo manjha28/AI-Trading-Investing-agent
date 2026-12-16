@@ -497,7 +497,7 @@ def pick_filings(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[d
 
 def sync_results(db: Any, client: PoliteNse, instrument: Any, *, since: date, now: datetime | None = None, max_filings: int | None = None) -> dict[str, int]:
     now = now or datetime.now(timezone.utc)
-    out: dict[str, int] = {"inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "failed": 0}
+    out: dict[str, int] = {"inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "failed": 0, "failed_missing": 0, "failed_parse": 0, "failed_empty": 0}
     sym = instrument.symbol
     old = []
     for period in ("quarterly", "annual"):
@@ -529,13 +529,17 @@ def sync_results(db: Any, client: PoliteNse, instrument: Any, *, since: date, no
             raise
         except NseDocumentUnavailable:
             out["failed"] += 1
+            out["failed_missing"] += 1                                # NSE no longer has the file
             continue
         except Exception as exc:  # noqa: BLE001 - one unparseable filing must not stop the stock
             logger.warning("nse_results_parse_failed symbol=%s period_end=%s error_class=%s", sym, f["period_end"], type(exc).__name__)
             out["failed"] += 1
+            out["failed_parse"] += 1                                  # the file came but the reader could not parse it
             continue
         if not parsed:
+            logger.warning("nse_results_empty symbol=%s period_end=%s xbrl_tail=%s", sym, f["period_end"], str(f.get("xbrl") or "")[-40:])
             out["failed"] += 1
+            out["failed_empty"] += 1                                  # parsed, but none of the reader's fields were found (another format)
             continue
         basis = "consolidated" if f["consolidated"] else "standalone"
         for kind, vals in parsed.items():

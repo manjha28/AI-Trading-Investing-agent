@@ -438,3 +438,17 @@ def test_company_profile_endpoint_returns_company_info_when_dhan_is_connected(cl
     assert body["fetched_at"] == body["company_info"]["retrieved_at"] or body["fetched_at"][:19] == body["company_info"]["retrieved_at"][:19]
     again = client.get(f"/api/v1/market-data/instruments/{instrument_id}/company-profile")
     assert again.status_code == 200 and calls == [("CO", "RATIOS", "SHP")]  # cached: no second provider request
+
+
+def test_free_cash_flow_is_derived_when_not_filed_and_a_blank_share_count_is_not_called_a_zero(db):
+    inst = instrument_with_dhan(db)
+    db.add(InstrumentFundamental(id=uuid4(), instrument_id=inst.id, period_type="annual", period_end=datetime(2026, 3, 31).date(), currency="INR", source="nse_xbrl",
+                                 fetched_at=NOW, revenue=D("100"), operating_cash_flow=D("50"), extra_metrics={"capital_expenditure": {"value": "-20"}}))
+    db.flush()
+    quality = []
+    section, _ = rp._fundamentals_section(db, inst.id, quality, external_snapshot=None)
+    fcf = next(p for p in section["periods"] if p["period_type"] == "annual")["values"]["free_cash_flow"]
+    assert float(fcf["value"]) == 30.0 and fcf["derived"] is True
+    assert not any(q["field_path"].endswith("free_cash_flow") for q in quality)
+    shares = [q for q in quality if q["field_path"].endswith("shares_outstanding")]
+    assert shares and "zero placeholder" not in shares[0]["reason"]

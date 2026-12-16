@@ -33,7 +33,8 @@ from app.services import instrument_kind  # noqa: E402
 DhanAdapter._scrip_master(force=False)          # load the Dhan master once so funds (ETFs, index and liquid funds) are skipped: they have no company filings
 print("fund symbols known:", len(instrument_kind.fund_symbols()), flush=True)
 client = nse_data.PoliteNse(settings.nse_raw_dir, min_interval=settings.nse_min_interval_seconds)
-tot_r, tot_s = {"inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "failed": 0}, {"inserted": 0, "skipped": 0, "failed": 0}
+tot_r = {"inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0, "failed": 0, "failed_missing": 0, "failed_parse": 0, "failed_empty": 0}
+tot_s = {"inserted": 0, "skipped": 0, "failed": 0}
 with Session(engine) as db:
     uid = db.scalar(select(User.id).where(User.email_verified.is_(True)))
     insts = [i for i in db.scalars(select(Instrument).where(Instrument.symbol.in_([x.strip().upper() for x in a.symbols.split(",")]), Instrument.venue == "NSE"))] if a.symbols else user_universe(db, uid)
@@ -43,7 +44,7 @@ with Session(engine) as db:
                 if do_res:
                     r = nse_data.sync_results(db, client, inst, since=date.fromisoformat(a.since))
                     for k in tot_r:
-                        tot_r[k] += r[k]
+                        tot_r[k] += r.get(k, 0)
                 if do_shp:
                     r = nse_data.sync_shareholding(db, client, inst, max_quarters=a.quarters)
                     for k in tot_s:

@@ -153,3 +153,30 @@ def test_last_completed_session_skips_weekends_and_waits_for_the_candle():
     assert rr.last_completed_session(dt(2026, 11, 23, 11, 0, tzinfo=tz.utc)).isoformat() == "2026-11-23"
     assert rr.last_completed_session(dt(2026, 11, 22, 11, 0, tzinfo=tz.utc)).isoformat() == "2026-11-20"
     assert rr.last_completed_session(dt(2026, 11, 23, 10, 0, tzinfo=tz.utc)).isoformat() == "2026-11-20"           # 15:30 IST: the candle is not published yet
+
+
+def test_a_review_on_a_holding_is_listed_first_and_outranks_a_buy_on_another_horizon(db, monkeypatch):
+    from app.config import settings
+    from app.services import engine_v5
+    monkeypatch.setattr(settings, "verdict_engine", "v5")
+    uid = _user(db)
+    held, other = _inst(db, "JAMNAAUTO"), _inst(db, "ALPHA")
+    _mirror(db, uid, "JAMNAAUTO", "7")
+    _mirror(db, uid, "ALPHA", "3")
+    monkeypatch.setattr(rr, "user_universe", lambda d, u: [other, held])
+
+    def hv(decision, **kw):
+        return {"decision": decision, "label": engine_v5.LABELS[decision], "confidence": 60, "band": "medium", "why": ["A reason."], **kw}
+
+    def brief(d, u, iid):
+        run, b = _brief({"swing": "HOLD", "positional": "HOLD", "long_term": "HOLD"})
+        lt = hv("watch", sell_triggers=["Sales have fallen two years in a row."]) if iid == held.id else hv("watch")
+        b.sections["engine_v5"] = {"version": engine_v5.VERSION, "horizons": {"swing": hv("buy_now", levels={"status": "available"}), "positional": hv("watch"), "long_term": lt}}
+        return run, b
+    monkeypatch.setattr(rr.research_pipeline, "latest_brief", brief)
+    rep = rr.build_report(db, uid, NOW)
+    hold = rep["buckets"]["hold"]
+    assert [r["symbol"] for r in hold] == ["JAMNAAUTO", "ALPHA"]
+    first = hold[0]
+    assert first["holding_review"]["horizons"] == ["long_term"] and first["action"].startswith("Review this holding: the long-term view says review")
+    assert "Do not add" in first["action"] and not hold[1].get("holding_review")

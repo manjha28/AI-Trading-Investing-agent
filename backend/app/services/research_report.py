@@ -282,6 +282,7 @@ def _engine_v5(sections: dict[str, Any] | None, held: bool, stale: bool) -> dict
 
 
 WIDE_SHOWN_BUCKETS = ("buy", "setup_waiting", "radar")
+HORIZON_TEXT = {"long_term": "long-term", "positional": "positional", "swing": "swing"}
 _WIDE_SEEN: dict[Any, dict[Any, tuple[Any, Any, bool]]] = {}     # user -> instrument -> (latest brief's run start, finish, brief has a BUY recommendation); each brief is read once
 
 
@@ -494,7 +495,14 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         if row["bucket"] != "stale_data" and (v5 is not None or row["bucket"] != "not_enough_data"):
             previous_candidate = row["bucket"] in ("buy", "setup_waiting", "radar")
             decisions = [row["engine"]["horizons"][h]["decision"] for h in HORIZONS]
-            if row["held"] and any(decision in BUY_VERDICTS for decision in decisions):
+            reviews = [h for h in HORIZONS if row["engine"]["horizons"][h]["decision"] == "review_exit"]
+            if row["held"] and reviews:
+                # a review on any horizon outranks a buy on another: the holding is listed first under Held stocks and no adding is suggested
+                why = next(iter(row["engine"]["horizons"][reviews[0]].get("why") or []), None)
+                row["holding_review"] = {"horizons": reviews, "reason": why}
+                row["bucket"], row["action"] = "hold", (f"Review this holding: the {' and '.join(HORIZON_TEXT.get(h, h) for h in reviews)} view says review"
+                                                        + (f" ({why.rstrip('.')})." if why else ".") + " Do not add to it until reviewed.")
+            elif row["held"] and any(decision in BUY_VERDICTS for decision in decisions):
                 row["bucket"], row["action"] = "hold", f"Already held ({row.get('held_text') or 'in your portfolio'}): the latest verdict is actionable at its stated levels."
             elif "buy_now" in decisions:
                 row["bucket"], row["action"] = "buy", "Ready to buy: the latest research verdict is buy now."
@@ -543,7 +551,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     buckets_all = BUCKETS_V2 if (settings.levels_v2_active or settings.stock_verdict_enabled or any(r["bucket"] not in BUCKETS for r in rows)) else BUCKETS
     order = {b: i for i, b in enumerate(buckets_all)}
     rows.sort(key=lambda r: (order[r["bucket"]], -((r.get("confidence") or {}).get("score") or ((r.get("horizons") or {}).get("positional") or {}).get("score") or 0), r["symbol"]))
-    return {"as_of": now.isoformat(), "buckets": {b: [r for r in rows if r["bucket"] == b] for b in buckets_all},
+    return {"as_of": now.isoformat(), "buckets": {b: sorted((r for r in rows if r["bucket"] == b), key=lambda r: not r.get("holding_review")) for b in buckets_all},
             "counts": {b: sum(r["bucket"] == b for r in rows) for b in buckets_all}, "coverage": coverage, "tracked_calls": tracked,
             "scope": "Swing, positional and long-term only. Intraday scanning is separate.",
             "disclaimer": "Decision support, not investment advice. Levels are computed from completed daily bars and are not orders."}

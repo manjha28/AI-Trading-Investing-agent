@@ -47,6 +47,8 @@ export type Row = {
   horizons: Record<string, HorizonRec>; levels: Record<string, Levels | null>; last_close?: string | null; confidence?: Confidence | null; researching?: boolean; data_note?: string | null; radar_reasons?: string[] | null;
   /** Same-day relative ranking from the ML screener (research_scoring's lenses, z-scored and combined) - a filter, not a forecast. null when the stock wasn't rankable today. */
   ml_composite_score?: number | null; ml_rank?: number | null;
+  /** A held stock whose verdict on some horizon says to review it: listed first and never shown as a chance to add. */
+  holding_review?: { horizons: string[]; reason: string | null } | null;
   engine?: Engine | null;
   /** Buy calls on this stock that are still open (waiting for entry or in the trade), whatever today's bucket says. */
   calls?: Call[]; verdict_as_of?: string | null;
@@ -270,6 +272,8 @@ const STATUS_OF: Partial<Record<Bucket, { label: string; tone: 'positive' | 'cau
   in_trade: { label: 'In trade', tone: 'positive', order: -1 }, radar: { label: 'Radar', tone: 'info', order: 0 }, hold: { label: 'Hold', tone: 'positive', order: 1 }, no_new_entry: { label: 'No new entry', tone: 'neutral', order: 2 },
   stale_data: { label: 'Not current', tone: 'caution', order: 3 }, not_enough_data: { label: 'Needs data', tone: 'caution', order: 4 },
 };
+const statusOf = (r: Row): { label: string; tone: 'positive' | 'caution' | 'info' | 'neutral'; order: number } =>
+  (r.held && r.holding_review ? { label: 'Review holding', tone: 'caution', order: -2 } : STATUS_OF[r.bucket] ?? { label: r.bucket, tone: 'neutral', order: 9 });
 const REC_TONE: Record<string, 'positive' | 'negative' | 'caution' | 'info' | 'neutral'> = { BUY: 'positive', HOLD: 'info', WAIT: 'caution', AVOID: 'negative' };
 
 /** Everything that is not a buy tile, in one table styled like the multibagger screen: one status chip, one chip per horizon, one reason. */
@@ -285,10 +289,10 @@ function OtherStocks({ rows, title, onOpen }: { rows: Row[]; title: string; onOp
   const [heldOnly, setHeldOnly] = useState(false);
   const term = query.trim().toUpperCase();
   const shown = rows.filter((r) => (!term || r.symbol.toUpperCase().includes(term) || r.name.toUpperCase().includes(term)) && (!heldOnly || r.held))
-    .sort((a, b) => (STATUS_OF[a.bucket]?.order ?? 9) - (STATUS_OF[b.bucket]?.order ?? 9) || a.symbol.localeCompare(b.symbol));
+    .sort((a, b) => statusOf(a).order - statusOf(b).order || a.symbol.localeCompare(b.symbol));
   const columns: Column<Row>[] = [
     { key: 'symbol', header: 'Stock', sticky: true, sortValue: (r) => r.symbol, render: (r) => <><strong>{r.symbol}</strong>{r.name !== r.symbol && <small className="ui-muted"> {r.name}</small>}</> },
-    { key: 'status', header: 'Status', sortValue: (r) => STATUS_OF[r.bucket]?.order ?? 9, render: (r) => <><Chip tone={STATUS_OF[r.bucket]?.tone ?? 'neutral'}>{STATUS_OF[r.bucket]?.label ?? r.bucket}</Chip><CallChips calls={r.calls} /></> },
+    { key: 'status', header: 'Status', sortValue: (r) => statusOf(r).order, render: (r) => <><Chip tone={statusOf(r).tone}>{statusOf(r).label}</Chip><CallChips calls={r.calls} /></> },
     { key: 'close', header: 'Last close', align: 'right', sortValue: (r) => (r.last_close == null ? null : Number(r.last_close)), render: (r) => inr(r.last_close) },
     ...HORIZONS.map((h): Column<Row> => ({ key: h, header: HORIZON_NAME[h], render: (r) => {
       const e = r.engine?.horizons?.[h];

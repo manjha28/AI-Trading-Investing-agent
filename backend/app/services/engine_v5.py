@@ -42,6 +42,7 @@ class V5Config:
     # long-term red flags and warnings
     pledge_max_pct: float = 20.0                   # pledged share of the promoter holding
     pledge_rise_flag_pct: float = 10.0             # a pledge that rose and now stands at or above this is a red flag; a smaller rise is a warning
+    pledge_max_age_days: int = 200                 # a shareholding filing older than this (two quarters and the filing lag) is too old to rely on for the pledge
     governance_years: int = 2                      # auditor resignations and regulator orders filed within this many years
     interest_cover_min: float = 2.0                # 3-year total operating profit over total interest (non-lenders)
     cfo_pat_min: float = 0.60                      # 5-year operating cash flow over 5-year profit (non-lenders)
@@ -188,8 +189,20 @@ def last_years(annual: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
     return run
 
 
-def entity_kind(sector_text: str, lender: bool) -> str:
+NOT_ASSESSED = {
+    "insurer_or_holding": "Insurers and holding companies need their own measures, which are not built yet.",
+    "trust": "REITs and InvITs are judged on distributions and their assets, which this engine does not measure yet.",
+}
+
+
+_TRUST_WORD = re.compile(r"\b(reit|invit)s?\b")
+
+
+def entity_kind(sector_text: str, lender: bool, name: str = "") -> str:
     t = (sector_text or "").casefold()
+    both = f"{t} {(name or '').casefold()}"
+    if "investment trust" in both or _TRUST_WORD.search(both):
+        return "trust"
     if any(w in t for w in ("insurance", "holding compan", "investment compan", "asset management")):
         return "insurer_or_holding"
     return "lender" if lender else "operating"
@@ -340,8 +353,8 @@ def implied_growth(price: float, shares: float, revenue: float, margin: float, n
 
 def fair_value(years: list[dict[str, Any]], kind: str, price: float | None, shares: float | None, cfg: V5Config = CFG) -> dict[str, Any]:
     """Bear / base / bull value per share, or a plain reason why there is none."""
-    if kind == "insurer_or_holding":
-        return {"status": "not_assessed", "reason": "Fair value is not assessed for insurers and holding companies."}
+    if kind in NOT_ASSESSED:
+        return {"status": "not_assessed", "reason": "Fair value is not assessed for insurers, holding companies, REITs and InvITs."}
     if price is None or not shares or shares <= 0:
         return {"status": "unavailable", "reason": "The share count or price is not stored."}
     last = years[-1]
@@ -394,7 +407,7 @@ LT_EXITS = ["Sell if a red flag appears: equity turns negative, the promoter ple
 
 def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, shares: float | None, as_of: date, pledge_pct: float | None = None,
               pledge_history: Sequence[float] = (), governance_events: list[dict[str, Any]] | None = None, peers: list[dict[str, float | None]] | None = None,
-              governance_since: date | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
+              governance_since: date | None = None, pledge_note: str | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
     years = last_years(annual, cfg.years)
     flags: list[str] = []
     warnings: list[str] = []
@@ -418,7 +431,7 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
             flags.append("SEBI passed an order against the company in the last two years.")
         elif e.get("kind") == "regulatory_order" and not e.get("material") and "A regulator's order was filed in the last two years; check what it says." not in warnings:
             warnings.append("A regulator's order was filed in the last two years; check what it says.")
-    rose = len(pledge_history) >= 2 and pledge_history[-1] > 0 and pledge_history[-1] > pledge_history[-2]
+    rose = pledge_pct is not None and len(pledge_history) >= 2 and pledge_history[-1] > 0 and pledge_history[-1] > pledge_history[-2]
     if rose and pledge_history[-1] >= cfg.pledge_rise_flag_pct and not any("pledged" in f for f in flags):
         flags.append("The promoters' pledge has risen and is now significant.")
     # warnings
@@ -434,7 +447,7 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
     elif (as_of - governance_since).days < 365 * cfg.governance_years:
         warnings.append(f"Auditor and regulator filings for this stock are stored only from {governance_since.strftime('%d %b %Y')}, not the full two years.")
     if pledge_pct is None:
-        warnings.append("Promoter pledge data is not stored for this stock, so the pledge could not be checked.")
+        warnings.append(pledge_note or "Promoter pledge data is not stored for this stock, so the pledge could not be checked.")
     sell_triggers: list[str] = list(flags)
     revs = [r["revenue"] for r in years]
     if len(revs) >= 3 and None not in revs[-3:] and revs[-1] < revs[-2] < revs[-3]:
@@ -443,8 +456,8 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
     if flags:
         return _result("avoid", flags + warnings, 85.0, exits=exits, flags=flags, warnings=warnings, notes=notes, sell_triggers=sell_triggers, quality=None, fair_value=None,
                        _internal={"quality": None})
-    if kind == "insurer_or_holding":
-        return _result("not_assessable", ["Insurers and holding companies need their own measures, which are not built yet."], None, exits=exits, flags=[], warnings=warnings,
+    if kind in NOT_ASSESSED:
+        return _result("not_assessable", [NOT_ASSESSED[kind]], None, exits=exits, flags=[], warnings=warnings,
                        notes=notes, sell_triggers=sell_triggers, quality=None, fair_value=None, _internal={"quality": None})
     # data gate: every needed figure in every one of the five years
     need = ("revenue", "pat", "equity") + (("assets",) if lender else ("cfo", "debt"))
@@ -538,11 +551,15 @@ def quarterly_growth(quarters: list[dict[str, Any]]) -> dict[str, Any]:
     """Year-on-year change for each of the last four quarters (same quarter a year earlier, same known statement basis). up counts are of the comparisons
     that could be made."""
     comps = []
-    for q in quarters[-4:]:
-        prev = next((p for p in quarters if 350 <= (q["period_end"] - p["period_end"]).days <= 380), None)
-        if prev is None or q.get("basis") is None or prev.get("basis") != q.get("basis"):     # only like with like: same known statement basis
-            continue
-        comps.append((q, prev))
+    basis = quarters[-1].get("basis") if quarters else None
+    if basis is None:                                   # the basis of the latest quarter is not known: no like-for-like comparison can be made
+        return {"comparisons": 0, "revenue_up": 0, "profit_up": 0}
+    # the basis is chosen first (the latest quarter's), then the last four distinct quarters on it, each against the same quarter a year earlier on it
+    same = sorted({q["period_end"]: q for q in quarters if q.get("basis") == basis}.values(), key=lambda q: q["period_end"])
+    for q in same[-4:]:
+        prev = next((p for p in same if 350 <= (q["period_end"] - p["period_end"]).days <= 380), None)
+        if prev is not None:
+            comps.append((q, prev))
     rev_up = sum(1 for q, p in comps if q["revenue"] is not None and p["revenue"] is not None and q["revenue"] > p["revenue"])
     pat_up = sum(1 for q, p in comps if q["pat"] is not None and p["pat"] is not None and q["pat"] > p["pat"])
     return {"comparisons": len(comps), "revenue_up": rev_up, "profit_up": pat_up}
@@ -760,10 +777,11 @@ def headline(horizons: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
 def assess(*, annual: list[dict[str, Any]], quarters: list[dict[str, Any]], kind: str, daily: Any, bench: Any, as_of: date, shares: float | None,
            pledge_pct: float | None = None, pledge_history: Sequence[float] = (), governance_events: list[dict[str, Any]] | None = None,
            peers: list[dict[str, float | None]] | None = None, rs_pct: float | None = None, results_in_sessions: int | None = None,
-           event_feed_stale: bool = False, held: bool = False, governance_since: date | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
+           event_feed_stale: bool = False, held: bool = False, governance_since: date | None = None, pledge_note: str | None = None,
+           cfg: V5Config = CFG) -> dict[str, Any]:
     price = None if daily is None or len(daily) == 0 else float(daily["close"].iloc[-1])
     lt = long_term(annual, kind=kind, price=price, shares=shares, as_of=as_of, pledge_pct=pledge_pct, pledge_history=pledge_history,
-                   governance_events=governance_events, peers=peers, governance_since=governance_since, cfg=cfg)
+                   governance_events=governance_events, peers=peers, governance_since=governance_since, pledge_note=pledge_note, cfg=cfg)
     if held and lt["decision"] == "avoid":
         lt.update(decision="review_exit", label=LABELS["review_exit"])
     if held and lt.get("sell_triggers") and lt["decision"] not in ("not_assessable",):
@@ -844,19 +862,51 @@ def governance_events_from(items: Iterable[tuple[str, str | None, date]]) -> lis
     return out
 
 
+def pledge_state(snaps: Sequence[Any], today: date, cfg: V5Config = CFG) -> tuple[float | None, list[float], str | None]:
+    """The pledge as of the latest filing that reports it, and the history of known pledges, oldest first.
+    Only shareholding-pattern filings report a pledge (other sources store it as unknown), so those are the ones read. The latest such filing decides:
+    a blank pledge there, or a filing older than the freshness limit, is unknown (None) with the reason, even if an older filing had a figure.
+    A filing with no promoter holding at all means nothing can be pledged (0)."""
+    filings = sorted((s for s in snaps if getattr(s, "source", None) != "dhan"), key=lambda s: (getattr(s, "quarter_end", None) or s.captured_on, s.captured_on))
+    if not filings:
+        return None, [], "Promoter pledge data is not stored for this stock, so the pledge could not be checked."
+
+    def known(s: Any) -> float | None:
+        if s.pledged_pct_of_promoter is not None:
+            return float(s.pledged_pct_of_promoter)
+        if s.promoter_pct is not None and float(s.promoter_pct) == 0.0:
+            return 0.0
+        return None
+
+    history = [v for v in (known(s) for s in filings) if v is not None]
+    latest = filings[-1]
+    as_of = getattr(latest, "quarter_end", None) or latest.captured_on
+    if (today - as_of).days > cfg.pledge_max_age_days:
+        return None, history, f"The latest promoter pledge figure stored is from {as_of.strftime('%d %b %Y')}, too old to rely on."
+    now = known(latest)
+    if now is None:
+        return None, history, "The latest shareholding filing does not state the promoter pledge, so the pledge could not be checked."
+    return now, history, None
+
+
 def _governance(db: Any, instrument_id: Any, today: date, cfg: V5Config = CFG) -> tuple[list[dict[str, Any]] | None, date | None]:
-    """Governance events from this stock's stored NSE announcements in the last two years, and the date this stock's stored announcements start (None:
-    none stored for it). Coverage is per stock: another stock's older filings say nothing about this one's."""
+    """Governance events from this stock's stored NSE announcements, and the date from which the check is complete (None: not checked).
+    The announcements feed lists every company, so the period covered is the unbroken run of fetched feed windows up to today (a failed window
+    breaks it); within that period the stock must also have announcements linked to it, or its filings may not be matched to it."""
     from datetime import datetime, time, timezone
 
     from sqlalchemy import func, select
 
     from app.models import NewsItem
-    first = db.scalar(select(func.min(NewsItem.published_at)).where(NewsItem.instrument_id == instrument_id, NewsItem.source == "nse"))
-    since = None if first is None else first.date()
+    from app.services.nse_coverage import ANNOUNCEMENTS, covered_since
+    since = covered_since(db, ANNOUNCEMENTS, today)
     if since is None:
         return None, None
-    start = datetime.combine(today - timedelta(days=365 * cfg.governance_years), time.min, tzinfo=timezone.utc)
+    lo = datetime.combine(since, time.min, tzinfo=timezone.utc)
+    linked = db.scalar(select(func.count()).select_from(NewsItem).where(NewsItem.instrument_id == instrument_id, NewsItem.source == "nse", NewsItem.published_at >= lo))
+    if not linked:
+        return None, None
+    start = datetime.combine(max(since, today - timedelta(days=365 * cfg.governance_years)), time.min, tzinfo=timezone.utc)
     rows = db.execute(select(NewsItem.headline, NewsItem.category, NewsItem.published_at).where(
         NewsItem.instrument_id == instrument_id, NewsItem.source == "nse", NewsItem.published_at >= start)).all()
     return governance_events_from((h, c, p.date()) for h, c, p in rows), since
@@ -878,7 +928,7 @@ def build_section(db: Any, instrument: Any, sections: dict[str, Any], frame: Any
             val[m.metric] = m.text_value if m.metric in ("sector", "industry") else (float(m.value) if m.value is not None else None)
     snap_vals = ((sections.get("fundamentals") or {}).get("snapshot") or {}).get("values") or {}
     sector_text = " ".join(str(x) for x in (val.get("sector"), val.get("industry"), (snap_vals.get("sector") or {}).get("value"), (snap_vals.get("industry") or {}).get("value")) if x)
-    kind = entity_kind(sector_text, is_lender(sector_text))
+    kind = entity_kind(sector_text, is_lender(sector_text), getattr(instrument, "display_name", "") or "")
     industry = val.get("industry") or (snap_vals.get("industry") or {}).get("value")
     price = None if frame is None or len(frame) == 0 else float(frame["close"].iloc[-1])
     shares = next((r["shares"] for r in reversed(annual) if r["shares"]), None)
@@ -888,9 +938,7 @@ def build_section(db: Any, instrument: Any, sections: dict[str, Any], frame: Any
         if shares is None or abs(implied - shares) / implied > 0.3:
             shares = implied                    # the current share count from market value; a stored count far from it is out of date or in other units
     snaps = list(db.scalars(select(ShareholdingSnapshot).where(ShareholdingSnapshot.instrument_id == instrument.id).order_by(ShareholdingSnapshot.captured_on)))
-    # a company with no promoter group (latest filing shows 0% promoter holding) has nothing pledged
-    pledges = [float(s.pledged_pct_of_promoter) if s.pledged_pct_of_promoter is not None else 0.0 for s in snaps
-               if s.pledged_pct_of_promoter is not None or (s.promoter_pct is not None and float(s.promoter_pct) == 0.0)]
+    pledge_now, pledges, pledge_note = pledge_state(snaps, today)
     rs = None
     fr = ((sections.get("factor_rank") or {}).get("horizons") or {}).get("positional") or {}
     for g in fr.get("groups") or []:
@@ -899,7 +947,7 @@ def build_section(db: Any, instrument: Any, sections: dict[str, Any], frame: Any
     feed = (sections.get("gates_v2") or {}).get("event_feed") or {}
     gov, gov_since = _governance(db, instrument.id, today)
     return assess(annual=annual, quarters=quarters, kind=kind, daily=frame, bench=bench, as_of=today, shares=shares,
-                  pledge_pct=pledges[-1] if pledges else None, pledge_history=pledges[-4:], governance_events=gov, governance_since=gov_since,
+                  pledge_pct=pledge_now, pledge_history=pledges[-4:], pledge_note=pledge_note, governance_events=gov, governance_since=gov_since,
                   peers=_industry_peers(db, industry, kind, instrument.id, today), rs_pct=rs,
                   results_in_sessions=_results_in_sessions(db, instrument.id, today, max(CFG.pos_results_sessions, CFG.swing_results_sessions)), event_feed_stale=bool(feed.get("stale")))
 

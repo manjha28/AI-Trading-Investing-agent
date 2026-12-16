@@ -54,7 +54,7 @@ scored = rx.category_scores(reactions)
 say(f"features ready; {len(results):,} results with a known date, {len(reactions):,} announcements with a measured move")
 
 for h in [x.strip() for x in a.horizons.split(",") if x.strip()]:
-    rows = w.labelled(feat, h)
+    rows = rx.labelled_next(feat, h)
     rows = rx.attach_results(rows, results)
     rows = rx.attach_events(rows, scored, bars[["instrument_id", "d", "close"]], rx.EVENT_LOOKBACK[h])
     rows = rx.cross_rank(rows, ["sue", "rev_yoy", "ep", "event_score"])
@@ -68,9 +68,13 @@ for h in [x.strip() for x in a.horizons.split(",") if x.strip()]:
             verdict = "baseline"
         else:
             verdict = "PASSES" if rx.passes(s, base) else "below the bar"
-        years = "  ".join(f"{y}: IC {v['ic']:+.3f} top {v['top_excess'] * 100:+.2f}%" for y, v in s["years"].items())
-        say(f"  {name:40s} IC {s['ic']}  t {s['t']}  top fifth vs median after costs {None if s['top_excess'] is None else round(s['top_excess'] * 100, 2)}%  "
-            f"top minus bottom {None if s['spread'] is None else round(s['spread'] * 100, 2)}%  [{verdict}]")
+        pct = lambda v: None if v is None else round(v * 100, 2)  # noqa: E731
+        years = "  ".join(f"{y}: IC {v['ic']:+.3f} top vs median {v['top_excess'] * 100:+.2f}%/trade, top fifth {pct(v['top_return'])}% in the year, "
+                          f"vs median {pct(v['excess_total'])}%" for y, v in s["years"].items())
+        say(f"  {name:40s} IC {s['ic']}  t {s['t']}  top fifth vs median after costs {pct(s['top_excess'])}%/trade  "
+            f"top minus bottom {pct(s['spread'])}%  turnover {None if s['turnover'] is None else round(s['turnover'] * 100)}%  "
+            f"worst fall {pct(s['drawdown'])}% (vs median {pct(s['excess_drawdown'])}%)  [{verdict}]")
         say(f"      {years}")
-say(f"\ndone. The bar: rank correlation >= {rx.PASS['min_ic']}, t >= {rx.PASS['min_t']}, positive and top fifth ahead of the median after costs in every "
-    "test year, and better than the straight-line baseline. Nothing in the app changes either way.")
+say(f"\ndone. Trades enter at the next session's close; costs {rx.COST * 100:.2f}% round trip incl. slippage. The bar: rank correlation >= "
+    f"{rx.PASS['min_ic']}, t >= {rx.PASS['min_t']}, positive and top fifth ahead of the median after costs in every test year, and better than the "
+    "straight-line baseline on rank correlation, top-fifth excess and top-minus-bottom spread. Nothing in the app changes either way.")

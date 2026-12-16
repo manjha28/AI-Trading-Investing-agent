@@ -118,3 +118,39 @@ def test_reducing_the_risk_lean_keeps_the_signal():
 def test_survivorship_counts_stocks_that_stopped_early():
     bars = pd.DataFrame({"symbol": ["A", "A", "B"], "d": pd.to_datetime([date(2026, 1, 1), date(2026, 6, 1), date(2026, 1, 1)])})
     assert rx.survivorship(bars) == {"stocks": 2, "stopped_early": 1}
+
+
+def test_a_quarters_surprise_history_never_mixes_bases_or_measures():
+    f = _fund()
+    f.loc[f.index[:6], "basis"] = "standalone"            # the first six quarters on another basis: none of them counts toward the consolidated history
+    got = rx.result_rows(f)
+    # consolidated quarters 6..11: year-ago comparisons start at quarter 10, so four prior changes are never reached inside the consolidated run
+    assert got["sue"].isna().all()
+    assert got["eps_ttm"].iloc[6:9].isna().all() and got["eps_ttm"].iloc[9:].notna().all()
+
+
+def test_trades_enter_at_the_next_sessions_close():
+    days = pd.bdate_range("2024-01-01", periods=40)
+    feat = pd.DataFrame({"symbol": "A", "d": days, "close": np.arange(100.0, 140.0), "_jump": 0})
+    for c in rx.w.RANKED:
+        feat[c] = 0.5
+    rows = rx.labelled_next(feat, "swing")
+    n = rx.w.HORIZON_DAYS["swing"]
+    first = rows.iloc[0]
+    assert first["entry_close"] == 101.0 and first["fwd_close"] == 101.0 + n and first["finish"] == days[n + 1]
+    assert first["fwd_ret"] == pytest.approx((101.0 + n) / 101.0 - 1.0)
+
+
+def test_the_bar_needs_the_money_to_beat_the_baseline_too():
+    years = {y: {"ic": 0.05, "top_excess": 0.004} for y in (2023, 2024, 2025)}
+    model = {"ic": 0.05, "t": 3.0, "top_excess": 0.004, "spread": 0.006, "years": years}
+    assert rx.passes(model, {"ic": 0.03, "top_excess": 0.003, "spread": 0.005})
+    assert not rx.passes(model, {"ic": 0.03, "top_excess": 0.005, "spread": 0.005})     # better ranking, but the baseline's top fifth earned more
+    assert not rx.passes(model, {"ic": 0.03, "top_excess": 0.003, "spread": 0.007})
+
+
+def test_scorecard_reports_turnover_and_the_worst_fall():
+    pytest.importorskip("sklearn")
+    s = rx.walk_forward(_panel(3.0), "swing", ["x_pct", "noise_pct"], "ridge")
+    assert 0.0 <= s["turnover"] <= 1.0 and s["drawdown"] is not None and s["excess_drawdown"] is not None
+    assert all(v["top_return"] is not None and v["excess_total"] is not None for v in s["years"].values())
