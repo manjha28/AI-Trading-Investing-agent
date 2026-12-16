@@ -51,12 +51,12 @@ describe('DhanStatusRow', () => {
 });
 
 describe('SlowBackendBanner', () => {
-  it('appears only while a request has been pending for more than 8 seconds', () => {
+  it('shows a loading indicator only while a request has been pending for more than 8 seconds', () => {
     render(<SlowBackendBanner />);
-    expect(screen.queryByText(/Backend is slow/)).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
     act(() => api.listeners.forEach((l) => l(2)));
-    expect(screen.getByText(/Backend is slow. Still loading 2 requests/)).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('Loading');
     act(() => api.listeners.forEach((l) => l(0)));
-    expect(screen.queryByText(/Backend is slow/)).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });

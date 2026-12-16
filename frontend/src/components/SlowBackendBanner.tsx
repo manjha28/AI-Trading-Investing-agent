@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { subscribeSlowRequests } from '../api';
-import { Banner } from './ui/kit';
 
-/** Shown while any request has been pending for more than 8 seconds: the page is not frozen, the backend is slow. */
+/** Shown while any request has been pending for more than 8 seconds: a quiet loading indicator, so the page never looks frozen. */
 export function SlowBackendBanner() {
   const [slow, setSlow] = useState(0);
   useEffect(() => subscribeSlowRequests(setSlow), []);
   if (slow === 0) return null;
-  return <Banner tone="caution">Backend is slow. Still loading {slow === 1 ? 'one request' : `${slow} requests`}; nothing is lost.</Banner>;
+  return <div className="ui-row ui-muted" role="status" aria-live="polite" aria-busy="true"><span className="ui-spinner" aria-hidden="true" /> Loading…</div>;
 }

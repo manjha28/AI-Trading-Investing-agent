@@ -24,7 +24,7 @@ function csrfToken(): string | undefined {
 
 const inFlightRequests = new Map<string, Promise<unknown>>();
 
-/** Requests that have taken longer than SLOW_AFTER_MS, so the app can say "backend is slow, still loading" instead of showing blank panels. */
+/** Requests that have taken longer than SLOW_AFTER_MS, so the app can show a loading indicator instead of blank panels. */
 export const SLOW_AFTER_MS = 8000;
 /** A read that has not answered by now is abandoned with an error, so no page can spin for ever. Writes are never cut off. */
 export const READ_TIMEOUT_MS = 30_000;

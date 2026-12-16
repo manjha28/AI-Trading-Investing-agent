@@ -237,7 +237,7 @@ export function DeltaResearchPage() {
         </div>
         {error && <p className="broker-sync-time" role="alert">{error}</p>}
         {dataError && <p className="broker-sync-time" role="alert">{dataError}</p>}
-        {!status && !error && <div className="table-empty" role="status" aria-busy="true">{slow ? 'Still loading: the backend is slow to answer. Nothing is wrong with your data. ' : 'Loading Delta research… '}{slow && <button type="button" className="secondary-button" onClick={() => setAttempt((n) => n + 1)}>Retry now</button>}</div>}
+        {!status && !error && <div className="table-empty" role="status" aria-busy="true">{'Loading Delta research… '}{slow && <button type="button" className="secondary-button" onClick={() => setAttempt((n) => n + 1)}>Retry now</button>}</div>}
         {status && <>
           <div className="metrics-row" aria-label="Public research health">
             <article className="metric"><span>Collection</span><strong>{status.enabled ? 'Enabled' : 'Disabled'}</strong></article>
