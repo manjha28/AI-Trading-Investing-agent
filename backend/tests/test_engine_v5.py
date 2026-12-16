@@ -161,3 +161,77 @@ def test_a_watch_never_shows_a_buy_like_confidence():
     res = v5.positional(_daily(drift=0.003), rs_pct=95.0, quarters=[], long_term_decision="watch", results_in_sessions=None)
     if res["decision"] == "watch":
         assert res["confidence"] <= v5.WATCH_MAX_CONFIDENCE
+
+
+# ───────────── audit fixes (owner, 17 Dec 2026) ─────────────
+def test_a_missing_other_income_is_unknown_not_zero():
+    raw = year(2025, 1000, 100)
+    raw["extra_metrics"] = {k: v for k, v in raw["extra_metrics"].items() if k != "other_income"}
+    assert v5.annual_rows([raw])[0]["ebit"] is None
+    raw["extra_metrics"]["ebit"] = {"value": "150"}
+    assert v5.annual_rows([raw])[0]["ebit"] == 150.0
+
+
+def test_debt_is_needed_in_every_one_of_the_five_years():
+    rows = good_company()
+    rows[0]["debt"] = None
+    res = v5.long_term(rows, kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])
+    assert res["decision"] == "not_assessable" and "debt" in " ".join(res["why"])
+
+
+def test_a_pledge_that_rose_to_a_significant_level_is_a_red_flag_a_small_rise_a_warning():
+    big = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=12.0, pledge_history=[8.0, 12.0], governance_events=[])
+    assert big["decision"] == "avoid" and any("pledge" in f for f in big["flags"])
+    small = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=2.0, pledge_history=[1.0, 2.0], governance_events=[])
+    assert small["decision"] != "avoid" and any("pledge" in w for w in small["warnings"])
+
+
+def test_auditor_resignations_and_sebi_orders_are_read_from_announcements():
+    items = [("Resignation of Statutory Auditors", "Change in Auditors", date(2026, 3, 1)),
+             ("Order passed by SEBI under Section 11B", "Action(s) taken or orders passed", date(2026, 5, 1)),
+             ("Order passed by GST authority; demand of Rs 2 lakh", "Action(s) taken or orders passed", date(2026, 6, 1)),
+             ("Show cause notice from SEBI; reply filed", "Action(s) initiated or orders passed", date(2026, 7, 1)),
+             ("Board meeting to consider results", "Board Meeting Intimation", date(2026, 8, 1))]
+    ev = v5.governance_events_from(items)
+    assert [e["kind"] for e in ev] == ["auditor_resignation", "regulatory_order", "regulatory_order", "regulatory_order"]
+    assert [e.get("material") for e in ev[1:]] == [True, False, False]
+    res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=ev[1:2], governance_since=date(2024, 1, 1))
+    assert res["decision"] == "avoid" and any("SEBI" in f for f in res["flags"])
+    res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=ev[2:3], governance_since=date(2024, 1, 1))
+    assert res["decision"] != "avoid" and not any("not checked" in n for n in res["notes"])
+    res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=date(2026, 9, 1))
+    assert any("checked only from" in n for n in res["notes"])
+
+
+def test_insurers_and_holding_companies_are_not_assessed_yet():
+    res = v5.long_term(good_company(), kind="insurer_or_holding", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[])
+    assert res["decision"] == "not_assessable" and "Insurers" in res["why"][0]
+
+
+def test_missing_evidence_never_lets_a_trading_horizon_say_buy():
+    for seed in range(12):
+        d = _daily(drift=0.002, seed=seed)
+        assert v5.swing(d, bench=None, long_term_decision=None, results_in_sessions=None)["decision"] not in v5.BUY      # no index trend
+        assert v5.positional(d, rs_pct=None, quarters=[], long_term_decision=None, results_in_sessions=None)["decision"] not in v5.BUY    # no strength rank
+
+
+def test_unknown_odds_block_a_positional_buy(monkeypatch):
+    monkeypatch.setattr(v5, "_odds", lambda *a, **k: (None, None))
+    q = [{"period_end": date(2025 + (m // 4), 3 * (m % 4) + 1, 28), "revenue": 100.0 * 1.05 ** m, "pat": 10.0 * 1.05 ** m} for m in range(8)]
+    for seed in range(12):
+        res = v5.positional(_daily(drift=0.003, seed=seed), rs_pct=95.0, quarters=q, long_term_decision="watch", results_in_sessions=None)
+        assert res["decision"] not in v5.BUY
+
+
+def test_swing_waits_for_results_inside_its_hold_and_positional_on_a_stale_calendar(monkeypatch):
+    monkeypatch.setattr(v5, "_odds", lambda *a, **k: (True, None))
+    for seed in range(12):
+        d = _daily(drift=0.002, seed=seed)
+        bench = d["close"] * 0 + np.linspace(100, 120, len(d))
+        assert v5.swing(d, bench=bench, long_term_decision=None, results_in_sessions=12)["decision"] not in v5.BUY
+        assert v5.positional(d, rs_pct=95.0, quarters=[], long_term_decision=None, results_in_sessions=None, event_feed_stale=True)["decision"] not in v5.BUY
+
+
+def test_v5_levels_say_how_the_entry_fills():
+    lv = v5._levels(100.0, 95.0, 2.0, 3.0, 99.0, 100.0, 99.0, trigger="a close above the high")
+    assert lv["entry_status"] == "BUY_STOP" and v5._levels(100.0, 95.0, 2.0, 3.0, 99.0, 100.0, 100.0)["entry_status"] == "ENTER_NOW"

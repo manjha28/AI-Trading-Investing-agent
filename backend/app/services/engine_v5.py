@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from statistics import median
@@ -40,6 +41,8 @@ class V5Config:
     max_annual_age_days: int = 456                 # latest annual results no older than about 15 months
     # long-term red flags and warnings
     pledge_max_pct: float = 20.0                   # pledged share of the promoter holding
+    pledge_rise_flag_pct: float = 10.0             # a pledge that rose and now stands at or above this is a red flag; a smaller rise is a warning
+    governance_years: int = 2                      # auditor resignations and regulator orders filed within this many years
     interest_cover_min: float = 2.0                # 3-year total operating profit over total interest (non-lenders)
     cfo_pat_min: float = 0.60                      # 5-year operating cash flow over 5-year profit (non-lenders)
     # long-term quality
@@ -68,7 +71,7 @@ class V5Config:
     swing_stop_atr: float = 1.5
     swing_rr: float = 2.0
     swing_volume_mult: float = 1.5
-    swing_results_sessions: int = 3
+    swing_results_sessions: int = 15               # no swing entry when results fall inside the 15-session hold
     swing_time_stop: int = 15
 
 
@@ -140,7 +143,11 @@ def annual_rows(rows: Iterable[Any]) -> list[dict[str, Any]]:
              "other_income": _f(ex.get("other_income")), "depreciation": _f(ex.get("depreciation")), "cash": _f(ex.get("cash")), "capex": _f(ex.get("capital_expenditure"))}
         if d["shares"] == 0:
             d["shares"] = None
-        d["ebit"] = None if d["pbt"] is None or d["interest"] is None else d["pbt"] + d["interest"] - (d["other_income"] or 0.0)
+        # EBIT = PBT + interest - other income, only when all three are filed (a missing other income is unknown, not zero); else the source's own EBIT
+        if d["pbt"] is not None and d["interest"] is not None and d["other_income"] is not None:
+            d["ebit"] = d["pbt"] + d["interest"] - d["other_income"]
+        else:
+            d["ebit"] = _f(ex.get("ebit"))
         d["ebitda"] = None if d["ebit"] is None or d["depreciation"] is None else d["ebit"] + d["depreciation"]
         if d["cfo"] is not None and d["capex"] is not None:
             d["fcf"] = d["cfo"] - abs(d["capex"])
@@ -384,7 +391,7 @@ LT_EXITS = ["Sell if a red flag appears: equity turns negative, the promoter ple
 
 def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, shares: float | None, as_of: date, pledge_pct: float | None = None,
               pledge_history: Sequence[float] = (), governance_events: list[dict[str, Any]] | None = None, peers: list[dict[str, float | None]] | None = None,
-              cfg: V5Config = CFG) -> dict[str, Any]:
+              governance_since: date | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
     years = last_years(annual, cfg.years)
     flags: list[str] = []
     warnings: list[str] = []
@@ -402,19 +409,26 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
         if None not in ints and None not in ebits and sum(ints) > 0 and sum(ebits) / sum(ints) < cfg.interest_cover_min:
             flags.append("Operating profit has not covered interest comfortably over the last three years.")
     for e in governance_events or []:
-        if e.get("kind") == "auditor_resignation":
+        if e.get("kind") == "auditor_resignation" and "The auditor resigned in the last two years." not in flags:
             flags.append("The auditor resigned in the last two years.")
-        elif e.get("kind") == "regulatory_order":
+        elif e.get("kind") == "regulatory_order" and e.get("material") and "SEBI passed an order against the company in the last two years." not in flags:
+            flags.append("SEBI passed an order against the company in the last two years.")
+        elif e.get("kind") == "regulatory_order" and not e.get("material") and "A regulator's order was filed in the last two years; check what it says." not in warnings:
             warnings.append("A regulator's order was filed in the last two years; check what it says.")
+    rose = len(pledge_history) >= 2 and pledge_history[-1] > 0 and pledge_history[-1] > pledge_history[-2]
+    if rose and pledge_history[-1] >= cfg.pledge_rise_flag_pct and not any("pledged" in f for f in flags):
+        flags.append("The promoters' pledge has risen and is now significant.")
     # warnings
-    if len(pledge_history) >= 2 and pledge_history[-1] > 0 and pledge_history[-1] > pledge_history[-2] and not any("pledged" in f for f in flags):
+    if rose and not any("pledge" in f for f in flags):
         warnings.append("The promoters' pledge has risen.")
     if not lender and len(years) >= 3:
         pats, cfos = [r["pat"] for r in years], [r["cfo"] for r in years]
         if None not in pats and None not in cfos and sum(pats) > 0 and sum(cfos) / sum(pats) < cfg.cfo_pat_min:
             warnings.append("Profits have not been turning into cash: operating cash flow is well below reported profit.")
-    if governance_events is None:
+    if governance_events is None or governance_since is None:
         notes.append("Auditor and regulator filings are not checked yet; this verdict does not cover them.")
+    elif (as_of - governance_since).days < 365 * cfg.governance_years:
+        notes.append(f"Auditor and regulator filings are checked only from {governance_since.strftime('%d %b %Y')}, not the full two years.")
     if pledge_pct is None:
         notes.append("Promoter pledge data is not stored for this stock.")
     sell_triggers: list[str] = list(flags)
@@ -425,9 +439,12 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
     if flags:
         return _result("avoid", flags + warnings, 85.0, exits=exits, flags=flags, warnings=warnings, notes=notes, sell_triggers=sell_triggers, quality=None, fair_value=None,
                        _internal={"quality": None})
-    # data gate
+    if kind == "insurer_or_holding":
+        return _result("not_assessable", ["Insurers and holding companies need their own measures, which are not built yet."], None, exits=exits, flags=[], warnings=warnings,
+                       notes=notes, sell_triggers=sell_triggers, quality=None, fair_value=None, _internal={"quality": None})
+    # data gate: every needed figure in every one of the five years
     need = ("revenue", "pat", "equity") + (("assets",) if lender else ("cfo", "debt"))
-    missing = [] if len(years) < cfg.years else [k for k in need if any(r[k] is None for r in years if k != "debt") or (k == "debt" and years[-1]["debt"] is None)]
+    missing = [] if len(years) < cfg.years else [k for k in need if any(r[k] is None for r in years)]
     stale = last is None or (as_of - last["period_end"]).days > cfg.max_annual_age_days
     if len(years) < cfg.years or missing or stale:
         why = (["The latest annual results are more than 15 months old."] if stale and last is not None else []) + \
@@ -484,6 +501,7 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
         low = entry * 0.95 if decision == "buy_on_trigger" else min(entry, fv["buy_below"]) * 0.9
         stop = entry * 0.75
         levels = {"status": "available", "engine": VERSION, "planned_entry": _px(entry), "entry_zone": {"low": _px(low), "high": _px(entry)}, "stop": _px(stop),
+                  "entry_status": "ENTER_NOW" if decision == "buy_now" else "WAIT_FOR_ENTRY",
                   "stop_note": "A fall this deep means re-check the business; it is a review point, not an automatic sell.",
                   "targets": [{"label": "Fair value", "price": _px(fv["base"])}, {"label": "Upper fair value", "price": _px(fv["bull"])}], "reference_close": _px(price)}
         if fv["base"] <= entry:
@@ -529,6 +547,7 @@ def _levels(entry: float, stop: float, rr: float, rr2: float, low: float, high: 
     r = entry - stop
     out = {"status": "available", "engine": VERSION, "planned_entry": _px(entry), "entry_zone": {"low": _px(low), "high": _px(high)}, "stop": _px(stop),
            "targets": [{"label": "Target 1", "price": _px(entry + rr * r)}, {"label": "Target 2", "price": _px(entry + rr2 * r)}], "reference_close": _px(price)}
+    out["entry_status"] = "BUY_STOP" if trigger else "ENTER_NOW"     # a trigger fills only when the price trades up through the entry; otherwise at the next open
     if trigger:
         out["trigger"] = trigger
     return out
@@ -565,7 +584,7 @@ POS_EXITS = ["Exit after 26 weeks if neither the target nor the stop has been re
 
 
 def positional(daily: Any, *, rs_pct: float | None, bench: Any = None, quarters: list[dict[str, Any]], long_term_decision: str | None, results_in_sessions: int | None,
-               held: bool = False, cfg: V5Config = CFG) -> dict[str, Any]:
+               held: bool = False, event_feed_stale: bool = False, cfg: V5Config = CFG) -> dict[str, Any]:
     if daily is None or len(daily) < 200:
         return _result("not_assessable", ["Needs about 40 weeks of daily prices."], None, exits=POS_EXITS)
     w = weekly(daily)
@@ -576,15 +595,8 @@ def positional(daily: Any, *, rs_pct: float | None, bench: Any = None, quarters:
     s30, s30_prev, s10, s10_prev = float(sma30.iloc[-1]), float(sma30.iloc[-5]), float(sma10.iloc[-1]), float(sma10.iloc[-4])
     trend_ok = close > s30 and s30 > s30_prev
     broken = close < s30 and s30 < s30_prev
-    if rs_pct is None and bench is not None and len(bench) >= 130 and len(daily) >= 130:
-        stock_ret = close / float(daily["close"].iloc[-127]) - 1.0
-        b = bench.loc[:daily.index[-1]]
-        bench_ret = float(b.iloc[-1]) / float(b.iloc[-127]) - 1.0 if len(b) >= 127 else None
-        rs_ok = None if bench_ret is None else stock_ret > bench_ret
-        rs_note = "Relative strength is measured against the index only (no universe rank today)."
-    else:
-        rs_ok = None if rs_pct is None else rs_pct >= cfg.pos_rs_pct
-        rs_note = None
+    # relative strength must be the stock's rank in the universe; beating the index alone is not the same test, so no rank means no positional buy
+    rs_ok = None if rs_pct is None else rs_pct >= cfg.pos_rs_pct
     qg = quarterly_growth(quarters)
     biz_ok = None if qg["comparisons"] < 4 else (qg["revenue_up"] >= 3 and qg["profit_up"] >= 3)
     lt_bad = long_term_decision in ("avoid",)
@@ -614,7 +626,7 @@ def positional(daily: Any, *, rs_pct: float | None, bench: Any = None, quarters:
             levels["timing"] = timing
     checks = {"trend": (trend_ok, 25.0), "strength": (rs_ok, 20.0), "business": (biz_ok, 20.0), "setup": (setup is not None and bool(stop_ok), 15.0), "odds": (odds_ok, 20.0)}
     conf = _checks_confidence(checks)
-    notes = [n for n in (rs_note,) if n]
+    notes: list[str] = []
     if biz_ok is None:
         notes.append("Quarterly results for the last two years are not all stored, so sales and profit growth could not be checked.")
     held_exit = held and broken
@@ -637,10 +649,16 @@ def positional(daily: Any, *, rs_pct: float | None, bench: Any = None, quarters:
         why.append("The stop would be too far below the entry for a sensible position.")
     if odds_ok is False:
         why.append("This stock's own history does not favour these levels.")
+    elif odds_ok is None and setup is not None and stop_ok:
+        why.append("Too little history to check whether these levels have worked for this stock.")
+    if rs_ok is None:
+        why.append("The stock's relative strength rank is not available today, so strength could not be checked.")
     if why or biz_ok is None:
         return _result("watch", why or ["Sales and profit growth could not be checked."], conf, exits=POS_EXITS, notes=notes)
     if results_in_sessions is not None and results_in_sessions <= cfg.pos_results_sessions:
         return _result("watch", ["Results are due within two weeks; wait until they are out."], conf, exits=POS_EXITS, notes=notes)
+    if event_feed_stale:
+        return _result("watch", ["The results calendar has not updated recently, so a results date cannot be ruled out."], conf, exits=POS_EXITS, notes=notes)
     good = {"breakout": "The price has broken out of a tight base.", "near_breakout": "A tight base is forming; buy only on a weekly close above it.",
             "pullback": "The price has pulled back to a rising 10-week average and held."}[setup]
     decision = "buy_on_trigger" if setup == "near_breakout" else "buy_now"
@@ -704,6 +722,8 @@ def swing(daily: Any, *, bench: Any, long_term_decision: str | None, results_in_
         why.append("The price is not above a rising 50-day average.")
     if market_ok is False:
         why.append("The market is below its 200-day average, so swing entries are paused.")
+    elif market_ok is None:
+        why.append("The market's trend could not be checked, so swing entries are paused.")
     if setup is None:
         why.append("No pullback to the 20-day average or breakout on volume right now.")
     elif not stop_ok:
@@ -715,7 +735,7 @@ def swing(daily: Any, *, bench: Any, long_term_decision: str | None, results_in_
     if why:
         return _result("watch", why, conf, exits=SWING_EXITS, notes=notes)
     if results_in_sessions is not None and results_in_sessions <= cfg.swing_results_sessions:
-        return _result("watch", ["Results are due within a few sessions; wait until they are out."], conf, exits=SWING_EXITS, notes=notes)
+        return _result("watch", ["Results are due within the next three weeks, inside a swing trade's hold; wait until they are out."], conf, exits=SWING_EXITS, notes=notes)
     if event_feed_stale:
         return _result("watch", ["The results calendar has not updated recently, so a results date cannot be ruled out."], conf, exits=SWING_EXITS, notes=notes)
     good = {"breakout": "The price broke above its 20-day high on strong volume.", "pullback": "The price pulled back to a rising 20-day average and held.",
@@ -735,16 +755,17 @@ def headline(horizons: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
 def assess(*, annual: list[dict[str, Any]], quarters: list[dict[str, Any]], kind: str, daily: Any, bench: Any, as_of: date, shares: float | None,
            pledge_pct: float | None = None, pledge_history: Sequence[float] = (), governance_events: list[dict[str, Any]] | None = None,
            peers: list[dict[str, float | None]] | None = None, rs_pct: float | None = None, results_in_sessions: int | None = None,
-           event_feed_stale: bool = False, held: bool = False, cfg: V5Config = CFG) -> dict[str, Any]:
+           event_feed_stale: bool = False, held: bool = False, governance_since: date | None = None, cfg: V5Config = CFG) -> dict[str, Any]:
     price = None if daily is None or len(daily) == 0 else float(daily["close"].iloc[-1])
     lt = long_term(annual, kind=kind, price=price, shares=shares, as_of=as_of, pledge_pct=pledge_pct, pledge_history=pledge_history,
-                   governance_events=governance_events, peers=peers, cfg=cfg)
+                   governance_events=governance_events, peers=peers, governance_since=governance_since, cfg=cfg)
     if held and lt["decision"] == "avoid":
         lt.update(decision="review_exit", label=LABELS["review_exit"])
     if held and lt.get("sell_triggers") and lt["decision"] not in ("not_assessable",):
         lt.update(decision="review_exit", label=LABELS["review_exit"], why=(lt.get("sell_triggers") or [])[:2] + lt["why"][:2])
     lt_dec = "avoid" if lt.get("flags") or (lt["decision"] in ("avoid", "review_exit") and lt.get("quality") == "Weak") else lt["decision"]
-    pos = positional(daily, rs_pct=rs_pct, bench=bench, quarters=quarters, long_term_decision=lt_dec, results_in_sessions=results_in_sessions, held=held, cfg=cfg)
+    pos = positional(daily, rs_pct=rs_pct, bench=bench, quarters=quarters, long_term_decision=lt_dec, results_in_sessions=results_in_sessions, held=held,
+                     event_feed_stale=event_feed_stale, cfg=cfg)
     sw = swing(daily, bench=bench, long_term_decision=lt_dec, results_in_sessions=results_in_sessions, event_feed_stale=event_feed_stale, held=held, cfg=cfg)
     hz = {"swing": sw, "positional": pos, "long_term": lt}
     return {"version": VERSION, "as_of": as_of.isoformat(), "horizons": hz, "headline": headline(hz)}
@@ -773,7 +794,7 @@ def _industry_peers(db: Any, industry: str | None, kind: str, exclude: Any, toda
         out = []
         for iid, rows in by.items():
             yrs = last_years(annual_rows(rows), cfg.years)
-            if len(yrs) >= 3 and (today - yrs[-1]["period_end"]).days <= cfg.max_annual_age_days:
+            if len(yrs) >= cfg.years and (today - yrs[-1]["period_end"]).days <= cfg.max_annual_age_days:     # five-year peers only, like the stock itself
                 out.append({"_id": iid, **quality_metrics(yrs, kind)})
         if len(_PEER_CACHE) > 512:
             _PEER_CACHE.clear()
@@ -798,6 +819,46 @@ def _results_in_sessions(db: Any, instrument_id: Any, today: date, window: int) 
                 if n <= window and (best is None or n < best):
                     best = n
     return best
+
+
+_AUDITOR_RESIGNED = re.compile(r"resignation of (the )?(statutory |joint statutory )?auditors?|auditors?('s)? resignation|auditors? (has |have )?resigned", re.I)
+_REG_ORDER = re.compile(r"orders? passed|action\(s\) (taken|initiated)|adjudication order|final order|interim order|penalty|debar|restrain|prohibit|impound", re.I)
+_GOV_SINCE: dict[date, date | None] = {}
+
+
+def governance_events_from(items: Iterable[tuple[str, str | None, date]]) -> list[dict[str, Any]]:
+    """Auditor resignations and regulator orders from NSE announcements [(headline, category, date)]. An order is material only when SEBI passed it (not a show cause
+    notice); other regulators' orders (tax, GST and the like) are warnings."""
+    out = []
+    for headline, category, on in items:
+        text = f"{headline or ''} {category or ''}"
+        if _AUDITOR_RESIGNED.search(text):
+            out.append({"kind": "auditor_resignation", "on": on})
+        elif _REG_ORDER.search(text):
+            low = text.casefold()
+            material = ("sebi" in low or "securities and exchange board" in low) and "show cause" not in low
+            out.append({"kind": "regulatory_order", "on": on, "material": material})
+    return out
+
+
+def _governance(db: Any, instrument_id: Any, today: date, cfg: V5Config = CFG) -> tuple[list[dict[str, Any]] | None, date | None]:
+    """Governance events from the stored NSE announcements in the last two years, and the date the stored announcements start (None: none stored)."""
+    from datetime import datetime, time, timezone
+
+    from sqlalchemy import func, select
+
+    from app.models import NewsItem
+    if today not in _GOV_SINCE:
+        first = db.scalar(select(func.min(NewsItem.published_at)).where(NewsItem.source == "nse"))
+        _GOV_SINCE.clear()
+        _GOV_SINCE[today] = None if first is None else first.date()
+    since = _GOV_SINCE[today]
+    if since is None:
+        return None, None
+    start = datetime.combine(today - timedelta(days=365 * cfg.governance_years), time.min, tzinfo=timezone.utc)
+    rows = db.execute(select(NewsItem.headline, NewsItem.category, NewsItem.published_at).where(
+        NewsItem.instrument_id == instrument_id, NewsItem.source == "nse", NewsItem.published_at >= start)).all()
+    return governance_events_from((h, c, p.date()) for h, c, p in rows), since
 
 
 def build_section(db: Any, instrument: Any, sections: dict[str, Any], frame: Any, bench: Any, today: date) -> dict[str, Any]:
@@ -833,10 +894,11 @@ def build_section(db: Any, instrument: Any, sections: dict[str, Any], frame: Any
         if g.get("key") == "relative_strength" and g.get("percentile") is not None:
             rs = float(g["percentile"])
     feed = (sections.get("gates_v2") or {}).get("event_feed") or {}
+    gov, gov_since = _governance(db, instrument.id, today)
     return assess(annual=annual, quarters=quarters, kind=kind, daily=frame, bench=bench, as_of=today, shares=shares,
-                  pledge_pct=pledges[-1] if pledges else None, pledge_history=pledges[-4:], governance_events=None,
+                  pledge_pct=pledges[-1] if pledges else None, pledge_history=pledges[-4:], governance_events=gov, governance_since=gov_since,
                   peers=_industry_peers(db, industry, kind, instrument.id, today), rs_pct=rs,
-                  results_in_sessions=_results_in_sessions(db, instrument.id, today, CFG.pos_results_sessions), event_feed_stale=bool(feed.get("stale")))
+                  results_in_sessions=_results_in_sessions(db, instrument.id, today, max(CFG.pos_results_sessions, CFG.swing_results_sessions)), event_feed_stale=bool(feed.get("stale")))
 
 
 def public(section: dict[str, Any] | None) -> dict[str, Any] | None:

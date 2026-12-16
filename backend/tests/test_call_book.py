@@ -169,7 +169,9 @@ def test_event_veto_only_adds_a_note(world):
     assert call.status == "waiting" and call.notes[-1]["kind"] == "event"
 
 
-def test_history_is_rebuilt_once_from_stored_buy_verdicts(world):
+def test_history_is_rebuilt_once_from_stored_buy_verdicts(world, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "verdict_engine", "v4")                     # under V5 no record is rebuilt from the old verdicts
     w = world
     for k in range(3):                                                         # the same buy three nights running is one call, not three
         w.db.add(StockVerdict(instrument_id=w.inst.id, user_id=w.user.id, as_of=CALL_DAY + timedelta(days=k), computed_at=NOW, horizon="swing", verdict="buy_on_trigger", lens={},
@@ -234,3 +236,68 @@ def test_flip_rate_from_stored_nightly_verdicts(world):
                               reasons={}, model_version="test"))
     w.db.commit()
     assert cal.flip_stats(w.db, w.user.id)["swing"] == {"new_buys": 2, "flipped_within": 3, "flipped": 1, "flip_pct": 50.0}
+
+
+# ───────────── V5 calls follow V5's own exits (owner, 17 Dec 2026) ─────────────
+def test_a_breakout_trigger_fills_only_when_price_trades_through_the_entry():
+    r = cb.play("BUY_STOP", 100, 95, 110, None, *bars([(97, 99, 96, 98), (99, 101, 98, 100)]), SWING)
+    assert (r["status"], r["k_in"], r["entry"]) == ("open", 1, 100)
+    r = cb.play("BUY_STOP", 100, 95, 110, None, *bars([(102, 103, 101, 102)]), SWING)
+    assert r["entry"] == 102                                                 # a gap above the trigger fills at the open
+
+
+def test_v5_positional_trails_after_booking_and_exits_on_a_weekly_close_below_trend():
+    rows = [(100, 101, 99, 100), (101, 111, 100, 109), (108, 109, 104, 105)]
+    trail = [float("nan"), 90.0, 105.5]                                      # the average known before each bar opens
+    r = cb.play("ENTER_NOW", 100, 95, 110, 130, *bars(rows), POS, trail=trail)
+    assert (r["status"], r["exit"]) == ("booked_exit", 105.5)               # booked at 110, then the trail stopped the rest out
+    r = cb.play("ENTER_NOW", 100, 95, 110, 130, *bars(rows[:1] + [(100, 102, 99, 98)]), POS, trend_exit=[False, True])
+    assert (r["status"], r["exit"]) == ("exit_early", 98)
+
+
+def test_v5_lifecycle_overrides_the_calibrated_settings():
+    v5 = {**TEST_LEVELS, "engine": "engine-v5-0.1.0"}
+    assert cb.cfg_for(v5, "positional", POS)["hold"] == 130 and cb.cfg_for(v5, "swing", SWING)["hold"] == 15
+    assert cb.cfg_for(TEST_LEVELS, "positional", POS) == POS
+
+
+def test_weekly_trend_exit_marks_only_completed_weeks_below_the_average():
+    days = pd.bdate_range("2026-01-05", periods=200)
+    closes = [100.0 + k * 0.5 for k in range(190)] + [60.0] * 10           # a long rise, then two weeks far below the 30-week average
+    frame = pd.DataFrame({"close": closes}, index=days)
+    _, trend = cb.exit_series(frame, days, {"trend_weeks": 30})
+    marked = [d for d, t in zip(days, trend) if t]
+    assert marked and all(d.weekday() == 4 for d in marked) and marked[0] >= days[190]
+
+
+def test_long_term_v5_buys_are_not_locked(world):
+    w = world
+    r = row(w)
+    r["levels"] = {"long_term": {**TEST_LEVELS, "engine": "engine-v5-0.1.0"}}
+    r.pop("stock_verdicts")
+    r["engine"] = {"horizons": {"long_term": {"decision": "buy_now"}}}
+    cb.lock_rows(w.db, w.user.id, [r], NOW)
+    assert list(w.db.scalars(select(StockCall))) == []
+
+
+def test_history_is_not_rebuilt_from_old_verdicts_under_v5(world):
+    w = world
+    w.db.add(StockVerdict(instrument_id=w.inst.id, user_id=w.user.id, as_of=CALL_DAY, computed_at=NOW, horizon="swing", verdict="buy_on_trigger", lens={},
+                          reasons={"reasons": ["x"], "veto": None, "levels": TEST_LEVELS}, model_version="test"))
+    w.db.commit()
+    assert cb.backfill_from_verdicts(w.db, w.user.id, NOW) == 0
+
+
+def test_a_v5_call_ends_early_when_v5_turns_to_avoid(world):
+    from app.models import InstrumentResearchBrief
+    w = world
+    lv = {**TEST_LEVELS, "engine": "engine-v5-0.1.0", "entry_status": "ENTER_NOW"}
+    w.frames["rows"] = [(100, 101, 99, 100), (100, 102, 99, 101)]
+    call = cb.open_call(w.db, w.user.id, w.inst.id, "positional", lv, "buy_now", CALL_DAY, NOW, cb.DEFAULTS["positional"])
+    cb.apply_play(call, cb._frame(w.db, w.inst.id, NOW), cb.DEFAULTS["positional"], NOW)
+    assert call.status == "open"
+    w.db.add(InstrumentResearchBrief(run_id=uuid4(), instrument_id=w.inst.id, renderer="template", data_quality=[], created_at=NOW,
+                                     sections={"engine_v5": {"horizons": {"positional": {"decision": "avoid", "why": ["The price is below a falling 30-week average."]}}}}))
+    w.db.commit()
+    assert cb.review(w.db, call, cb.DEFAULTS["positional"], NOW) == "exit_early"
+    assert "30-week" in call.notes[-1]["text"]

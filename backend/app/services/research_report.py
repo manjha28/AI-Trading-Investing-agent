@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.models import Instrument, Portfolio
 from app.research_daily import user_universe
-from app.services import engine_v4, research_alerts, research_confidence, research_pipeline
+from app.services import decision_log, engine_v4, research_alerts, research_confidence, research_pipeline
 from app.services.research_levels import PARAMS
 
 logger = logging.getLogger(__name__)
@@ -398,6 +398,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
     if missing:
         universe = universe + list(db.scalars(select(Instrument).where(Instrument.id.in_(list(missing)))))
         last_closes.update(last_close_dates(db, list(missing)))
+    log_items: list[dict[str, Any]] = []
     for instrument in universe:
         latest = research_pipeline.latest_brief(db, user_id, instrument.id)
         row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name, "venue": instrument.venue, "wider_market": instrument.id not in base_ids,
@@ -481,6 +482,8 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             row.pop("stock_verdicts", None)
             head = v5["engine"].get("headline") or {}
             row["confidence"] = {"score": head.get("confidence"), "band": head.get("band"), "kind": "engine_v5"} if head.get("confidence") is not None else None
+        if not stale and not stale_close and research_close is not None:      # the decision log: what every engine said on this session, written once
+            log_items.extend(decision_log.items_for(instrument.id, research_close, sections, eng_v3.get(instrument.id) or {}, row["engine_v4"] if v5 is not None else row["engine"]))
         # The engine (V5, or V4 for a brief without V5) is the single user-facing verdict. Earlier versions remain stored and continue running as background evidence.
         if row["held"] and row["bucket"] == "not_enough_data" and v5 is None:
             row["bucket"], row["action"] = "hold", "In your portfolio: the latest research does not have enough evidence for a new verdict."
@@ -514,6 +517,7 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
             if best:
                 row["confidence"]["win_confidence"] = best
         rows.append(row)
+    decision_log.record(db, user_id, log_items, now)
     try:
         tracked = call_book.lock_rows(db, user_id, rows, now)
     except Exception as exc:  # noqa: BLE001 - the report never fails for the calls list

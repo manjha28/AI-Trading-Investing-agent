@@ -39,6 +39,10 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "positional": {"entry_window": 10, "hold": 60, "part_book": True, "cool_after_loss": 10, "cool_after_win": 0, "refresh_days": 5},
     "long_term": {"entry_window": 20, "hold": 250, "part_book": True, "cool_after_loss": 20, "cool_after_win": 0, "refresh_days": 5},
 }
+# V5 calls follow V5's own exits (owner, 17 Dec 2026), whatever the calibrated settings say: swing 15 sessions; positional 26 weeks, half booked at the first target with the
+# stop moved to the entry, the rest trailed under the 10-week (50-session) average, and an exit on a weekly close below the 30-week average. Long-term V5 calls are not
+# opened: long-term runs forward only, recorded in the decision log, until it has a record of its own.
+V5_LIFECYCLE: dict[str, dict[str, Any]] = {"swing": {"hold": 15, "part_book": False}, "positional": {"hold": 130, "part_book": True, "trail_sessions": 50, "trend_weeks": 30}}
 ADD_NOTE_GAP_DAYS = 28
 UPDATE_EVERY = timedelta(minutes=10)
 _LAST_UPDATE: dict[str, datetime] = {}
@@ -59,6 +63,15 @@ def _sessions_after(start: date, n: int) -> date:
     return after(start, n)
 
 
+def is_v5(levels: dict[str, Any] | None) -> bool:
+    return str((levels or {}).get("engine") or "").startswith("engine-v5")
+
+
+def cfg_for(levels: dict[str, Any] | None, horizon: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    """The lifecycle a call follows: V5 calls take V5's own exits on top of the horizon's settings."""
+    return {**cfg, **V5_LIFECYCLE.get(horizon, {})} if is_v5(levels) else cfg
+
+
 def load_settings(db: Any) -> dict[str, dict[str, Any]]:
     out = {h: dict(v) for h, v in DEFAULTS.items()}
     try:
@@ -72,13 +85,21 @@ def load_settings(db: Any) -> dict[str, dict[str, Any]]:
 
 
 # ───────────── the lifecycle on daily bars (pure; the calibration replays the same function) ─────────────
-def play(entry_status: str, planned: float, stop: float, t1: float, t2: float | None, o: Any, h: Any, lo: Any, c: Any, cfg: dict[str, Any]) -> dict[str, Any]:
-    """One locked call on the completed daily bars after the call session (index 0 = next session). Returns the status and, when traded, the indexes and prices."""
+def play(entry_status: str, planned: float, stop: float, t1: float, t2: float | None, o: Any, h: Any, lo: Any, c: Any, cfg: dict[str, Any],
+         trail: Any = None, trend_exit: Any = None) -> dict[str, Any]:
+    """One locked call on the completed daily bars after the call session (index 0 = next session). Returns the status and, when traded, the indexes and prices.
+    trail[k]: a level known before bar k opens (an average of earlier closes); once part is booked the stop follows it up. trend_exit[k]: bar k closes a week below
+    the trend average, so the call ends at that close. Both optional (V5 positional calls)."""
     n, window, hold = len(o), int(cfg["entry_window"]), int(cfg["hold"])
     k_in, entry = None, None
     if entry_status == "ENTER_NOW":
         if n:
             k_in, entry = 0, float(o[0])
+    elif entry_status == "BUY_STOP":                                      # a breakout trigger: fills only when the price trades up through the entry
+        for k in range(min(window, n)):
+            if float(h[k]) >= planned:
+                k_in, entry = k, max(planned, float(o[k]))
+                break
     else:
         for k in range(min(window, n)):
             if float(lo[k]) <= planned:
@@ -93,6 +114,8 @@ def play(entry_status: str, planned: float, stop: float, t1: float, t2: float | 
     limit_bar = entry_status != "ENTER_NOW"
     last = k_in + hold
     for k in range(k_in, min(last, n - 1) + 1):
+        if booked_k is not None and trail is not None and k < len(trail) and trail[k] == trail[k]:      # NaN-safe: no average yet, no trail
+            stop_now = max(stop_now, float(trail[k]))
         if float(lo[k]) <= stop_now:
             px = min(float(o[k]), stop_now)
             if booked_k is not None:
@@ -109,6 +132,11 @@ def play(entry_status: str, planned: float, stop: float, t1: float, t2: float | 
             continue
         if booked_k is not None and t2 is not None and float(h[k]) >= t2:
             return {"status": "target_hit", "entry": entry, "k_in": k_in, "k_book": booked_k, "k_out": k, "exit": t2, "book_price": t1}
+        if trend_exit is not None and k < len(trend_exit) and bool(trend_exit[k]):
+            out = {"status": "exit_early", "entry": entry, "k_in": k_in, "k_out": k, "exit": float(c[k]), "trend": True}
+            if booked_k is not None:
+                out.update(k_book=booked_k, book_price=t1)
+            return out
     if last <= n - 1:
         out = {"status": "time_up", "entry": entry, "k_in": k_in, "k_out": last, "exit": float(c[last])}
         if booked_k is not None:
@@ -183,6 +211,27 @@ def _frame(db: Any, instrument_id: Any, now: datetime) -> Any:
     return None if f is None else gates_v2.drop_forming_bar(f, now)
 
 
+def exit_series(frame: Any, index: Any, cfg: dict[str, Any]) -> tuple[Any, Any]:
+    """For the bars in ``index``: the trailing average known before each bar opens, and whether each bar closes a completed week below the trend average."""
+    if frame is None or not len(index) or not (cfg.get("trail_sessions") or cfg.get("trend_weeks")):
+        return None, None
+    c = frame["close"].astype(float)
+    trail = None
+    if cfg.get("trail_sessions"):
+        trail = c.rolling(int(cfg["trail_sessions"])).mean().shift(1).reindex(index).to_numpy()
+    trend = None
+    if cfg.get("trend_weeks"):
+        idx = c.index.tz_localize(None) if getattr(c.index, "tz", None) is not None else c.index
+        weeks = c.groupby(idx.to_period("W-FRI"))
+        last_day = weeks.apply(lambda s: s.index[-1])
+        wclose = weeks.last()
+        avg = wclose.rolling(int(cfg["trend_weeks"])).mean()
+        done = [p for p in wclose.index if p != wclose.index[-1] or c.index[-1].weekday() == 4]      # the latest week counts once it has its Friday close
+        below = {last_day[p]: True for p in done if avg[p] == avg[p] and wclose[p] < avg[p]}
+        trend = [bool(below.get(ts, False)) for ts in index]
+    return trail, trend
+
+
 def apply_play(call: Any, frame: Any, cfg: dict[str, Any], now: datetime) -> str | None:
     """Re-play one call on its bars; updates the row. Returns the new status when it changed."""
     import pandas as pd
@@ -190,8 +239,11 @@ def apply_play(call: Any, frame: Any, cfg: dict[str, Any], now: datetime) -> str
         return None
     after = frame.loc[frame.index > pd.Timestamp(call.called_on)]
     lv = call.levels or {}
+    cfg = cfg_for(lv, call.horizon, cfg)
+    trail, trend = exit_series(frame, after.index, cfg)
     r = play(str(lv.get("entry_status") or "WAIT_FOR_ENTRY"), float(call.planned_entry), float(call.stop), float(call.target1),
-             None if call.target2 is None else float(call.target2), after["open"].to_numpy(), after["high"].to_numpy(), after["low"].to_numpy(), after["close"].to_numpy(), cfg)
+             None if call.target2 is None else float(call.target2), after["open"].to_numpy(), after["high"].to_numpy(), after["low"].to_numpy(), after["close"].to_numpy(), cfg,
+             trail=trail, trend_exit=trend)
     before = call.status
     call.status = r["status"]
     idx = after.index
@@ -213,6 +265,8 @@ def apply_play(call: Any, frame: Any, cfg: dict[str, Any], now: datetime) -> str
         call.cool_until = _sessions_after(call.exit_on or call.called_on, int(rest)) if rest else None
     elif call.entry_price is not None and call.last_price is not None:
         call.return_pct = Decimal(str(round(100 * (float(call.last_price) / float(call.entry_price) - 1), 4)))
+    if r.get("trend") and before != call.status and call.exit_on is not None:
+        _note(call, call.exit_on, "exit", f"Ended on {call.exit_on.strftime('%d %b')}: the week closed below the 30-week average, so the positional trend has broken.")
     if call.status == "book_profit" and before != "book_profit" and call.booked_on is not None:
         _note(call, call.booked_on, "reduce", f"First target {call.target1:.2f} reached: book part of the position and move the stop to the entry price {call.entry_price:.2f}.")
     call.updated_at = now
@@ -246,7 +300,7 @@ def _close_now(call: Any, status: str, on: date, cfg: dict[str, Any], now: datet
     call.updated_at = now
 
 
-VERDICT_TEXT = {"watch": "Watch", "not_now": "Not now", "avoid": "Avoid"}
+VERDICT_TEXT = {"watch": "Watch", "not_now": "Not now", "avoid": "Avoid", "not_assessable": "Not enough data"}
 
 
 def review(db: Any, call: Any, cfg: dict[str, Any], now: datetime) -> str | None:
@@ -255,6 +309,8 @@ def review(db: Any, call: Any, cfg: dict[str, Any], now: datetime) -> str | None
     from app.models.stock_verdict import StockVerdict
     if call.status not in ACTIVE:
         return None
+    if is_v5(call.levels):
+        return review_v5(db, call, cfg, now)
     v = db.scalar(select(StockVerdict).where(StockVerdict.user_id == call.user_id, StockVerdict.instrument_id == call.instrument_id, StockVerdict.horizon == call.horizon,
                                              StockVerdict.as_of > call.called_on).order_by(StockVerdict.as_of.desc()).limit(1))
     if v is None:
@@ -281,6 +337,29 @@ def review(db: Any, call: Any, cfg: dict[str, Any], now: datetime) -> str | None
     return None
 
 
+def review_v5(db: Any, call: Any, cfg: dict[str, Any], now: datetime) -> str | None:
+    """A V5 call against the newest V5 view of its stock and horizon (from the latest research brief after the call): Avoid or Review holding ends it (a red flag,
+    a broken trend, a long-term red flag behind a trade); Watch adds a dated note and the call keeps its stop."""
+    from app.models import InstrumentResearchBrief
+    after = datetime.combine(call.called_on + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    brief = db.scalar(select(InstrumentResearchBrief).where(InstrumentResearchBrief.instrument_id == call.instrument_id, InstrumentResearchBrief.created_at >= after)
+                      .order_by(InstrumentResearchBrief.created_at.desc()).limit(1))
+    hv = ((((brief.sections or {}).get("engine_v5") or {}).get("horizons") or {}).get(call.horizon) or {}) if brief is not None else {}
+    decision = hv.get("decision")
+    if not decision:
+        return None
+    on = brief.created_at.astimezone(ZoneInfo("Asia/Kolkata")).date()
+    reason = str((hv.get("why") or [""])[0])[:160]
+    if decision in ("avoid", "review_exit"):
+        _note(call, on, "exit", f"Ended early on {on.strftime('%d %b')}: {reason}")
+        _close_now(call, "exit_early", call.last_price_on or on, cfg, now)
+        return str(call.status)
+    if decision not in BUY:
+        _note(call, on, "review", f"Our latest check ({on.strftime('%d %b')}) rates it {VERDICT_TEXT.get(decision, decision.replace('_', ' ').title())}: {reason} "
+                                  "The call stands with its stop.")
+    return None
+
+
 def update(db: Any, user_id: Any, now: datetime | None = None, *, with_review: bool = False) -> dict[str, int]:
     """Follow every active call on the stored daily bars (and, nightly, review it against the newest verdict). Idempotent; never raises."""
     from app.models.stock_call import StockCall
@@ -292,7 +371,7 @@ def update(db: Any, user_id: Any, now: datetime | None = None, *, with_review: b
             try:
                 changed = apply_play(call, _frame(db, call.instrument_id, now), cfg[call.horizon], now)
                 if with_review and call.status in ACTIVE:
-                    changed = review(db, call, cfg[call.horizon], now) or changed
+                    changed = review(db, call, cfg_for(call.levels, call.horizon, cfg[call.horizon]), now) or changed
                 if changed:
                     out[changed] += 1
             except Exception as exc:  # noqa: BLE001 - one call never stops the rest
@@ -365,6 +444,9 @@ def backfill_from_verdicts(db: Any, user_id: Any, now: datetime | None = None, *
     from app.models.stock_call import StockCall
     from app.models.stock_verdict import StockVerdict
     now = now or datetime.now(timezone.utc)
+    from app.config import settings
+    if settings.verdict_engine == "v5":
+        return 0                                                          # the old nightly verdicts are not V5's calls: no record is rebuilt from them
     try:
         if db.scalar(select(StockCall.id).where(StockCall.user_id == user_id).limit(1)) is not None:
             return 0
@@ -531,6 +613,8 @@ def _row_buy_horizons(row: dict[str, Any]) -> dict[str, str]:
     out = {}
     for h, lv in (row.get("levels") or {}).items():
         if h in HORIZONS and isinstance(lv, dict):
+            if h == "long_term" and is_v5(lv):
+                continue                                                  # long-term V5 runs forward only (decision log), no locked call yet
             v = verdicts.get(h) or (engine.get(h) or {}).get("decision")
             if v in BUY:
                 out[h] = v
