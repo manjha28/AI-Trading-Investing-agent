@@ -71,7 +71,12 @@ function StatementsTable({ brief }: { brief: Brief }) {
         {STATEMENT_ROWS.map(([key, label, money]) => <tr key={key}><th scope="row">{label}</th>{periods.map((p) => {
           const raw = p.values[key]?.value ?? null;
           if (key === 'shares_outstanding' && raw !== null && Number(raw) === 0) return <td key={p.period_end}>—</td>;
-          return <td key={p.period_end} title={raw === null ? undefined : `Stored value: ${raw}${p.values[key]?.source ? ` · filled from ${p.values[key]?.source}${p.values[key]?.basis ? ` (${p.values[key]?.basis})` : ''}${p.values[key]?.derived ? ', derived' : ''}` : ''}`}>{money ? formatMoney(raw, p.currency) : num(raw, 2)}</td>;
+          const field = p.values[key];
+          const title = raw === null ? undefined : `Stored value: ${raw}${field?.source ? ` · source: ${field.source}${field.basis ? ` (${field.basis})` : ''}${field.derived ? ', derived' : ''}` : ''}`;
+          return <td key={p.period_end} title={title}>
+            {money ? formatMoney(raw, p.currency) : num(raw, 2)}
+            {field?.source_url && <a className="rt-source-link" href={field.source_url} target="_blank" rel="noreferrer noopener" aria-label={`Open ${field.source ?? 'financial'} source for ${label}, ${p.period_end}`}>Source</a>}
+          </td>;
         })}</tr>)}
         <tr className="rt-subhead"><th colSpan={periods.length + 1}>Year-on-year growth</th></tr>
         {(['revenue', 'net_income', 'eps', 'free_cash_flow'] as const).map((key) => <tr key={`g-${key}`}><th scope="row">{words(key)}</th>{periods.map((p) => {
@@ -466,7 +471,7 @@ export function ResearchBriefView({ brief, instrument, sentimentSummary = null, 
           <h4>Cash-flow quality review</h4>
           {brief.sections.financial_forensics?.status === 'available' ? <>
             {brief.sections.financial_forensics.cash_conversion && <p className="rt-note">Cash from operations against reported profit: <b>{num(brief.sections.financial_forensics.cash_conversion.value, 2)}×</b> across {brief.sections.financial_forensics.cash_conversion.periods.join(', ')}.</p>}
-            {brief.sections.financial_forensics.findings.length ? <ul className="rt-list">{brief.sections.financial_forensics.findings.map((finding, index) => <li key={`${finding.code}-${finding.period_end}-${index}`}><span className="rt-pill rt-q-conflicting">Review</span> {finding.message} <small>{finding.period_end}</small></li>)}</ul> : <p className="rt-note">No cash-flow review indicator was triggered in the available periods.</p>}
+            {brief.sections.financial_forensics.findings.length ? <ul className="rt-list">{brief.sections.financial_forensics.findings.map((finding, index) => <li key={`${finding.code}-${finding.period_end}-${index}`}><span className="rt-pill rt-q-conflicting">Review</span> {finding.message} <small>{finding.period_end}</small>{finding.evidence.filter((item) => item.source_url).map((item, evidenceIndex) => <a className="rt-source-link" key={`${item.field_path}-${evidenceIndex}`} href={item.source_url} target="_blank" rel="noreferrer noopener">View filing</a>)}</li>)}</ul> : <p className="rt-note">No cash-flow review indicator was triggered in the available periods.</p>}
             {brief.sections.financial_forensics.limitations?.map((item) => <small className="rt-note" key={item}>{item}</small>)}
           </> : <p className="rt-note">{brief.sections.financial_forensics?.reason ?? 'Cash-flow quality review is unavailable in this report.'}</p>}
           <small className="rt-note">These checks identify questions for review; they do not establish fraud or misconduct.</small>

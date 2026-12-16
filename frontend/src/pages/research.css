@@ -129,6 +129,7 @@
 .rt-table th, .rt-table td { padding: 4px 8px; border-bottom:1px solid var(--rt-border); text-align: left; vertical-align: middle; }
 .rt-fin th, .rt-fin td { text-align: right; white-space: nowrap; } .rt-fin th:first-child { text-align: left; position: sticky; left: 0; background:var(--rt-panel); }
 .rt-table thead th { color:var(--rt-muted); font-weight: 500; }
+.rt-source-link { display: inline-block; margin-left: 6px; font-size: 10px; white-space: nowrap; }
 .rt-subhead th { text-align: left !important; color:var(--rt-muted); background:var(--rt-raised); }
 .rt-stale { color:var(--rt-bad); }
 .rt-spark { width: 100%; height: 120px; background:var(--rt-raised); border-radius: 6px; }

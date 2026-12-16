@@ -85,6 +85,17 @@ describe('ResearchBriefView', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
     expect(screen.getByText(/No annual periods are stored/)).toBeInTheDocument();
   });
+
+  it('makes stored official statement evidence reachable from each sourced financial value', () => {
+    const b = brief(assessment());
+    b.sections.fundamentals.periods = [{
+      period_type: 'annual', period_end: '2025-03-31', currency: 'INR', source: 'nse_results', fetched_at: '2025-05-01T00:00:00Z', stale: false,
+      values: { revenue: { value: '1000000000', field_path: 'instrument_fundamentals.revenue', source: 'nse_results', source_url: 'https://nsearchives.nseindia.com/corporate/result.pdf', basis: 'consolidated' } },
+    }];
+    render(<ResearchBriefView brief={b} instrument={null} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
+    expect(screen.getByRole('link', { name: 'Open nse_results source for Revenue, 2025-03-31' })).toHaveAttribute('href', 'https://nsearchives.nseindia.com/corporate/result.pdf');
+  });
 });
 
 
@@ -336,7 +347,7 @@ describe('Financial forensics section', () => {
       version: 'cash-flow-review-0.1.0', status: 'available', basis: 'consolidated', currency: 'INR',
       periods_reviewed: ['2024-03-31', '2025-03-31'],
       cash_conversion: { value: '0.65', periods: ['2024-03-31', '2025-03-31'], evidence: [{ field_path: 'instrument_fundamentals.net_income' }] },
-      findings: [{ code: 'low_cumulative_cash_conversion', severity: 'review', state: 'indicator', period_end: '2025-03-31', message: 'Cash from operations has run well below reported profit over the recent comparable years.', evidence: [{ field_path: 'instrument_fundamentals.operating_cash_flow' }] }],
+      findings: [{ code: 'low_cumulative_cash_conversion', severity: 'review', state: 'indicator', period_end: '2025-03-31', message: 'Cash from operations has run well below reported profit over the recent comparable years.', evidence: [{ field_path: 'instrument_fundamentals.operating_cash_flow', source_url: 'https://nsearchives.nseindia.com/corporate/result.pdf' }] }],
       limitations: ['Indicators flag areas for review; they do not establish misconduct.'],
     };
     render(<ResearchBriefView brief={b} instrument={null} />);
@@ -345,6 +356,7 @@ describe('Financial forensics section', () => {
     expect(screen.getByText(/Cash from operations has run well below reported profit/)).toBeInTheDocument();
     expect(screen.queryByText(/0\.75|threshold/i)).not.toBeInTheDocument();
     expect(screen.getByText(/do not establish fraud or misconduct/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View filing' })).toHaveAttribute('href', 'https://nsearchives.nseindia.com/corporate/result.pdf');
   });
 
   it('shows unavailable statement coverage as unknown instead of a zero or a clean result', () => {

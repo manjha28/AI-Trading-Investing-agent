@@ -66,6 +66,13 @@ def test_results_parse_takes_the_dimension_free_period_and_derives_operating_pro
     assert set(annual) == {"annual"}
 
 
+def test_results_parser_accepts_bank_specific_interest_and_profit_tags():
+    xml = results_xml().decode().replace("RevenueFromOperations", "InterestEarned").replace("ProfitLossForPeriod", "ProfitLossForThePeriod").encode()
+    parsed = nd.parse_results_xbrl(xml, date(2026, 9, 30))
+    assert parsed["quarterly"]["revenue"] == Decimal("1000")
+    assert parsed["quarterly"]["net_income"] == Decimal("120")
+
+
 # ───────────── polite client ─────────────
 class FakeNse:
     def __init__(self, fail=0):
@@ -148,7 +155,7 @@ def test_shareholding_rows_carry_quarter_end_and_filing_date_and_are_never_dupli
     assert row.quarter_end == date(2026, 9, 30) and row.filed_on == date(2026, 10, 19) and row.captured_on == date(2026, 10, 19) and row.pledged_pct_of_promoter == Decimal("50.0000")
 
 
-def test_results_conflicts_over_two_percent_keep_nse_and_log_yahoo_in_provenance(db):
+def test_any_results_conflict_uses_nse_and_retains_the_previous_source_in_conflict_log(db):
     i = _inst(db)
     db.add(InstrumentFundamental(instrument_id=i.id, period_type="quarterly", period_end=date(2026, 9, 30), currency="INR", revenue=Decimal("1000"), net_income=Decimal("100"), eps=Decimal("10"), source="yfinance", fetched_at=NOW,
                                  field_sources=None, extra_metrics=None))
@@ -158,9 +165,9 @@ def test_results_conflicts_over_two_percent_keep_nse_and_log_yahoo_in_provenance
     res = nd.store_results(db, i.id, "quarterly", date(2026, 9, 30), vals, date(2026, 10, 8), "consolidated", NOW, log)
     db.commit()
     row = db.scalar(select(InstrumentFundamental))
-    assert res == "updated" and row.net_income == Decimal("130") and row.revenue == Decimal("1000")             # revenue +1% is within tolerance (existing value kept), PAT +30% conflicts: NSE wins
-    assert [c["field"] for c in log] == ["net_income"] and log[0]["previous"] == "100.00000000" and log[0]["previous_source"] == "yfinance"
-    assert row.field_sources["net_income"]["source"] == "nse_results" and row.field_sources["net_income"]["basis"] == "consolidated" and row.filed_on == date(2026, 10, 8) and row.extra_metrics["conflicts"][0]["nse"] == "130" and row.extra_metrics["interest_expense"]["source"] == "nse_results"
+    assert res == "updated" and row.net_income == Decimal("130") and row.revenue == Decimal("1010") and row.eps == Decimal("10.1")
+    assert [c["field"] for c in log] == ["revenue", "net_income", "eps"] and log[0]["previous"] == "1000.00000000" and log[0]["previous_source"] == "yfinance"
+    assert row.field_sources["net_income"]["source"] == "nse_results" and row.field_sources["net_income"]["basis"] == "consolidated" and row.filed_on == date(2026, 10, 8) and any(c["field"] == "net_income" and c["nse"] == "130" for c in row.extra_metrics["conflicts"]) and row.extra_metrics["interest_expense"]["source"] == "nse_results"
 
 
 def test_provenance_has_the_shape_the_statement_readers_expect(db):
@@ -182,12 +189,26 @@ def test_new_nse_periods_are_inserted_with_provenance_and_filing_date(db):
     assert row.source == "nse_results" and row.filed_on == date(2026, 10, 8) and row.statement_basis == "consolidated" and row.operating_margin == Decimal("15.00000000")
 
 
+def test_filing_source_url_is_kept_only_for_official_nse_hosts(db):
+    i = _inst(db)
+    vals = nd.parse_results_xbrl(results_xml(), date(2026, 9, 30))["quarterly"]
+    nd.store_results(db, i.id, "quarterly", date(2026, 9, 30), vals, date(2026, 10, 8), "consolidated", NOW,
+                     source_url="https://nsearchives.nseindia.com/corporate/test-result.pdf")
+    db.commit()
+    row = db.scalar(select(InstrumentFundamental))
+    assert row.field_sources["revenue"]["source_url"] == "https://nsearchives.nseindia.com/corporate/test-result.pdf"
+    assert row.extra_metrics["interest_expense"]["source_url"] == "https://nsearchives.nseindia.com/corporate/test-result.pdf"
+    assert nd._official_filing_url("https://example.com/forged.pdf") is None
+    assert nd._official_filing_url("http://nseindia.com/insecure.pdf") is None
+
+
 def test_pick_filings_prefers_consolidated_then_the_latest_revision():
     old = [{"toDate": "30-Sep-2024", "period": "Quarterly", "consolidated": "Standalone", "broadCastDate": "10-Oct-2024 18:59:44", "xbrl": "u1"},
            {"toDate": "30-Sep-2024", "period": "Quarterly", "consolidated": "Consolidated", "broadCastDate": "10-Oct-2024 19:00:00", "xbrl": "u2"}]
-    new = [{"qe_Date": "30-SEP-2026", "consolidated": "Consolidated", "broadcast_Date": "08-Oct-2026 22:07:33", "xbrl": "u3"}, {"qe_Date": "30-SEP-2026", "consolidated": "Consolidated", "broadcast_Date": "20-Oct-2026 10:00:00", "xbrl": "u4"}]
+    new = [{"qe_Date": "30-SEP-2026", "consolidated": "Consolidated", "broadcast_Date": "08-Oct-2026 22:07:33", "xbrl": "u3", "ixbrl": "https://nsearchives.nseindia.com/ixbrl/u3.html"}, {"qe_Date": "30-SEP-2026", "consolidated": "Consolidated", "broadcast_Date": "20-Oct-2026 10:00:00", "xbrl": "u4", "ixbrl": "https://nsearchives.nseindia.com/ixbrl/u4.html"}]
     picked = nd.pick_filings(old, new)
     assert [(f["period_end"], f["xbrl"]) for f in picked] == [(date(2026, 9, 30), "u4"), (date(2024, 9, 30), "u2")]
+    assert picked[0]["source_url"] == "https://nsearchives.nseindia.com/ixbrl/u4.html"
 
 
 def test_a_missing_old_document_is_skipped_without_counting_toward_a_block(tmp_path):
@@ -262,8 +283,8 @@ def test_annual_balance_gap_fill_follows_the_same_rules_as_the_results(db):
     res = nd.store_balance_cash(db, i.id, date(2026, 3, 31), nd.parse_balance_cash_xbrl(balance_xml(), date(2026, 3, 31)), date(2026, 4, 20), "consolidated", NOW, log)
     db.commit()
     row = db.scalar(select(InstrumentFundamental))
-    assert res == "updated" and row.total_equity == Decimal("498")                                           # within 2%: Yahoo's value kept, provenance confirmed
-    assert row.total_debt == Decimal("150") and [c["field"] for c in log] == ["total_debt"] and log[0]["previous_source"] == "yfinance"        # 50% apart: NSE wins, Yahoo logged
+    assert res == "updated" and row.total_equity == Decimal("500")
+    assert row.total_debt == Decimal("150") and [c["field"] for c in log] == ["total_equity", "total_debt"] and log[0]["previous_source"] == "yfinance"
     assert row.operating_cash_flow == Decimal("130") and row.total_assets == Decimal("900")                   # gaps filled
     assert row.field_sources["operating_cash_flow"]["source"] == "nse_results" and row.extra_metrics["cash"]["source"] == "nse_results" and row.filed_on == date(2026, 4, 20)
     assert nd.store_balance_cash(db, i.id, date(2026, 3, 31), nd.parse_balance_cash_xbrl(balance_xml(), date(2026, 3, 31)), date(2026, 4, 20), "consolidated", NOW) == "unchanged"

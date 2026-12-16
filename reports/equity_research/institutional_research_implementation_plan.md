@@ -108,3 +108,17 @@ All ownership remains consistent with current owner-scoped research routes. Data
 - No automatic fraud determination, buy/sell execution implication or numeric output from AI.
 - No high-confidence forecasts or classifications when supporting data is missing or unverified.
 - No global dependency on AI; all numeric calculations must work with `AI_ENABLED=false`.
+
+## Validation-driven corrections and sequencing update — 2026-12-17
+
+Actual seven-company NSE XBRL reconciliation is now documented in `real_company_reconciliation.md`. It demonstrated that the existing 2% provider comparison tolerance is not safe: it can retain a different PAT definition and still claim NSE provenance. The immediate implementation is limited to four validated defects: exact conflict handling, aliases for observed bank filing taxonomy tags, validated per-field official NSE source URLs, and frontend links to those filings. These use the existing paced NSE collector and JSON provenance fields; no new crawler, schema, provider priority, score or verdict logic is introduced.
+
+Before building broader analysis layers, normalize these distinctions in the existing fundamentals pipeline:
+
+1. Define canonical profit semantics (total consolidated PAT versus profit attributable to owners) and carry that definition in per-field provenance. Do not combine them in growth, ratio or valuation calculations.
+2. Persist filing-specific context identifiers/period start and end so an annual fact cannot be confused with a 3-month Q4 fact sharing the same end date. Keep quarterly, YTD and annual facts distinct.
+3. Expand bank/NBFC statement mapping and test against actual source filings. Treat operating cash flow, debt, margins and free cash flow according to the financial business model.
+4. Add an auditable source/evidence table and issuer-specific governance/management evidence ingestion. Current governance adapter is not connected to verdict composition; no status should be interpreted as a clean governance screen.
+5. Extend existing historical trend/valuation components only after source/basis semantics are stable. DCF, reverse DCF, scenarios, peer comparisons, management/moat analysis, institutional scorecard, report generation and screener integration remain separate milestones. Institutional scores must remain isolated from existing trading verdicts pending a fully tested integration approval.
+
+No historical database data was backfilled by this task. No migration is needed for the current corrections because source URLs and conflict evidence fit existing JSON fields. A later migration may be needed for canonical metric definitions, XBRL context, normalized evidence and peer mappings; it must be additive and must preserve existing history.
