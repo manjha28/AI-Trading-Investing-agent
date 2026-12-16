@@ -250,9 +250,18 @@ def parse_results_xbrl(content: bytes, period_end: date) -> dict[str, Any] | Non
     return out or None
 
 
-BALANCE_TAGS = {"equity": ("Equity", "EquityAttributableToOwnersOfParent"), "assets": ("Assets",), "cash": ("CashAndCashEquivalents",), "fixed_assets": ("PropertyPlantAndEquipment",),
-                "debt_noncurrent": ("BorrowingsNoncurrent",), "debt_current": ("BorrowingsCurrent",)}
-CASH_FLOW_TAGS = ("CashFlowsFromUsedInOperatingActivities", "NetCashFlowsFromUsedInOperatingActivities")
+BALANCE_TAGS = {"equity": ("Equity", "EquityAttributableToOwnersOfParent"), "assets": ("Assets",), "liabilities": ("Liabilities",),
+                "current_assets": ("CurrentAssets",), "current_liabilities": ("CurrentLiabilities",), "cash": ("CashAndCashEquivalents",),
+                "fixed_assets": ("PropertyPlantAndEquipment",), "inventory": ("Inventories",), "receivables": ("TradeReceivablesCurrent", "TradeAndOtherReceivablesCurrent"),
+                "payables": ("TradePayablesCurrent", "TradeAndOtherPayablesCurrent"), "goodwill": ("Goodwill",),
+                "intangible_assets": ("IntangibleAssetsOtherThanGoodwill", "IntangibleAssets"), "debt_noncurrent": ("BorrowingsNoncurrent",),
+                "debt_current": ("BorrowingsCurrent",)}
+CASH_FLOW_TAGS = {"cfo": ("CashFlowsFromUsedInOperatingActivities", "NetCashFlowsFromUsedInOperatingActivities"),
+                  "cash_from_investing": ("CashFlowsFromUsedInInvestingActivities", "NetCashFlowsFromUsedInInvestingActivities"),
+                  "cash_from_financing": ("CashFlowsFromUsedInFinancingActivities", "NetCashFlowsFromUsedInFinancingActivities"),
+                  "capital_expenditure": ("PaymentsToAcquirePropertyPlantAndEquipment", "PurchaseOfPropertyPlantAndEquipment"),
+                  "income_tax_paid": ("IncomeTaxesPaidRefundClassifiedOperatingActivities",),
+                  "dividends_paid": ("DividendsPaidClassifiedFinancingActivities",)}
 
 
 def parse_balance_cash_xbrl(content: bytes, period_end: date, cf_days: tuple[int, int] = (350, 380)) -> dict[str, Decimal] | None:
@@ -261,8 +270,9 @@ def parse_balance_cash_xbrl(content: bytes, period_end: date, cf_days: tuple[int
     root = etree.fromstring(content)
     ctx = _contexts(root)
     bal: dict[str, Decimal] = {}
-    cfo: Decimal | None = None
     names = {t: k for k, ts in BALANCE_TAGS.items() for t in ts}
+    flow_names = {t: k for k, ts in CASH_FLOW_TAGS.items() for t in ts}
+    flows: dict[str, Decimal] = {}
     for e in root.iter():
         ln = etree.QName(e).localname
         cref = e.get("contextRef")
@@ -276,13 +286,14 @@ def parse_balance_cash_xbrl(content: bytes, period_end: date, cf_days: tuple[int
         if key and c["end"] == period_end and c["start"] is None:                  # instant at the year end
             if key not in bal or BALANCE_TAGS[key].index(ln) == 0:
                 bal[key] = v
-        elif ln in CASH_FLOW_TAGS and c["end"] == period_end and c["start"] is not None and cf_days[0] <= (c["end"] - c["start"]).days <= cf_days[1] and cfo is None:
-            cfo = v
-    out: dict[str, Decimal] = {k: v for k, v in bal.items() if k in ("equity", "assets", "cash", "fixed_assets")}
+        elif ln in flow_names and c["end"] == period_end and c["start"] is not None and cf_days[0] <= (c["end"] - c["start"]).days <= cf_days[1]:
+            flow_key = flow_names[ln]
+            if flow_key not in flows or CASH_FLOW_TAGS[flow_key].index(ln) == 0:
+                flows[flow_key] = v
+    out: dict[str, Decimal] = {k: v for k, v in bal.items() if k not in ("debt_noncurrent", "debt_current")}
     if "debt_noncurrent" in bal or "debt_current" in bal:
         out["debt"] = bal.get("debt_noncurrent", Decimal(0)) + bal.get("debt_current", Decimal(0))
-    if cfo is not None:
-        out["cfo"] = cfo
+    out.update(flows)
     return out or None
 
 
@@ -320,9 +331,8 @@ def store_balance_cash(db: Any, instrument_id: Any, period_end: date, vals: dict
             continue
         fs[col] = prov(basis, iso)
         changed = True
-    for key in ("cash", "fixed_assets", "cfo_6m"):
-        new = vals.get(key)
-        if new is None:
+    for key, new in vals.items():
+        if key in cols or new is None:
             continue
         cur = _num(extras.get(key))
         if cur is not None and cur != 0 and abs(new - cur) / abs(cur) > CONFLICT_TOLERANCE:

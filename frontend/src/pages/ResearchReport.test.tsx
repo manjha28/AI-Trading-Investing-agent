@@ -85,6 +85,17 @@ describe('ResearchBriefView', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
     expect(screen.getByText(/No annual periods are stored/)).toBeInTheDocument();
   });
+
+  it('imports owner-saved financial page HTML through the existing gap-fill API', async () => {
+    vi.mocked(apiRequest).mockResolvedValueOnce({ basis: 'consolidated', created_periods: ['2025-03-31'], filled_fields: {}, conflicts: [], gaps_before: { annual: { stored_periods: 2 }, quarterly: { stored_periods: 0 } }, gaps_after: { annual: { stored_periods: 3 }, quarterly: { stored_periods: 0 } } });
+    render(<ResearchBriefView brief={brief(assessment())} instrument={{ id: 'i1', symbol: 'ABC', display_name: 'ABC Ltd', venue: 'NSE', is_synthetic: false }} onRunResearch={() => undefined} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
+    fireEvent.change(screen.getByLabelText('Saved page HTML'), { target: { value: '<html><body>saved source page</body></html>' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Import saved page' }));
+    expect(await screen.findByText(/Import complete \(consolidated\)/)).toBeInTheDocument();
+    expect(vi.mocked(apiRequest)).toHaveBeenCalledWith('/research/instruments/i1/screener-import', expect.objectContaining({ method: 'POST', body: JSON.stringify({ html: '<html><body>saved source page</body></html>' }) }));
+    expect(screen.getByRole('button', { name: 'Refresh research report' })).toBeInTheDocument();
+  });
 });
 
 
@@ -326,5 +337,31 @@ describe('Shareholding section', () => {
     render(<ResearchBriefView brief={brief(assessment())} instrument={null} />);
     fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
     expect(screen.getByText(/before shareholding data was collected/)).toBeInTheDocument();
+  });
+});
+
+describe('Financial forensics section', () => {
+  it('shows source-backed review indicators and labels them as indicators rather than fraud findings', () => {
+    const b = brief(assessment());
+    b.sections.financial_forensics = {
+      version: 'cash-flow-review-0.1.0', status: 'available', basis: 'consolidated', currency: 'INR',
+      periods_reviewed: ['2024-03-31', '2025-03-31'],
+      cash_conversion: { value: '0.65', periods: ['2024-03-31', '2025-03-31'], formula: 'sum(operating_cash_flow) / sum(net_income)', threshold: '0.75', evidence: [{ field_path: 'instrument_fundamentals.net_income' }] },
+      findings: [{ code: 'low_cumulative_cash_conversion', severity: 'review', state: 'indicator', period_end: '2025-03-31', message: 'Operating cash flow was 0.65x cumulative reported net income.', evidence: [{ field_path: 'instrument_fundamentals.operating_cash_flow' }] }],
+      limitations: ['The 0.75x cash-conversion review threshold is provisional.'],
+    };
+    render(<ResearchBriefView brief={b} instrument={null} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
+    expect(screen.getByText('Cash-flow quality review')).toBeInTheDocument();
+    expect(screen.getByText(/Operating cash flow was 0.65x cumulative reported net income/)).toBeInTheDocument();
+    expect(screen.getByText(/do not establish fraud or misconduct/)).toBeInTheDocument();
+  });
+
+  it('shows unavailable statement coverage as unknown instead of a zero or a clean result', () => {
+    const b = brief(assessment());
+    b.sections.financial_forensics = { version: 'cash-flow-review-0.1.0', status: 'insufficient_data', reason: 'Annual periods do not share a known basis.', findings: [], cash_conversion: null };
+    render(<ResearchBriefView brief={b} instrument={null} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Fundamentals' }));
+    expect(screen.getByText('Annual periods do not share a known basis.')).toBeInTheDocument();
   });
 });

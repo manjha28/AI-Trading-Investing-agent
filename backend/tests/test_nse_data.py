@@ -224,6 +224,36 @@ def test_balance_sheet_and_cash_flow_parse_and_a_missing_borrowings_line_is_unkn
     assert nd.parse_balance_cash_xbrl(balance_xml(), date(2025, 3, 31)) is None                               # nothing at another date
 
 
+def test_balance_parser_collects_additional_working_capital_and_cash_flow_facts():
+    xml = balance_xml().decode().replace(
+        "</xbrli:xbrl>",
+        "<i:CurrentAssets contextRef='I'>600</i:CurrentAssets><i:CurrentLiabilities contextRef='I'>250</i:CurrentLiabilities>"
+        "<i:Inventories contextRef='I'>80</i:Inventories><i:TradeReceivablesCurrent contextRef='I'>120</i:TradeReceivablesCurrent>"
+        "<i:TradePayablesCurrent contextRef='I'>55</i:TradePayablesCurrent><i:Goodwill contextRef='I'>12</i:Goodwill>"
+        "<i:CashFlowsFromUsedInInvestingActivities contextRef='D'>-90</i:CashFlowsFromUsedInInvestingActivities>"
+        "<i:CashFlowsFromUsedInFinancingActivities contextRef='D'>-20</i:CashFlowsFromUsedInFinancingActivities>"
+        "<i:PaymentsToAcquirePropertyPlantAndEquipment contextRef='D'>-75</i:PaymentsToAcquirePropertyPlantAndEquipment></xbrli:xbrl>",
+    ).encode()
+    parsed = nd.parse_balance_cash_xbrl(xml, date(2026, 3, 31))
+    assert parsed["current_assets"] == 600 and parsed["current_liabilities"] == 250
+    assert parsed["inventory"] == 80 and parsed["receivables"] == 120 and parsed["payables"] == 55 and parsed["goodwill"] == 12
+    assert parsed["cfo"] == 130 and parsed["cash_from_investing"] == -90 and parsed["cash_from_financing"] == -20
+    assert parsed["capital_expenditure"] == -75
+
+
+def test_new_nse_financial_facts_are_stored_with_source_provenance(db):
+    i = _inst(db)
+    parsed = {"equity": Decimal("500"), "assets": Decimal("900"), "current_assets": Decimal("600"),
+              "inventory": Decimal("80"), "cfo": Decimal("130"), "capital_expenditure": Decimal("-75")}
+    nd.store_balance_cash(db, i.id, date(2026, 3, 31), parsed, date(2026, 4, 20), "consolidated", NOW)
+    db.commit()
+    row = db.scalar(select(InstrumentFundamental))
+    assert row.extra_metrics["current_assets"]["value"] == "600"
+    assert row.extra_metrics["inventory"]["value"] == "80"
+    assert row.extra_metrics["capital_expenditure"]["value"] == "-75"
+    assert all(row.extra_metrics[k]["source"] == "nse_results" for k in ("current_assets", "inventory", "capital_expenditure"))
+
+
 def test_annual_balance_gap_fill_follows_the_same_rules_as_the_results(db):
     i = _inst(db)
     db.add(InstrumentFundamental(instrument_id=i.id, period_type="annual", period_end=date(2026, 3, 31), currency="INR", total_equity=Decimal("498"), total_debt=Decimal("100"), operating_cash_flow=None, source="yfinance", fetched_at=NOW))
