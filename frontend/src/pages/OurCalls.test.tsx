@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallChips, OurCalls, timingText, type Call, type Timing } from './DailyReport';
 
 // Test data only: hand-written calls, never real prices.
-const timing: Timing = { target: { chance_pct: 54, sessions: 9, by: '2026-12-28', range: [5, 14] }, stop: { chance_pct: 31, sessions: 4, by: '2026-12-19', range: [2, 7] }, neither_pct: 15, window_sessions: 15, sample: 480, from: '2026-12-15', basis: 'From this stock.' };
+const timing: Timing = { target: { sessions: 9, by: '2026-12-28', range: [5, 14] }, stop: { sessions: 4, by: '2026-12-19', range: [2, 7] }, window_sessions: 15, from: '2026-12-15' };
 const base = { instrument_id: 'i1', name: 'Alpha Ltd', venue: 'NSE', horizon: 'swing', verdict: 'buy_on_trigger', called_on: '2026-12-10', entry: 100, stop: 95, target: 110, timing } as const;
 const calls: Call[] = [
   { ...base, symbol: 'AAA', status: 'open', status_text: 'In trade', result: 'open', return_pct: 3.2, notes: [{ on: '2026-12-12', kind: 'review', text: 'Our latest check rates it Watch. The call stands with its stop.' }] },

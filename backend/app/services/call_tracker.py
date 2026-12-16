@@ -97,6 +97,25 @@ def expected_timing(frame: pd.DataFrame | None, entry: float, stop: float, targe
             "basis": f"From this stock's own last {total} sessions: how long moves of the same size (in ATR) took, and how often the target came before the stop within {hold} sessions."}
 
 
+_INTERNAL_TIMING = ("chance_pct", "neither_pct", "sample", "basis")
+
+
+def strip_odds(obj: Any) -> Any:
+    """The odds behind a call are internal (owner, 16 Dec 2026: trade secret): every ``timing`` dict leaves the server with only the expected sessions and dates."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k == "timing" and isinstance(v, dict) and ("target" in v or "stop" in v):
+                out[k] = {kk: ({x: y for x, y in vv.items() if x not in _INTERNAL_TIMING} if isinstance(vv, dict) else vv)
+                          for kk, vv in v.items() if kk not in _INTERNAL_TIMING}
+            else:
+                out[k] = strip_odds(v)
+        return out
+    if isinstance(obj, list):
+        return [strip_odds(v) for v in obj]
+    return obj
+
+
 def timing_for_levels(frame: pd.DataFrame | None, levels: dict[str, Any] | None, horizon: str, *, start: date | None = None) -> dict[str, Any] | None:
     """``expected_timing`` for a verdict's levels (planned entry, stop, first target); None when any is missing."""
     lv = levels or {}

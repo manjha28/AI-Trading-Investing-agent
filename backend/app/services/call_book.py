@@ -585,6 +585,12 @@ def lock_rows(db: Any, user_id: Any, rows: list[dict[str, Any]], now: datetime |
             row["locked"], row["stale"] = True, False                     # the call's levels are fixed and its candle is kept current every night
             row["levels"] = {**(row.get("levels") or {}), **{c["horizon"]: {**(c["levels"] or {}), "status": "available", "locked": True} for c in calls}}
             row["call_notes"] = [{**n, "horizon": c["horizon"]} for c in calls for n in c["notes"]]
+            newest = max((c for c in calls if c.get("now_price") is not None and c.get("last_price_on")), key=lambda c: c["last_price_on"], default=None)
+            if newest is not None and (not row.get("last_close_date") or newest["last_price_on"] >= str(row["last_close_date"])):
+                row["last_close"], row["last_close_date"] = str(newest["now_price"]), newest["last_price_on"]    # one last close per card: the call's candle is refreshed nightly, research less often
+            for h in row["levels"]:
+                if isinstance(row["levels"][h], dict) and row.get("last_close") is not None:
+                    row["levels"][h] = {**row["levels"][h], "reference_close": row["last_close"]}
             trading = [c for c in calls if c["status"] in ("open", "book_profit")]
             first = trading[0] if trading else calls[0]
             name = first["horizon"].replace("_", "-")

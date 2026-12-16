@@ -1110,6 +1110,7 @@ def get_stock_verdict(
     """Phase 7: the latest nightly stock verdict (seven lenses, a verdict, an evidence score and levels per horizon, a headline = the best horizon). Always readable (``shadow`` is true while ``stock_verdict_enabled`` is off); the nightly
     shadow run stores results regardless. Owner-scoped, read-only. Decision support, not investment advice."""
     from app.models.stock_verdict import StockVerdict
+    from app.services.call_tracker import strip_odds
     shadow = not settings.stock_verdict_enabled          # off = computed nightly and readable here, but the Daily report buckets do not use it
     inst = db.scalar(select(Instrument).where(func.upper(Instrument.symbol) == symbol.upper(), Instrument.is_synthetic.is_(False)).order_by(Instrument.venue.desc()).limit(1))
     if inst is None:
@@ -1122,7 +1123,7 @@ def get_stock_verdict(
     for r in rows:
         extra = r.reasons or {}
         horizons[r.horizon] = {"verdict": r.verdict, "evidence_score": r.evidence_score, "calibrated_confidence": r.calibrated_confidence, "confidence": extra.get("confidence"), "evidence": extra.get("evidence"),
-                               "reasons": (extra.get("reasons") or [])[:3], "veto": extra.get("veto"), "size": extra.get("size"), "levels": extra.get("levels"), "grade": extra.get("grade"), "lenses": r.lens}
+                               "reasons": (extra.get("reasons") or [])[:3], "veto": extra.get("veto"), "size": extra.get("size"), "levels": strip_odds(extra.get("levels")), "grade": extra.get("grade"), "lenses": r.lens}
     any_row = (rows[0].reasons or {}) if rows else {}
     return {"enabled": True, "shadow": shadow, "symbol": inst.symbol, "as_of": latest.isoformat(), "model_version": rows[0].model_version if rows else None, "headline": any_row.get("headline"), "horizons": horizons,
             "multibagger": any_row.get("multibagger"), "regime": any_row.get("regime"), "risks_and_events": any_row.get("risks_and_events"), "disclaimer": DISCLAIMER}

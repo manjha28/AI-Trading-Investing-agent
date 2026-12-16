@@ -355,6 +355,8 @@ def run_universe(db: Any, user_id: Any, *, now: Any = None, store: bool = True, 
             for h, d in (res.get("horizons") or {}).items():          # every buy call's target and stop get an expected time to be hit (owner ask, 15 Dec 2026)
                 if d.get("verdict") in ("buy_now", "buy_on_trigger") and isinstance(d.get("levels"), dict):
                     d["levels"]["timing"] = call_tracker.timing_for_levels(done, d["levels"], h, start=now.date())
+                    gate_on_own_odds(d)
+            res["headline"] = headline_of(res["horizons"])
             results.append(res)
             if store:
                 _store(db, user_id, inst, res, now)
@@ -365,6 +367,35 @@ def run_universe(db: Any, user_id: Any, *, now: Any = None, store: bool = True, 
     if store:
         db.commit()
     return results
+
+
+ODDS_REASON = "Not a buy for now: in this stock's own history, moves of this size more often reached the stop than paid off at the target."
+
+
+def favourable_odds(levels: dict[str, Any] | None) -> bool | None:
+    """True when the stock's own history pays off at these levels: chance of the target before the stop times the reward beats the chance of the stop times the risk.
+    None when there is no timing estimate (too little history) - that case is decided elsewhere, never assumed favourable here."""
+    from app.services.call_tracker import _f
+    lv = levels or {}
+    t = lv.get("timing") or {}
+    entry, stop = _f(lv.get("planned_entry")), _f(lv.get("stop"))
+    t1 = _f(((lv.get("targets") or [{}])[0] or {}).get("price"))
+    p_t, p_s = _f((t.get("target") or {}).get("chance_pct")), _f((t.get("stop") or {}).get("chance_pct"))
+    if not t or None in (entry, stop, t1, p_t, p_s) or entry <= stop or t1 <= entry:
+        return None
+    return p_t * (t1 - entry) > p_s * (entry - stop)
+
+
+def gate_on_own_odds(d: dict[str, Any]) -> None:
+    """A buy call whose levels lose money on the stock's own history becomes Watch, with a plain reason and no figures (the odds are internal)."""
+    if d.get("verdict") in ("buy_now", "buy_on_trigger") and favourable_odds(d.get("levels")) is False:
+        d["verdict"], d["size"] = "watch", 0.0
+        d["reasons"] = [ODDS_REASON] + [r for r in (d.get("reasons") or []) if r != ODDS_REASON][:2]
+
+
+def headline_of(horizons: dict[str, Any]) -> dict[str, Any]:
+    h = min(HORIZONS, key=lambda k: (_RANK[horizons[k]["verdict"]], -horizons[k]["evidence"]["score"]))
+    return {"horizon": h, "verdict": horizons[h]["verdict"], "evidence": horizons[h]["evidence"]["score"]}
 
 
 def _store(db: Any, user_id: Any, inst: Any, res: dict[str, Any], now: Any) -> None:

@@ -1,3 +1,4 @@
+- A buy call is now made only when the stock's own history favours the target over the stop at its levels (otherwise Watch, with a plain reason); the odds no longer leave the server or show in hover text, and a card with an active call shows one last close.
 - Daily research now counts a stock as done only when its run used the last completed session's close; a run on an older close is redone as soon as the close is stored (or after an hour, a few times at most), and the coverage line counts only stocks researched on the current close.
 - Dhan requests are now spaced through a shared start-time table (migration 0101), so no lock is held while a request runs, no caller waits forever, and a busy database no longer fails the fetch.
 - The "Backend is slow" notice is gone: while a request takes longer than 8 seconds the app now shows a small loading indicator instead, and Delta research says only "Loading Delta research…".

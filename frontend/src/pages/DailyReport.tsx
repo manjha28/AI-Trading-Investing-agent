@@ -14,8 +14,8 @@ export type Levels = {
   timing?: Timing | null;
 };
 /** When the first target and the stop are expected to be hit, from the stock's own history (an estimate, not a promise). */
-export type TimingPart = { chance_pct: number; sessions: number | null; by: string | null; range: [number, number] | null };
-export type Timing = { target: TimingPart; stop: TimingPart; neither_pct: number; window_sessions: number; sample: number; from: string; basis: string };
+export type TimingPart = { sessions: number | null; by: string | null; range?: [number, number] | null };
+export type Timing = { target: TimingPart; stop: TimingPart; window_sessions: number; from?: string };
 /** One buy call followed on the daily bars after it (Our calls). */
 export type CallNote = { on: string; kind: string; text: string; horizon?: string };
 /** One locked buy call: its entry band, stop and targets are fixed when it is first shown, and it is followed on the daily bars until it ends (Our calls). */
@@ -165,14 +165,14 @@ export function Ladder({ levels, lastClose }: { levels: Levels; lastClose?: stri
 }
 
 const dayText = (iso: string | null | undefined) => (iso ? new Date(`${iso}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—');
-/** "Target expected in about 9 sessions (by 28 Dec) in 54% of similar moves; stop in about 4 (31%)". */
+/** "Target in about 9 sessions (by 28 Dec); stop in about 4 sessions (by 19 Dec)". The odds behind it stay on the server. */
 export function timingText(t: Timing | null | undefined): string | null {
   if (!t) return null;
-  const part = (name: string, p: TimingPart) => (p.sessions == null ? `${name} not reached in ${t.window_sessions} sessions in similar moves` : `${name} in about ${p.sessions} sessions (by ${dayText(p.by)}) in ${p.chance_pct}% of similar moves`);
+  const part = (name: string, p: TimingPart) => (p.sessions == null ? `${name} not usually reached within ${t.window_sessions} sessions` : `${name} in about ${p.sessions} sessions (by ${dayText(p.by)})`);
   return `${part('Target', t.target)}; ${part('stop', t.stop)}.`;
 }
 export function TimingLine({ timing }: { timing: Timing }) {
-  return <p className="rt-note rt-timing" title={`${timing.basis} ${timing.neither_pct}% hit neither within ${timing.window_sessions} sessions. Sample: ${timing.sample} days.`}><b>Expected:</b> {timingText(timing)}</p>;
+  return <p className="rt-note rt-timing" title={`From how moves of this size played out in this stock's own history, within ${timing.window_sessions} sessions. An estimate, not a promise.`}><b>Expected:</b> {timingText(timing)}</p>;
 }
 
 /** The price a card is judged on: the price it shows (today's quote or the latest close), unless that is stale; then the close the research used. */
@@ -230,7 +230,7 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
     <div className="rt-slot-ladder">{levels?.status === 'available' ? <Ladder levels={levels} lastClose={price} /> : !buyLike(row, active)
       ? <p className="rt-note"><b>{HORIZON_NAME[active]}: {callText(row, active)}.</b> {[...(row.horizons[active]?.why_not ?? []), row.horizons[active]?.data_note].filter(Boolean).join(' · ') || 'No buy signal on this horizon, so no levels are drawn.'}</p>
       : <p className="rt-note">{levels?.reason ?? 'No levels for this horizon.'}</p>}</div>
-    <div className="rt-slot-notes">{levels?.status === 'available' && <p className="rt-note">Last close {inr(levels.reference_close ?? row.last_close)}{levels.prior_high_reference ? ` · prior high ${inr(levels.prior_high_reference)}` : ''} · {HORIZON_SPAN[active]}</p>}
+    <div className="rt-slot-notes">{levels?.status === 'available' && <p className="rt-note">Last close {inr(row.last_close ?? levels.reference_close)}{levels.prior_high_reference ? ` · prior high ${inr(levels.prior_high_reference)}` : ''} · {HORIZON_SPAN[active]}</p>}
     {levels?.status === 'available' && levels.event_gate && <p className="rt-note"><b>Event:</b> {levels.event_gate}</p>}
     {levels?.status === 'available' && levels.gates?.event_calendar_note?.startsWith('EVENT CALENDAR UNRELIABLE') && <p className="rt-note">{levels.gates.event_calendar_note}</p>}
     {levels?.status === 'available' && (levels.pivot_support || levels.pivot_resistance) && <p className="rt-note">Pivot support {levels.pivot_support ? `${inr(levels.pivot_support.price)} (${levels.pivot_support.name})` : 'none below price'} · pivot resistance {levels.pivot_resistance ? `${inr(levels.pivot_resistance.price)} (${levels.pivot_resistance.name})` : 'none above price'}</p>}</div>
@@ -321,9 +321,9 @@ export function OurCalls({ tracked, onOpen }: { tracked: Tracked; onOpen: (c: Ca
     { key: 'horizon', header: 'Horizon', sortValue: (c) => c.horizon, render: (c) => HORIZON_NAME[c.horizon] ?? c.horizon },
     { key: 'called', header: 'Called on', sortValue: (c) => c.called_on, firstSort: 'desc', render: (c) => <span>{dayText(c.called_on)} <small className="ui-muted">{VERDICT_TEXT[c.verdict] ?? c.verdict}</small></span> },
     { key: 'entry', header: 'Entry', align: 'right', sortValue: (c) => c.entry ?? null, render: (c) => <span title={c.filled_on ? `Filled on ${dayText(c.filled_on)}` : c.entry_by ? `Not filled yet; entry band ${inr(c.zone_low)} to ${inr(c.zone_high)} valid until ${dayText(c.entry_by)}` : 'Not filled'}>{inr(c.entry)}</span> },
-    { key: 'stop', header: 'Stop', align: 'right', sortValue: (c) => c.stop_now ?? c.stop ?? null, render: (c) => <span title={c.status === 'book_profit' ? `Moved to the entry price after the first target (was ${inr(c.stop)})` : c.timing?.stop.sessions != null ? `Expected in about ${c.timing.stop.sessions} sessions (${c.timing.stop.chance_pct}% of similar moves)` : undefined}>{inr(c.stop_now ?? c.stop)}</span> },
+    { key: 'stop', header: 'Stop', align: 'right', sortValue: (c) => c.stop_now ?? c.stop ?? null, render: (c) => <span title={c.status === 'book_profit' ? `Moved to the entry price after the first target (was ${inr(c.stop)})` : c.timing?.stop.sessions != null ? `Expected in about ${c.timing.stop.sessions} sessions if it comes` : undefined}>{inr(c.stop_now ?? c.stop)}</span> },
     { key: 'target', header: 'Target', align: 'right', sortValue: (c) => c.target ?? null, render: (c) => <>{inr(c.target)}{c.part_book && c.target2 != null && <small className="ui-muted"> then {inr(c.target2)}</small>}</> },
-    { key: 'expected', header: 'Expected by', sortValue: (c) => c.timing?.target.by ?? null, render: (c) => (c.timing?.target.by ? <span title={timingText(c.timing) ?? undefined}>{dayText(c.timing.target.by)} <small className="ui-muted">{c.timing.target.chance_pct}%</small></span> : '—') },
+    { key: 'expected', header: 'Expected by', sortValue: (c) => c.timing?.target.by ?? null, render: (c) => (c.timing?.target.by ? <span title={timingText(c.timing) ?? undefined}>{dayText(c.timing.target.by)}</span> : '—') },
     { key: 'status', header: 'Status', sortValue: (c) => c.status_text, render: (c) => <Chip tone={CALL_TONE[c.result]} title={c.exit_on ? `Closed on ${dayText(c.exit_on)}` : c.booked_on ? `First target reached on ${dayText(c.booked_on)}` : undefined}>{c.status_text}</Chip> },
     { key: 'return', header: 'Return', align: 'right', firstSort: 'desc', sortValue: (c) => c.return_pct ?? null, render: (c) => (c.return_pct == null ? '—' : <span className={c.return_pct >= 0 ? 'rt-up' : 'rt-down'}>{c.return_pct > 0 ? '+' : ''}{c.return_pct}%{c.result === 'open' && <small className="ui-muted">to close {dayText(c.last_price_on)}</small>}</span>) },
     { key: 'note', header: 'Latest note', sortValue: (c) => c.notes?.at(-1)?.on ?? null, render: (c) => { const n = c.notes?.at(-1); return n ? <small title={n.text}>{dayText(n.on)}: {n.text}</small> : '—'; } },

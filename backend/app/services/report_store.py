@@ -22,7 +22,8 @@ _lock = threading.Lock()
 
 
 def _jsonable(obj: Any) -> Any:
-    return json.loads(json.dumps(obj, default=str))
+    from app.services.call_tracker import strip_odds
+    return strip_odds(json.loads(json.dumps(obj, default=str)))
 
 
 def build_and_store(db: Session, user_id: UUID, now: datetime | None = None) -> dict[str, Any]:
