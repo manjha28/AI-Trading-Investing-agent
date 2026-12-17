@@ -127,9 +127,12 @@ async def run_session() -> dict[str, Any]:
     """Joins the shared socket until the session ends. Returns counts for the log."""
     from app.db import engine
     from app.zone_live_refresh import in_session
-    with Session(engine) as db:
-        got = _dhan(db)
-        subs = subscriptions(db) if got else {}
+    def _inputs() -> tuple[Any, dict]:
+        with Session(engine) as db:
+            got_ = _dhan(db)
+            return got_, (subscriptions(db) if got_ else {})
+
+    got, subs = await asyncio.to_thread(_inputs)       # database work off the event loop: a slow pool would otherwise freeze every live feed
     if got is None or not subs:
         return {"stocks": len(subs), "stored": 0, "reason": "no Dhan data user" if got is None else "no board stocks with a Dhan mapping"}
     _adapter, token, tokens = got
@@ -148,14 +151,20 @@ async def run_session() -> dict[str, Any]:
                 a, b = dict(live), dict(books)
                 live.clear()
                 books.clear()
-                with Session(engine) as db:
-                    stats["stored"] += await asyncio.to_thread(store, db, a, b, datetime.now(timezone.utc))
+                try:
+                    stats["stored"] += await asyncio.to_thread(_store_fresh, a, b)
+                except Exception as error:  # noqa: BLE001 - one failed write skips one second; an unguarded error ended the flush task for the session
+                    stats["store_errors"] = stats.get("store_errors", 0) + 1
+                    logger.warning("zone_feed_store_failed error_class=%s", type(error).__name__)
 
     async def resubscribe() -> None:
         while True:
             await asyncio.sleep(RESUBSCRIBE_SECONDS)
-            with Session(engine) as db:
-                new = await asyncio.to_thread(subscriptions, db)
+            try:
+                new = await asyncio.to_thread(_subscriptions_fresh)
+            except Exception as error:  # noqa: BLE001 - keep the current list and try again next time
+                logger.warning("zone_feed_resubscribe_failed error_class=%s", type(error).__name__)
+                continue
             if new and new != state["subs"]:
                 state["subs"] = new
                 stats["stocks"] = len(new)
@@ -195,9 +204,20 @@ async def run_session() -> dict[str, Any]:
         await asyncio.gather(*helpers, main, end, return_exceptions=True)
         await hub.leave("ticker", GROUP_ID, "zone board session ended")
         if live or books:
-            with Session(engine) as db:
-                stats["stored"] += store(db, dict(live), dict(books), datetime.now(timezone.utc))
+            stats["stored"] += await asyncio.to_thread(_store_fresh, dict(live), dict(books))
     return stats
+
+
+def _store_fresh(live: dict, books: dict) -> int:
+    from app.db import engine
+    with Session(engine) as db:
+        return store(db, live, books, datetime.now(timezone.utc))
+
+
+def _subscriptions_fresh() -> dict:
+    from app.db import engine
+    with Session(engine) as db:
+        return subscriptions(db)
 
 
 async def zone_feed_loop() -> None:

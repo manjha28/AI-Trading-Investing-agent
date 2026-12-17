@@ -44,26 +44,49 @@ def run_once(now: datetime | None = None) -> dict[str, int] | None:
             return None
         provider = md.market_data_provider_for_user(db, user.id)
         instruments = lab.master_instruments(db, user.id)
-        failed = 0
+        failed = in_a_row = rebuilds = 0
         for instrument in instruments:
             symbol = instrument.symbol
             reason = history_backfill._sync(md, db, user, provider, instrument, start, now, "1m", min(md.MAX_DHAN_1M_BACKFILL_BARS, md.MAX_DHAN_1M_CHUNK_BARS))
             if reason:
                 failed += 1
+                in_a_row += 1
                 logger.warning("minute_completion_failed symbol=%s reason=%s", symbol, reason[:120])
+                if in_a_row >= REBUILD_AFTER_FAILURES and rebuilds < MAX_PROVIDER_REBUILDS:
+                    # A long pass keeps the provider it started with; a token renewed mid-pass made every later request fail. Read it again.
+                    provider = md.market_data_provider_for_user(db, user.id)
+                    in_a_row = 0
+                    rebuilds += 1
+            else:
+                in_a_row = 0
         return {"instruments": len(instruments), "failed": failed}
+
+
+REBUILD_AFTER_FAILURES = 25
+MAX_PROVIDER_REBUILDS = 3
+MAX_FAILED_SHARE = 0.10     # a pass where more than this share of stocks failed (expired token, Dhan down) is not "done": it is tried again
+MAX_PASSES_PER_DAY = 3
+
+
+def pass_complete(result: dict[str, int]) -> bool:
+    return result["failed"] <= MAX_FAILED_SHARE * max(result["instruments"], 1)
 
 
 async def minute_bar_completion_loop() -> None:
     done_for: date | None = None
+    passes: dict[date, int] = {}
     while True:
         try:
             now = datetime.now(timezone.utc)
             if due(now, done_for):
+                today = now.astimezone(IST).date()
                 result = await asyncio.to_thread(run_once, now)
                 if result is not None:
-                    done_for = now.astimezone(IST).date()
-                    logger.warning("minute_completion_done instruments=%s failed=%s", result["instruments"], result["failed"])
+                    passes = {today: passes.get(today, 0) + 1}
+                    if pass_complete(result) or passes[today] >= MAX_PASSES_PER_DAY:
+                        done_for = today
+                    logger.warning("minute_completion_done instruments=%s failed=%s complete=%s pass=%s", result["instruments"], result["failed"],
+                                   pass_complete(result), passes[today])
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - retried at the next check

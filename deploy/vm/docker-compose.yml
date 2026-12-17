@@ -19,7 +19,7 @@ services:
     env_file:
       - path: /opt/nexus/postgres.env
         format: raw
-    command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-512MB}", "-c", "effective_cache_size=${PG_CACHE_SIZE:-2GB}", "-c", "max_connections=50", "-c", "work_mem=${PG_WORK_MEM:-16MB}", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200"]
+    command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-512MB}", "-c", "effective_cache_size=${PG_CACHE_SIZE:-2GB}", "-c", "max_connections=${PG_MAX_CONNECTIONS:-100}", "-c", "work_mem=${PG_WORK_MEM:-16MB}", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200"]
     shm_size: 256mb
     volumes: ["/opt/nexus/pgdata:/var/lib/postgresql/data"]
     healthcheck:
@@ -42,12 +42,12 @@ services:
 
   worker:
     # Same image as the API, no web server: whole-market research, the IPO watch (documents, BSE browser), news, valuations, candle backfills and queued
-    # backtests/scans, so they never slow the pages. Waits for the API's migrations, then starts. A small connection pool keeps both within Postgres' 50.
+    # backtests/scans, so they never slow the pages. Waits for the API's migrations, then starts. Its pool (10 + 6) plus the API's (20 + 20) stays well inside Postgres' max_connections (100).
     build: { context: ../.., dockerfile: deploy/fly/backend.Dockerfile }
     restart: always
     logging: *logging
     env_file: *app-env
-    environment: { IPO_TEXT_DIRS: /data/ipo_history_raw, PROCESS_ROLE: worker, DB_POOL_SIZE: "6", DB_MAX_OVERFLOW: "4" }
+    environment: { IPO_TEXT_DIRS: /data/ipo_history_raw, PROCESS_ROLE: worker, DB_POOL_SIZE: "10", DB_MAX_OVERFLOW: "6" }
     command: ["sh", "-c", "until alembic current 2>/dev/null | grep -q '(head)'; do sleep 5; done; exec nice -n 5 python -m app.worker"]
     volumes: ["/opt/nexus/var:/app/backend/app/services/var:ro", "/opt/nexus/ipo_api_raw:/app/backend/var/ipo_raw", "/opt/nexus/ipo_history/raw:/data/ipo_history_raw:ro"]
     depends_on:

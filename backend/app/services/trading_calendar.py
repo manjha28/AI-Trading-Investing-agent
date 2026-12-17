@@ -34,3 +34,21 @@ def classify_day(day: date, profile_key: str) -> str:
     if day in NSE_NON_TRADING_DATES or day in NSE_SPECIAL_SESSION_DATES:
         return NON_TRADING
     return TRADING
+
+
+_warned_uncovered: set[int] = set()
+
+
+def is_session_day(day: date, profile_key: str = "equity_in") -> bool:
+    """For schedulers only ("should this daily job run today?"): a verified trading day, or a weekday in a year the calendar does not cover yet.
+    A missing calendar year must not silently stop the nightly jobs; freshness and gap counting still use ``classify_day`` and say "unknown"."""
+    kind = classify_day(day, profile_key)
+    if kind == UNKNOWN:
+        if day.year not in _warned_uncovered:
+            _warned_uncovered.add(day.year)
+            import logging
+            logging.getLogger(__name__).error(
+                "nse_calendar_not_covered year=%s: add that year's NSE holidays (NSE_EXTRA_HOLIDAYS / NSE_EXTRA_CALENDAR_YEARS); "
+                "jobs treat its weekdays as sessions until then", day.year)
+        return day.weekday() < 5
+    return kind == TRADING

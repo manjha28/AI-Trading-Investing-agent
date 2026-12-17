@@ -20,7 +20,7 @@ from app.config import settings
 from app.db import engine
 from app.models import (Instrument, InstrumentResearchRun, Portfolio, PortfolioTransaction, User, Watchlist, WatchlistInstrument)
 from app.services import research_pipeline
-from app.services.trading_calendar import TRADING, classify_day
+from app.services.trading_calendar import is_session_day
 
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
@@ -30,14 +30,14 @@ MARKET_WINDOW_START = dtime(9, 0)   # the whole-market pass pauses from here unt
 
 def due_today(now: datetime) -> bool:
     local = now.astimezone(IST)
-    return local.time() >= RUN_AFTER and classify_day(local.date(), "equity_in") == TRADING
+    return local.time() >= RUN_AFTER and is_session_day(local.date())
 
 
 def may_catch_up(now: datetime) -> bool:
     """A pass that has not finished (the whole NSE + BSE list takes many hours) carries on overnight, before the next open and through weekends and holidays,
     but not during a trading day's 09:00-16:30 IST window."""
     local = now.astimezone(IST)
-    return classify_day(local.date(), "equity_in") != TRADING or not (MARKET_WINDOW_START <= local.time() < RUN_AFTER)
+    return not is_session_day(local.date()) or not (MARKET_WINDOW_START <= local.time() < RUN_AFTER)
 
 
 def priority_universe(db: Session, user_id: UUID) -> list[Instrument]:
@@ -161,8 +161,12 @@ _IN_FLIGHT_LOCK = threading.Lock()
 
 def pending_new(db: Session, user_id: UUID) -> list[Instrument]:
     """Stocks in the user's universe with no research run at all yet (newly added)."""
-    return [i for i in user_universe(db, user_id, include_master=False) if db.scalar(select(InstrumentResearchRun.id).where(
-        InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.instrument_id == i.id).limit(1)) is None]
+    universe = user_universe(db, user_id, include_master=False)
+    if not universe:
+        return []
+    researched = set(db.scalars(select(InstrumentResearchRun.instrument_id).where(        # one query, not one per stock (this runs on every Daily report visit)
+        InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.instrument_id.in_([i.id for i in universe])).distinct()))
+    return [i for i in universe if i.id not in researched]
 
 
 def kick_missing(user_id: UUID) -> list[str]:
@@ -208,6 +212,10 @@ def _start_nse_nightly(user_id: UUID) -> None:
     if not (settings.nse_results_enabled or settings.nse_shareholding_enabled):
         return
 
+    if not _nse_nightly_running.acquire(blocking=False):
+        logger.warning("nse_nightly_skipped reason=previous_run_still_going")   # two polite NSE clients at once double the request rate and trip NSE's block
+        return
+
     def run() -> None:
         try:
             from app.services import nse_data
@@ -216,39 +224,65 @@ def _start_nse_nightly(user_id: UUID) -> None:
                 logger.info("nse_nightly stopped=%s stocks=%d", out.get("stopped"), len(out.get("results") or out.get("shareholding") or {}))
         except Exception as exc:  # noqa: BLE001
             logger.warning("nse_nightly_thread_failed error_class=%s", type(exc).__name__)
+        finally:
+            _nse_nightly_running.release()
     threading.Thread(target=run, name="nse-nightly", daemon=True).start()
 
 
+_nse_nightly_running = threading.Lock()
+
+
 def _blue_sky_review_once_a_day(now: datetime) -> None:
-    """Nexus v2: follow the shadow ladders forward and log the provisional blue-sky review (a WARNING only when the owner must be told). At most once per day; never raises."""
+    """Nexus v2: follow the shadow ladders forward and log the provisional blue-sky review (a WARNING only when the owner must be told). At most once per day; never raises.
+
+    Each step runs on its own: one failing step (an NSE file, a Dhan request) used to skip every later one (call book, verdicts, ML screener) for the
+    whole session. Before 16:30 IST on the session day itself nothing runs, so a deploy just after the close never uses up the day on a candle that is
+    not published yet."""
     global _last_blue_sky_review
     from app.services.research_report import last_completed_session
-    today = last_completed_session(now).isoformat()     # once per completed session (not per calendar day): an overnight catch-up cycle after midnight must not use up the next evening's run
+    session = last_completed_session(now)
+    local = now.astimezone(IST)
+    if session == local.date() and local.time() < RUN_AFTER:
+        return
+    today = session.isoformat()     # once per completed session (not per calendar day): an overnight catch-up cycle after midnight must not use up the next evening's run
     if _last_blue_sky_review == today:
         return
     _last_blue_sky_review = today
+
+    def step(name: str, fn) -> None:
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 - logged; the remaining steps still run
+            logger.warning("nightly_step_failed step=%s error_class=%s", name, type(exc).__name__)
+
     try:
         from app.services import multibagger_loader, price_crosscheck, shadow_outcomes
         with Session(engine) as db:
-            price_crosscheck.log_nightly(db)          # Dhan vs NSE bhavcopy closes: flags stocks off by more than 1% (excluded from backtests)
+            def fresh(fn):
+                def run() -> None:
+                    try:
+                        fn()
+                    except Exception:
+                        db.rollback()      # a failed step must not leave the shared session unusable for the next one
+                        raise
+                return run
+            step("price_crosscheck", fresh(lambda: price_crosscheck.log_nightly(db)))          # Dhan vs NSE bhavcopy closes: flags stocks off by more than 1% (excluded from backtests)
             from app.services import delivery_ingest
-            delivery_ingest.log_nightly(db)           # Phase 7b: delivery % from the NSE full bhavcopy (last 5 sessions, tracked symbols)
+            step("delivery", fresh(lambda: delivery_ingest.log_nightly(db)))                  # Phase 7b: delivery % from the NSE full bhavcopy (last 5 sessions, tracked symbols)
             from app.services import futures_oi_topup
-            futures_oi_topup.start_thread()           # zone board: daily futures open interest for F&O stocks (Dhan data requests only), in its own thread
+            step("futures_oi", futures_oi_topup.start_thread)                                 # zone board: daily futures open interest for F&O stocks (Dhan data requests only), in its own thread
             from app.services import benchmark_index
-            logger.info("nifty_index_refresh %s", benchmark_index.refresh_from_dhan(db))   # the verdict's relative strength needs a current index
+            step("nifty_index", fresh(lambda: logger.info("nifty_index_refresh %s", benchmark_index.refresh_from_dhan(db))))   # the verdict's relative strength needs a current index
+            from app.services import call_book, forward_record, stock_verdict
+            from app.research.ml_screener import daily_scan as ml_screener_daily_scan
             for user_id in db.scalars(select(User.id).where(User.email_verified.is_(True))).all():
-                _start_nse_nightly(user_id)               # NSE shareholding + filed results (flags off in code, on in the owner's .env); its own slow, polite thread
-                shadow_outcomes.log_review(db, user_id)
-                multibagger_loader.log_nightly(db, user_id)      # Phase 6: the engine always runs in shadow mode; the flag only decides whether results are shown or used
-                from app.services import stock_verdict
-                stock_verdict.log_nightly(db, user_id)           # Phase 7: the stock verdict, shadow mode whatever the flag says
-                from app.services import call_book
-                call_book.nightly(db, user_id, now)              # locked buy calls: today's candle for each, status on the daily bars, a dated note when the view changes
-                from app.research.ml_screener import daily_scan as ml_screener_daily_scan
-                ml_screener_daily_scan.log_nightly(db, user_id)   # ML screener: same-day filtration ranking, visible by default (not shadow)
-                from app.services import forward_record
-                forward_record.run_if_due(db, user_id)           # Phase 7b: weekly forward record of the shadow verdicts and classes (stores at most one report per 6 days)
+                step("nse_nightly", lambda: _start_nse_nightly(user_id))                    # NSE shareholding + filed results (flags off in code, on in the owner's .env); its own slow, polite thread
+                step("shadow_outcomes", fresh(lambda: shadow_outcomes.log_review(db, user_id)))
+                step("multibagger", fresh(lambda: multibagger_loader.log_nightly(db, user_id)))      # Phase 6: the engine always runs in shadow mode; the flag only decides whether results are shown or used
+                step("stock_verdict", fresh(lambda: stock_verdict.log_nightly(db, user_id)))         # Phase 7: the stock verdict, shadow mode whatever the flag says
+                step("call_book", fresh(lambda: call_book.nightly(db, user_id, now)))                # locked buy calls: today's candle for each, status on the daily bars, a dated note when the view changes
+                step("ml_screener", fresh(lambda: ml_screener_daily_scan.log_nightly(db, user_id)))  # ML screener: same-day filtration ranking, visible by default (not shadow)
+                step("forward_record", fresh(lambda: forward_record.run_if_due(db, user_id)))        # Phase 7b: weekly forward record of the shadow verdicts and classes (stores at most one report per 6 days)
     except Exception as exc:  # noqa: BLE001
         logger.warning("blue_sky_review_hook_failed error_class=%s", type(exc).__name__)
 
@@ -336,7 +370,7 @@ def _radar_pass(now: datetime | None = None) -> dict[str, int]:
     now = now or datetime.now(timezone.utc)
     local = now.astimezone(IST)
     summary = {"checked": 0, "failed": 0}
-    if classify_day(local.date(), "equity_in") != TRADING or not (RADAR_WINDOW[0] <= local.time() <= RADAR_WINDOW[1]):
+    if not is_session_day(local.date()) or not (RADAR_WINDOW[0] <= local.time() <= RADAR_WINDOW[1]):
         return summary
     with Session(engine) as db:
         user_ids = list(db.scalars(select(User.id).where(User.email_verified.is_(True))))

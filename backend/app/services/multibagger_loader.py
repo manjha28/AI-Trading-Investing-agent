@@ -56,7 +56,10 @@ def build_inputs(db: Any, user_id: Any, inst: Instrument, now: datetime, daily: 
             val[key] = m.text_value if m.metric in ("sector", "industry") else (float(m.value) if m.value is not None else None)
     snaps = list(db.scalars(select(ShareholdingSnapshot).where(ShareholdingSnapshot.instrument_id == inst.id).order_by(ShareholdingSnapshot.captured_on)))
     last = snaps[-1] if snaps else None
-    splits = sorted((a.ex_date, float(a.ratio)) for a in db.scalars(select(CorporateAction).where(CorporateAction.user_id == user_id, CorporateAction.instrument_id == inst.id, CorporateAction.action_type == "split")) if a.ratio)
+    # (ex_date, share multiplier): a split's ratio is the multiplier, a bonus of r adds r shares per share held (same rule as levels_v2)
+    splits = sorted((a.ex_date, float(a.ratio) if a.action_type == "split" else 1.0 + float(a.ratio))
+                    for a in db.scalars(select(CorporateAction).where(CorporateAction.user_id == user_id, CorporateAction.instrument_id == inst.id,
+                                                                      CorporateAction.action_type.in_(("split", "bonus")))) if a.ratio)
     first_bar = db.scalar(select(MarketBar.timestamp).where(MarketBar.instrument_id == inst.id, MarketBar.interval == "1d", MarketBar.is_synthetic.is_(False)).order_by(MarketBar.timestamp).limit(1))
     lst = db.scalar(select(InstrumentListing).where(InstrumentListing.instrument_id == inst.id))
     med, _n = (None, 0) if daily is None or len(daily) == 0 else gates_v2.median_traded_value_crore(daily)

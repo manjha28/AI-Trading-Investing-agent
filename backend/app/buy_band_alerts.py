@@ -106,10 +106,17 @@ def trade_watch(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 if c.get("status") not in ("open", "book_profit") or not c.get("id"):
                     continue
                 booked = c["status"] == "book_profit"
-                target = _dec(c.get("target2")) if booked and c.get("target2") else _dec(c.get("target"))
+                part_book = bool(c.get("target2") and c.get("part_book"))
+                if booked and c.get("target2"):
+                    target, book = _dec(c.get("target2")), None
+                elif part_book:
+                    # Not booked yet: the first target is the part-book level and the call ends at the second. Using the first target as "the target"
+                    # meant the book-part message could never fire and the alert read as a full exit.
+                    target, book = _dec(c.get("target2")), _dec(c.get("target"))
+                else:
+                    target, book = _dec(c.get("target")), None
                 out.append({"call_id": str(c["id"]), "instrument_id": str(row["instrument_id"]), "symbol": row.get("symbol") or "?", "horizon": c["horizon"],
-                            "target": target, "stop": _dec(c.get("stop_now")) or _dec(c.get("stop")),
-                            "book": _dec(c.get("target")) if not booked and c.get("target2") and c.get("part_book") else None})
+                            "target": target, "stop": _dec(c.get("stop_now")) or _dec(c.get("stop")), "book": book})
     return out
 
 
@@ -267,9 +274,13 @@ def check(db: Session, user_id: UUID, payload: dict[str, Any], fetch: Fetch, now
                 header = f"Nexus buy band summary {session_day.strftime('%d %b')}, 3:15 PM: {hit_count} of {len(items)} reached the buy band today"
                 legend = "Type: B = Buy now, T = Buy on trigger; S/P/L = swing/positional/long-term. Now = last trade today. " + NOTE
                 sent = send_lines(table, header=header, monospace=True, also_group=True)
-                send_lines([legend], also_group=True)
+                if sent:
+                    send_lines([legend], also_group=True)
             else:
                 sent = send_lines([f"Nexus buy band summary {session_day.strftime('%d %b')}, 3:15 PM: no Buy now or Buy on trigger stock was on watch today."], also_group=True)
+            if not sent:
+                result["retry"] = True          # nothing recorded: the loop tries the table again within the 15:15 slot instead of losing the day's summary
+                return result
             row = BuyBandAlert(user_id=user_id, session_date=session_day, kind="summary", dedupe_key=key, at=now, telegram_sent=sent)
             db.add(row)
             try:
@@ -312,17 +323,26 @@ async def buy_band_alert_loop() -> None:
     """Wakes every 30 seconds; runs each quarter-hour slot once (a slot missed during a restart runs as soon as the process is back within it; a failed slot is not retried)."""
     await asyncio.sleep(75)          # stagger after the other Dhan loops at start-up
     done: tuple[date, time] | None = None
+    tries: dict[tuple[date, time], int] = {}
     while True:
+        key = None
         try:
             now = datetime.now(timezone.utc)
             slot = slot_for(now)
             key = (now.astimezone(IST).date(), slot) if slot else None
             if key is not None and key != done:
-                done = key                                            # one try per slot: a failure waits for the next slot rather than retrying Dhan every 30 seconds
+                tries = {key: tries.get(key, 0) + 1}
+                if tries[key] >= MAX_TRIES_PER_SLOT:
+                    done = key                                        # last try for this slot: a lasting failure waits for the next slot instead of retrying all session
                 result = await asyncio.to_thread(_run_once, now)
                 logger.warning("buy_band_check %s", result)        # warning level so it shows in production logs (one line per 15 minutes in market hours)
+                if not (isinstance(result, dict) and result.get("retry")):
+                    done = key
         except asyncio.CancelledError:
             raise
-        except Exception as error:  # noqa: BLE001 - the next slot tries again
-            logger.warning("buy_band_check_failed error_class=%s", type(error).__name__)
+        except Exception as error:  # noqa: BLE001 - tried again 30 seconds later, up to MAX_TRIES_PER_SLOT times in the slot
+            logger.warning("buy_band_check_failed error_class=%s try=%s", type(error).__name__, tries.get(key, 0) if key else 0)
         await asyncio.sleep(30)
+
+
+MAX_TRIES_PER_SLOT = 3      # a short Dhan or Telegram failure used to lose the slot (and at 15:15 the whole day's table)

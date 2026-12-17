@@ -6705,6 +6705,9 @@ async def dhan_market_depth_stream(
             if stream_task is not None:
                 stream_task.cancel()
 
+    # Setup reads are done: end the transaction so this long-lived socket does not hold a pooled
+    # connection "idle in transaction" for the whole session.
+    db.commit()
     client_monitor = asyncio.create_task(monitor_client())
     subscribed_at = time.monotonic()
     last_depth_monotonic: float | None = None
@@ -8020,6 +8023,9 @@ async def dhan_commodity_quote_stream(
             if task is not None:
                 task.cancel()
 
+    # Setup reads are done: end the transaction so this long-lived socket does not hold a pooled
+    # connection "idle in transaction" for the whole session.
+    db.commit()
     monitor = asyncio.create_task(watch_client())
     # market closed: no live feed at all, only the last close from the REST snapshot, clearly labelled
     pump_task = asyncio.create_task(pump()) if market["open"] else None
@@ -8963,7 +8969,7 @@ async def _dhan_quote_stream(
                         "rows": dhan_summary["stream_rows"] if dhan_summary else [],
                     }
                     last_aggregate_push_at = tick_now
-                logger.info(
+                logger.debug(
                     "ws_send_attempt instrument=%s payload_keys=%s",
                     instrument_id,
                     list(payload),
@@ -8971,7 +8977,7 @@ async def _dhan_quote_stream(
                 await websocket.send_json(
                     jsonable_encoder(payload, custom_encoder={Decimal: str})
                 )
-                logger.info("ws_send_ok instrument=%s", instrument_id)
+                logger.debug("ws_send_ok instrument=%s", instrument_id)
                 client_messages_sent += 1
             except WebSocketDisconnect:
                 raise  # the client left mid-send: not an instrument failure

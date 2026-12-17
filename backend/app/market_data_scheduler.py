@@ -18,7 +18,6 @@ from app.api.market_data import (
     _fresh_dhan_tokens_worker,
     _expected_market_session_date,
     _market_session_state,
-    _process_stream_tick,
     dhan_live_feed_hub,
     latest_quote,
     market_data_provider_for_user,
@@ -51,6 +50,7 @@ from app.models import (
     WatchlistInstrument,
 )
 from app.services.alert_engine import evaluate_rules
+from app.services.trading_calendar import is_session_day
 from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
@@ -423,26 +423,15 @@ async def _consume_backend_dhan_ticks(
     user_id: UUID,
     queue: asyncio.Queue[dict],
 ) -> None:
+    """Drain the backend group's queue. The shared feed already writes every tick it receives (DhanMarketTick rows and the latest dhan_ws quote, in
+    batches: _persist_dhan_packets); this group only keeps the watchlist and holdings subscribed on that socket. Re-processing each tick here repeated
+    that write one tick at a time (about ten queries a tick, all session) and threw the result away. An error message means the shared feed stopped:
+    return, so the capture loop rejoins and the feed starts again instead of staying dead until the token changes."""
     while True:
         event = await queue.get()
-        if event.get("type") != "tick":
-            continue
-        try:
-            await asyncio.to_thread(
-                _process_stream_tick,
-                event["instrument_id"],
-                user_id,
-                event["bar"],
-                quote_source="dhan_ws",
-                freshness_message="Live Dhan WebSocket quote packet received by backend capture.",
-                watchlist=True,
-            )
-        except Exception as error:
-            logger.warning(
-                "Dhan backend tick persistence failed instrument_id=%s error_class=%s",
-                event.get("instrument_id"),
-                type(error).__name__,
-            )
+        if event.get("type") == "error":
+            logger.warning("Dhan backend capture: shared feed stopped (%s); rejoining", event.get("message"))
+            return
 
 
 async def dhan_backend_capture_loop() -> None:
@@ -500,10 +489,8 @@ async def dhan_backend_capture_loop() -> None:
                             "ticker", _BACKEND_DHAN_FEED_GROUP, subscriptions
                         )
                         if consumer is None or consumer.done():
-                            consumer = asyncio.create_task(
-                                _consume_backend_dhan_ticks(user_id, feed_queue),
-                                name="dhan-backend-tick-capture",
-                            )
+                            await release_group()       # the shared feed stopped (or the consumer ended): rejoin on the next pass, which restarts the feed
+                            continue
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -597,14 +584,16 @@ async def market_data_refresh_loop() -> None:
             await asyncio.to_thread(_refresh_quotes)
         except SQLAlchemyError:
             logger.exception("Scheduled market-data refresh encountered a database error")
+        except Exception:  # noqa: BLE001 - any other error (token decrypt, corporate actions, ...) skips one pass instead of ending the 5-minute refresh
+            logger.exception("Scheduled market-data refresh failed; retrying next pass")
         await asyncio.sleep(settings.market_data_refresh_seconds)
 
 
 def _nse_snapshot_slot(now: datetime) -> str | None:
     local = now.astimezone(IST)
-    if local.year not in NSE_CALENDAR_YEARS:
-        return None
     day = local.date()
+    if local.year not in NSE_CALENDAR_YEARS and not is_session_day(day):    # an uncovered year still snapshots its weekdays (logged once)
+        return None
     if (
         day.weekday() >= 5
         or day in NSE_NON_TRADING_DATES

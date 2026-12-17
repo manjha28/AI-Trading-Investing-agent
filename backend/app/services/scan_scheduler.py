@@ -88,7 +88,12 @@ def tick(db: Session, now: datetime | None = None) -> dict[str, int]:
         if strategy is None or strategy.status != "active" or version is None or version.definition is None:
             sched.last_skip_reason, sched.next_run_at = "strategy_not_active", None
             continue
-        defn = StrategyDefinition.model_validate(version.definition)
+        try:
+            defn = StrategyDefinition.model_validate(version.definition)
+        except Exception:  # noqa: BLE001 - one stored definition that no longer validates skips its own schedule, never every other scan
+            sched.last_skip_reason, sched.next_run_at = "strategy_definition_invalid", None
+            logger.warning("scan_schedule_skipped strategy=%s reason=definition_invalid", sched.strategy_id)
+            continue
         from app.services.engine_strategies import is_engine
         if is_engine(defn):                                             # backtest-only: queueing it only produced a run of nothing every cycle
             sched.last_skip_reason, sched.next_run_at = "backtest_only_strategy_not_scanned", None

@@ -11,6 +11,8 @@ from app.config import settings
 WORKER_LOOPS = frozenset({
     "research_daily", "ipo_watch", "news_ingest", "news_sentiment", "valuation_refresh", "fundamentals", "corporate_actions",
     "master_bars", "minute_completion", "history_tiers", "daily_closes", "jobs",
+    "daily_report",         # rebuilds a stale stored Daily report; the web process only serves the stored copy (report_store.serve)
+    "zone_live",            # zone board: Dhan candles + the CPU-heavy board build every 2 minutes; the web process reads the stored board (zone_board.get_board)
 })
 WEB_LOCK_KEY = 7_201_126_001        # the key every process used before the split, kept for the web process and for "all"
 WORKER_LOCK_KEY = 7_201_126_002

@@ -49,7 +49,10 @@ async def _execute(job: ClaimedJob, worker_id: str) -> None:
     async def beat() -> None:
         while True:
             await asyncio.sleep(HEARTBEAT_SECONDS)
-            await asyncio.to_thread(_heartbeat_only, job.id, worker_id)
+            try:
+                await asyncio.to_thread(_heartbeat_only, job.id, worker_id)
+            except Exception:  # noqa: BLE001 - a missed beat is retried; a dead beater would lose the lease and throw the finished result away
+                logger.warning("job_heartbeat_failed job=%s", job.id, exc_info=True)
 
     beater = asyncio.create_task(beat())
     try:
@@ -134,4 +137,6 @@ async def job_worker_loop() -> None:
             raise
         except SQLAlchemyError:
             logger.exception("job worker database error")
+        except Exception:  # noqa: BLE001 - one bad schedule or handler lookup must not end the worker: no backtest or scan would ever run again
+            logger.exception("job worker error; continuing")
         await asyncio.sleep(POLL_SECONDS)

@@ -69,6 +69,8 @@ def test_a_ready_to_buy_card_for_a_dhan_holding_moves_to_hold_with_already_held_
     monkeypatch.setattr(rr, "user_universe", lambda d, u: [held, fresh])
     buy = {"swing": "BUY", "positional": "HOLD", "long_term": "HOLD"}
     monkeypatch.setattr(rr.research_pipeline, "latest_brief", lambda d, u, iid: _brief(buy))
+    _one = rr.research_pipeline.latest_brief
+    monkeypatch.setattr(rr.research_pipeline, "latest_briefs", lambda d, u, ids, _one=_one: {i: b for i in ids if (b := _one(d, u, i)) is not None})
     rep = rr.build_report(db, uid, NOW)
     by = {r["symbol"]: r for rows in rep["buckets"].values() for r in rows}
     assert by["JAMNAAUTO"]["bucket"] == "hold" and "Already held (Held at Dhan: 7)" in by["JAMNAAUTO"]["action"] and by["JAMNAAUTO"]["levels"].get("swing")
@@ -82,6 +84,8 @@ def test_not_enough_data_is_split_into_not_current_and_insufficient_evidence(db,
     insuff = {"swing": "INSUFFICIENT_EVIDENCE", "positional": "INSUFFICIENT_EVIDENCE", "long_term": "INSUFFICIENT_EVIDENCE"}
     briefs = {stale.id: _brief({"swing": "BUY", "positional": "BUY", "long_term": "BUY"}, technicals="stale"), thin.id: _brief(insuff, annual=False)}
     monkeypatch.setattr(rr.research_pipeline, "latest_brief", lambda d, u, iid: briefs[iid])
+    _one = rr.research_pipeline.latest_brief
+    monkeypatch.setattr(rr.research_pipeline, "latest_briefs", lambda d, u, ids, _one=_one: {i: b for i in ids if (b := _one(d, u, i)) is not None})
     rep = rr.build_report(db, uid, NOW)
     assert [r["symbol"] for r in rep["buckets"]["stale_data"]] == ["STALECO"] and [r["symbol"] for r in rep["buckets"]["not_enough_data"]] == ["THINCO"]       # stale and thin are separate buckets
     rows = {r["symbol"]: r for r in rep["buckets"]["stale_data"] + rep["buckets"]["not_enough_data"]}
@@ -110,6 +114,8 @@ def test_with_the_stock_verdict_flag_on_the_buckets_follow_the_verdicts(db, monk
     monkeypatch.setattr(rr, "user_universe", lambda d, u: [a, b, c])
     buy = {"swing": "BUY", "positional": "BUY", "long_term": "HOLD"}
     monkeypatch.setattr(rr.research_pipeline, "latest_brief", lambda d, u, iid: _brief(buy))
+    _one = rr.research_pipeline.latest_brief
+    monkeypatch.setattr(rr.research_pipeline, "latest_briefs", lambda d, u, ids, _one=_one: {i: b for i in ids if (b := _one(d, u, i)) is not None})
     for inst, verdicts in ((a, ("buy_now", "watch", "not_now")), (b, ("buy_on_trigger", "not_now", "avoid")), (c, ("not_now", "avoid", "watch"))):
         for h, v in zip(("swing", "positional", "long_term"), verdicts):
             db.add(StockVerdict(instrument_id=inst.id, user_id=uid, as_of=date(2026, 11, 22), computed_at=NOW, horizon=h, verdict=v, evidence_score=50.0, lens={}, reasons={}, model_version="t"))
@@ -141,6 +147,8 @@ def test_a_stale_stored_close_marks_the_card_not_current_and_builds_no_levels(db
     buy = {"swing": "BUY", "positional": "BUY", "long_term": "BUY"}
     briefs = {old.id: _brief(buy), current.id: _brief(buy)}
     monkeypatch.setattr(rr.research_pipeline, "latest_brief", lambda d, u, iid: briefs[iid])
+    _one = rr.research_pipeline.latest_brief
+    monkeypatch.setattr(rr.research_pipeline, "latest_briefs", lambda d, u, ids, _one=_one: {i: b for i in ids if (b := _one(d, u, i)) is not None})
     after_close = dt(2026, 11, 23, 12, 0, tzinfo=tz.utc)                       # Mon 23 Nov 17:30 IST: the 23 Nov candle should be stored
     rep = rr.build_report(db, uid, after_close)
     stale = {r["symbol"]: r for r in rep["buckets"]["stale_data"]}
@@ -174,6 +182,8 @@ def test_a_review_on_a_holding_is_listed_first_and_outranks_a_buy_on_another_hor
         b.sections["engine_v5"] = {"version": engine_v5.VERSION, "horizons": {"swing": hv("buy_now", levels={"status": "available"}), "positional": hv("watch"), "long_term": lt}}
         return run, b
     monkeypatch.setattr(rr.research_pipeline, "latest_brief", brief)
+    _one = rr.research_pipeline.latest_brief
+    monkeypatch.setattr(rr.research_pipeline, "latest_briefs", lambda d, u, ids, _one=_one: {i: b for i in ids if (b := _one(d, u, i)) is not None})
     rep = rr.build_report(db, uid, NOW)
     hold = rep["buckets"]["hold"]
     assert [r["symbol"] for r in hold] == ["JAMNAAUTO", "ALPHA"]

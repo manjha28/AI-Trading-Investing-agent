@@ -123,8 +123,28 @@ def _leader(loop_factory, name: str) -> "asyncio.Task":
     if not _role.runs_here(name):
         return asyncio.create_task(_not_here())
     if not settings.scheduler_leader_election_enabled:
-        return asyncio.create_task(loop_factory())
-    return asyncio.create_task(run_as_leader(scheduler_election, loop_factory, name))
+        task = asyncio.create_task(_supervised(loop_factory, name))
+    else:
+        task = asyncio.create_task(run_as_leader(scheduler_election, loop_factory, name))
+    _BACKGROUND_TASKS.add(task)                     # asyncio keeps only weak references: an unreferenced loop task can be collected and its error never logged
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
+
+_BACKGROUND_TASKS: set = set()
+
+
+async def _supervised(loop_factory, name: str, restart_seconds: float = 30.0) -> None:
+    """Without leader election: run the loop, and restart it after a pause if it crashes (a clean return ends it)."""
+    while True:
+        try:
+            await loop_factory()
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a crashed data loop must come back, not stay dead until the next deploy
+            logging.getLogger(__name__).exception("Background loop %s crashed; restarting in %ss", name, restart_seconds)
+            await asyncio.sleep(restart_seconds)
 
 
 import logging as _logging
@@ -166,9 +186,14 @@ async def lifespan(_app: FastAPI):
     if run_background:
         from app.loop_watchdog import watch_event_loop
         watchdog_task = asyncio.create_task(watch_event_loop())       # logs what blocked the event loop (a blocked loop drops the broker feeds)
+    if run_background:
+        # Every asyncio.to_thread in this process (feed writes, tick handling, leader heartbeats, passes) shares the default executor, which is only
+        # min(32, cpus + 4) threads: on a small VM a few long passes queue the feed's own writes behind them. A larger pool keeps short work moving.
+        from concurrent.futures import ThreadPoolExecutor
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=settings.default_executor_threads, thread_name_prefix="nexus-bg"))
     if settings.job_worker_enabled and run_background and _role.runs_here("jobs"):
         from app.jobs_worker import job_worker_loop
-        jobs_task = asyncio.create_task(job_worker_loop())
+        jobs_task = asyncio.create_task(_supervised(job_worker_loop, "jobs"))
     if run_background:
         snapshot_task = _leader(portfolio_snapshot_loop, 'portfolio_snapshot')
         dhan_capture_task = _leader(dhan_backend_capture_loop, 'dhan_capture')
@@ -190,6 +215,9 @@ async def lifespan(_app: FastAPI):
     if settings.research_daily_enabled and run_background:
         from app.research_daily import research_daily_loop
         research_daily_task = _leader(research_daily_loop, 'research_daily')
+        from app.services.report_store import report_refresh_loop
+        if _role.role() == "worker":
+            _leader(report_refresh_loop, 'daily_report')              # split deployment only: with one process, a page visit still rebuilds in the background as before
     if settings.universe_close_refresh_enabled and run_background:
         universe_task = _leader(universe_close_refresh_loop, 'universe_closes')
     if run_background:

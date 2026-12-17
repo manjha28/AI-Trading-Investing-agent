@@ -89,6 +89,7 @@ async def run_as_leader(
     *,
     poll_seconds: float = 30.0,
     heartbeat_seconds: float = 10.0,
+    restart_seconds: float = 30.0,
 ) -> None:
     """Run ``loop_factory()`` only while this process holds leadership.
 
@@ -109,8 +110,15 @@ async def run_as_leader(
             while True:
                 done, _ = await asyncio.wait({task}, timeout=heartbeat_seconds)
                 if done:
-                    task.result()  # re-raise loop errors; a clean return ends the wrapper
-                    return
+                    exc = task.exception()
+                    if exc is None:
+                        return  # a clean return ends the wrapper
+                    # A crashed loop must not stay dead while this process keeps the lock (no other replica could take over): log it and
+                    # start it again after a pause, so one bad tick never stops a data pipeline until the next restart.
+                    logger.error("Scheduler loop %s crashed; restarting in %ss", name, restart_seconds, exc_info=exc)
+                    await asyncio.sleep(restart_seconds)
+                    task = asyncio.ensure_future(loop_factory())
+                    continue
                 if not await asyncio.to_thread(election.heartbeat):
                     logger.warning("Scheduler leadership lost: stopping %s", name)
                     task.cancel()

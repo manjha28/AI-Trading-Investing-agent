@@ -452,6 +452,12 @@ def _financial_trend_section(
             for candidate in rows
             if candidate.period_type == row.period_type
             and 360 <= (row.period_end - candidate.period_end).days <= 370
+            # standalone against consolidated is not a growth figure: compare only within one known basis
+            and not (
+                getattr(row, "statement_basis", None) is not None
+                and getattr(candidate, "statement_basis", None) is not None
+                and candidate.statement_basis != row.statement_basis
+            )
         ]
         previous = min(
             prior,
@@ -797,6 +803,17 @@ def _daily_frame(db: Session, instrument_id: UUID, source: str | None, *, limit:
                         columns=["date", "open", "high", "low", "close", "volume"]).drop_duplicates("date").set_index("date")
 
 
+def _split_adjusted(db: Session, user_id: UUID, instrument_id: UUID, frame):
+    """The frame on today's share basis: bars that are still raw at a stored split/bonus ex-date are scaled (levels_v2 detects
+    provider-adjusted bars and leaves them alone). Returns (frame, audit)."""
+    from app.models import CorporateAction
+    from app.services import levels_v2
+    acts = [(r.ex_date, r.action_type, float(r.ratio)) for r in db.scalars(select(CorporateAction).where(
+        CorporateAction.user_id == user_id, CorporateAction.instrument_id == instrument_id,
+        CorporateAction.action_type.in_(("split", "bonus")), CorporateAction.ratio.is_not(None)))]
+    return levels_v2.adjust_raw_bars(frame, acts)
+
+
 def _benchmark_series(db: Session):
     """NIFTY 50 (or a tracking ETF) daily closes if real bars are stored; None otherwise, so relative strength is reported as not scored."""
     for symbol in BENCHMARK_SYMBOLS:
@@ -888,18 +905,14 @@ def render_brief(
         if technicals.get("status") == "available":
             import pandas as pd
             frame = _daily_frame(db, instrument.id, technicals.get("source"))
-            if settings.pipeline_v2_enabled and frame is not None:          # Nexus v2 phase 3: a still-forming daily bar is never completed; tradability gates for every horizon
+            if frame is not None:       # a still-forming daily bar is never treated as completed, whichever engine flags are on
                 from app.services import gates_v2
                 _now = datetime.now(timezone.utc)
                 frame = gates_v2.drop_forming_bar(frame, _now)
-                gates = gates_v2.compute(db, instrument.id, user_id, frame, _now)
+                if settings.pipeline_v2_enabled:                            # Nexus v2 phase 3: tradability gates for every horizon
+                    gates = gates_v2.compute(db, instrument.id, user_id, frame, _now)
             if settings.levels_v2_active and frame is not None and user_id is not None:      # Nexus v2: adjust only bars that are actually raw at a split/bonus ex-date
-                from app.models import CorporateAction
-                from app.services import levels_v2
-                acts = [(r.ex_date, r.action_type, float(r.ratio)) for r in db.scalars(select(CorporateAction).where(
-                    CorporateAction.user_id == user_id, CorporateAction.instrument_id == instrument.id,
-                    CorporateAction.action_type.in_(("split", "bonus")), CorporateAction.ratio.is_not(None)))]
-                frame, price_basis = levels_v2.adjust_raw_bars(frame, acts)
+                frame, price_basis = _split_adjusted(db, user_id, instrument.id, frame)
             sections["technical_engine"] = technical_engine.analyze(frame, _benchmark_series(db), as_of=pd.Timestamp(datetime.now(IST).date())) if frame is not None else {
                 "status": "unavailable", "reason": "No daily candles are stored.", "horizons": {}}
         else:
@@ -952,6 +965,8 @@ def render_brief(
         if v5_frame is not None:
             from app.services import gates_v2
             v5_frame = gates_v2.drop_forming_bar(v5_frame, datetime.now(timezone.utc))
+            if user_id is not None:     # V5 levels are on today's share basis: raw bars before a split/bonus would read as a crash
+                v5_frame, _v5_basis = _split_adjusted(db, user_id, instrument.id, v5_frame)
         sections["engine_v5"] = engine_v5.build_section(db, instrument, sections, v5_frame, _benchmark_series(db), datetime.now(IST).date())
     except Exception as exc:  # noqa: BLE001
         logger.exception("research_engine_v5_failed error_class=%s", type(exc).__name__)
@@ -1927,3 +1942,29 @@ def latest_brief(
         .limit(1)
     ).first()
     return (result[0], result[1]) if result else None
+
+
+def latest_briefs(db: Session, user_id: UUID, instrument_ids: list[UUID]) -> dict[UUID, tuple[InstrumentResearchRun, InstrumentResearchBrief]]:
+    """``latest_brief`` for many stocks in one query (the newest run that has a brief, per stock). The daily report used to ask once per stock."""
+    if not instrument_ids:
+        return {}
+    from sqlalchemy import func as _func
+    newest = (
+        select(
+            InstrumentResearchRun.id.label("run_id"),
+            _func.row_number().over(
+                partition_by=InstrumentResearchRun.instrument_id,
+                order_by=InstrumentResearchRun.started_at.desc(),
+            ).label("rn"),
+        )
+        .join(InstrumentResearchBrief, InstrumentResearchBrief.run_id == InstrumentResearchRun.id)
+        .where(InstrumentResearchRun.user_id == user_id, InstrumentResearchRun.instrument_id.in_(list(instrument_ids)))
+        .subquery()
+    )
+    rows = db.execute(
+        select(InstrumentResearchRun, InstrumentResearchBrief)
+        .join(InstrumentResearchBrief, InstrumentResearchBrief.run_id == InstrumentResearchRun.id)
+        .join(newest, newest.c.run_id == InstrumentResearchRun.id)
+        .where(newest.c.rn == 1)
+    ).all()
+    return {run.instrument_id: (run, brief) for run, brief in rows}

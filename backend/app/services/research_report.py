@@ -404,8 +404,14 @@ def build_report(db: Session, user_id: UUID, now: datetime | None = None) -> dic
         universe = universe + list(db.scalars(select(Instrument).where(Instrument.id.in_(list(missing)))))
         last_closes.update(last_close_dates(db, list(missing)))
     log_items: list[dict[str, Any]] = []
-    for instrument in universe:
-        latest = research_pipeline.latest_brief(db, user_id, instrument.id)
+    def _with_briefs(instruments: list, size: int = 200):
+        for k in range(0, len(instruments), size):           # one query per 200 stocks instead of one per stock; chunked so the briefs are not all held at once
+            part = instruments[k:k + size]
+            got = research_pipeline.latest_briefs(db, user_id, [i.id for i in part])
+            for item in part:
+                yield item, got.get(item.id)
+
+    for instrument, latest in _with_briefs(universe):
         row: dict[str, Any] = {"instrument_id": str(instrument.id), "symbol": instrument.symbol, "name": instrument.display_name, "venue": instrument.venue, "wider_market": instrument.id not in base_ids,
                                "held": instrument.symbol.upper() in held, "quantity": str(held[instrument.symbol.upper()]) if instrument.symbol.upper() in held else None,
                                "held_text": (held_info.get(instrument.symbol.upper()) or {}).get("text"), "held_sources": (held_info.get(instrument.symbol.upper()) or {}).get("sources"),

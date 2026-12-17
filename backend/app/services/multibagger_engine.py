@@ -87,6 +87,27 @@ def adjusted_shares(rows: list[dict[str, Any]], splits: list[tuple[date, float]]
     return out
 
 
+def adjusted_eps(rows: list[dict[str, Any]], splits: list[tuple[date, float]]) -> list[float | None]:
+    """EPS per annual row on today's share basis. A row's EPS is divided by the split/bonus multiplier after its period end only when
+    the EPS is still on the old basis, i.e. profit / EPS is nearer the old share count than the restated one; a provider that already
+    restated EPS is left alone. Without a share count to tell, the EPS is used as stored."""
+    out: list[float | None] = []
+    restated = adjusted_shares(rows, splits)
+    for r, sh_now in zip(rows, restated):
+        eps, pat, sh = _f(r.get("eps")), _f(r.get("pat")), _f(r.get("shares"))
+        mult = 1.0
+        for ex, ratio in splits:
+            if ex > r["period_end"] and ratio and ratio > 0:
+                mult *= ratio
+        if eps is None or abs(mult - 1.0) < 1e-9 or not eps or pat is None or sh is None or sh_now is None or sh <= 0:
+            out.append(eps)
+            continue
+        implied = pat / eps
+        raw_basis = implied > 0 and abs(math.log(implied / sh)) < abs(math.log(implied / sh_now))
+        out.append(eps / mult if raw_basis else eps)
+    return out
+
+
 def ebit_of(r: dict[str, Any]) -> tuple[float | None, str]:
     """EBIT = PBT + interest; fallback operating margin x revenue (labelled approximate); None if neither."""
     pbt, intr = _f(r.get("pbt")), _f(r.get("interest"))
@@ -275,7 +296,8 @@ def stage_g(x: dict[str, Any], cfg: MultibaggerConfig, kind: str) -> tuple[dict[
     span = 3 if len(ann) >= 4 else 2 if len(ann) == 3 else 0                       # 3 annual periods (a new listing's restated pre-IPO years) give a 2-year CAGR, labelled
     rc = cagr(revs[-span - 1], revs[-1], span) if span else None
     pc = cagr(pats[-span - 1], pats[-1], span) if span else None
-    facts.update({"revenue_cagr_3y": rc, "pat_cagr_3y": pc, "cagr_years": span or None, "eps_cagr_3y": cagr(_series(ann, "eps")[-span - 1], _series(ann, "eps")[-1], span) if span else None})
+    eps_series = adjusted_eps(ann, x.get("splits") or [])
+    facts.update({"revenue_cagr_3y": rc, "pat_cagr_3y": pc, "cagr_years": span or None, "eps_cagr_3y": cagr(eps_series[-span - 1], eps_series[-1], span) if span else None})
     parts.append(("revenue_cagr", 0.25, None if rc is None else _lerp(rc * 100, list(cfg.rev_cagr_anchors))))
     parts.append(("pat_cagr", 0.25, None if pc is None else _lerp(min(pc, 0.60) * 100, list(cfg.pat_cagr_anchors))))
     ok_years, n_years = 0, 0
@@ -738,7 +760,8 @@ def thesis_alerts(x: dict[str, Any], result: dict[str, Any], previous_class: str
     eg = (result.get("scores") or {}).get("G")
     cg = None
     if len(ann) >= 4:
-        cg = cagr(_f(ann[-4].get("eps")), _f(ann[-1].get("eps")), 3)
+        eps_series = adjusted_eps(ann, x.get("splits") or [])
+        cg = cagr(eps_series[-4], eps_series[-1], 3)
     if pe and cg and cg > 0 and pe > 2.5 * cg * 100 and med_pe and pe > 1.5 * med_pe:
         out.append({"kind": "valuation_trim", "text": f"PE {pe:.0f} is above 2.5x EPS growth and 1.5x its own median: consider trimming (not selling)."})
     if result.get("class") == "avoid" and previous_class not in (None, "avoid"):

@@ -428,7 +428,10 @@ def fair_value(years: list[dict[str, Any]], kind: str, price: float | None, shar
         k = cfg.discount_rate
 
         def pb(roe: float) -> float:
-            return max(roe - g, 0.0) / (k - g) if roe > g else max(roe, 0.0) / k
+            # Growth adds value only when the return beats the cost of equity, so take the better of the
+            # no-growth value and the growing value. This rises with ROE everywhere; the old split at roe == g
+            # dropped the multiple to almost nothing just above the growth rate.
+            return max(max(roe, 0.0) / k, (roe - g) / (k - g), 0.0)
         n = len(roes)
         vals = [pb(roes[max(0, n // 4 - (1 if n % 4 == 0 else 0))]) * bvps, pb(median(roes)) * bvps, pb(roes[min(n - 1, (3 * n) // 4)]) * bvps]
         method = "justified price to book"
@@ -664,6 +667,8 @@ def quarterly_growth(quarters: list[dict[str, Any]], as_of: date | None = None, 
 
 def _quarter_end(d: date) -> date:
     """The latest calendar quarter end on or before d."""
+    if (d.month, d.day) in ((3, 31), (6, 30), (9, 30), (12, 31)):
+        return d
     m = ((d.month - 1) // 3) * 3
     return date(d.year - 1, 12, 31) if m == 0 else date(d.year, m, 30 if m in (6, 9) else 31)
 

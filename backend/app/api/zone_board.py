@@ -80,7 +80,7 @@ def board(universe: Universe = Query(default="all"), show_untradeable: bool = Qu
     top_up = sorted((s for s in path_candidates if s["change_pct"] >= 0), key=lambda s: s["change_pct"], reverse=True)[:30]
     top_down = sorted((s for s in path_candidates if s["change_pct"] < 0), key=lambda s: s["change_pct"])[:30]
     path_syms = {s["symbol"] for s in top_up + top_down} | {s["symbol"] for s in path_candidates if s.get("zones")}
-    sb = zb.strength_board(db, b, universe, held)
+    sb = zb.strength_board_cached(db, b, universe, held)
     atr = {r["symbol"]: r["daily_atr_pct"] for r in sb["bullish"] + sb["bearish"]}
     flow = {d: zb.flow_strength(ranked[d], d, atr) for d in ("bullish", "bearish")}
     return {

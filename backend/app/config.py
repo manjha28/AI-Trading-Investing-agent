@@ -188,6 +188,7 @@ class Settings(BaseSettings):
 
     db_pool_size: int = 20                                          # the default pool (5 + 10 overflow) was smaller than the 40-thread request pool: slow reports starved every other request
     db_max_overflow: int = 20
+    default_executor_threads: int = 24                              # asyncio.to_thread pool per process (main.py lifespan); the stock default is min(32, cpus + 4)
     db_pool_timeout_seconds: float = 20.0
     request_timeout_seconds: float = 120.0                          # a request that runs longer gets a 504 instead of holding the client (and its pool connection) for minutes; 0 = off
     resend_api_key: SecretStr | None = None
@@ -425,6 +426,34 @@ NSE_UNVERIFIED_HOLIDAYS: frozenset[date] = frozenset(
 # Every date that is not a regular NSE trading day, for callers that only need
 # "is this a trading day" (the single NSE holiday calendar; do not duplicate it).
 NSE_NON_TRADING_DATES: frozenset[date] = NSE_EQUITY_HOLIDAYS | NSE_UNVERIFIED_HOLIDAYS
+
+
+def _env_calendar_extension() -> tuple[frozenset[int], frozenset[date]]:
+    """A new year's NSE holidays without a code change: ``NSE_EXTRA_HOLIDAYS`` (comma-separated ISO dates, copied from NSE's trading-holiday circular)
+    and ``NSE_EXTRA_CALENDAR_YEARS`` (the years those dates fully cover). Read from the process environment (docker env_file) at import, so every
+    module that imports the calendar constants sees the same dates. A malformed date is ignored, never guessed."""
+    import os
+    holidays: set[date] = set()
+    for raw in os.environ.get("NSE_EXTRA_HOLIDAYS", "").split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            holidays.add(date.fromisoformat(raw))
+        except ValueError:
+            continue
+    years: set[int] = set()
+    for raw in os.environ.get("NSE_EXTRA_CALENDAR_YEARS", "").split(","):
+        raw = raw.strip()
+        if raw.isdigit() and len(raw) == 4:
+            years.add(int(raw))
+    return frozenset(years), frozenset(holidays)
+
+
+_EXTRA_YEARS, _EXTRA_HOLIDAYS = _env_calendar_extension()
+NSE_CALENDAR_YEARS = NSE_CALENDAR_YEARS | _EXTRA_YEARS
+NSE_EQUITY_HOLIDAYS = NSE_EQUITY_HOLIDAYS | _EXTRA_HOLIDAYS
+NSE_NON_TRADING_DATES = NSE_NON_TRADING_DATES | _EXTRA_HOLIDAYS
 # Muhurat special session (Sunday 2026-11-08). Its hours are not configured, so
 # the session state for this date is unknown.
 NSE_SPECIAL_SESSION_DATES: frozenset[date] = frozenset({date(2026, 11, 8)})

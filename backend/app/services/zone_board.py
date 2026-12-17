@@ -385,7 +385,9 @@ def analyse_stock(frame1: pd.DataFrame, cfg: ZoneConfig = CFG, adtv_crore: float
     if c5.empty:
         return {"hidden": "no_candles", "detail": "No completed 5-minute candle."}
     c5day = c5["time"].dt.tz_convert(IST).dt.date
-    start = int(np.argmax((c5day == session).to_numpy()))
+    in_session = (c5day == session).to_numpy()
+    # argmax of an all-False mask is 0, which would count the previous session's candles as today's
+    start = int(np.argmax(in_session)) if in_session.any() else len(c5)
     n_today = len(c5) - start
     if n_today < cfg.min_candles:
         return {"hidden": "too_early", "detail": f"Only {n_today} completed 5-minute candles this session; at least {cfg.min_candles} are needed."}
@@ -669,7 +671,13 @@ def _load_stored(db: Session) -> dict[str, Any] | None:
 def get_board(db: Session, now: datetime | None = None) -> dict[str, Any]:
     """The computed board. Fresh for ``CACHE_SECONDS``; after that the OLD board is returned at once while one background thread rebuilds it (stale-while-revalidate),
     so no request waits for the build and the web threads are not tied up. With nothing in memory (a restart, another worker) the last STORED board is returned at once
-    and rebuilt in the background; only a first-ever call with nothing stored waits. ``built_at`` on the board says how old it is."""
+    and rebuilt in the background; only a first-ever call with nothing stored waits. ``built_at`` on the board says how old it is.
+
+    In the web process of a split deployment (PROCESS_ROLE=web) the board is built by the worker's zone_live loop and only READ here: the build is pure
+    CPU over every stock's 1-minute bars, and running it in the web process held Python's lock while pages and the live feed waited."""
+    from app import process_role
+    if process_role.role() == "web":
+        return _get_board_readonly(db, now)
     with _lock:
         board, age = _cache["board"], _time.monotonic() - _cache["at"]
         if board is not None and age < CACHE_SECONDS:
@@ -688,6 +696,58 @@ def get_board(db: Session, now: datetime | None = None) -> dict[str, Any]:
         _cache.update(at=_time.monotonic(), board=board)
     _store(db, board, _time.monotonic() - started)
     return board
+
+
+def _stored_built_at(db: Session) -> datetime | None:
+    try:
+        with Session(bind=db.get_bind()) as s:
+            return s.scalar(select(ComputedBoard.built_at).where(ComputedBoard.kind == STORED_KIND))
+    except Exception:
+        logging.getLogger(__name__).warning("stored zone board time could not be read", exc_info=True)
+        return None
+
+
+def _get_board_readonly(db: Session, now: datetime | None) -> dict[str, Any]:
+    """Web process: serve the stored board, reloading it only when the worker stored a newer one (one small query every CACHE_SECONDS)."""
+    with _lock:
+        board, age = _cache["board"], _time.monotonic() - _cache["at"]
+        if board is not None and age < CACHE_SECONDS:
+            return board
+        loaded_at = _cache.get("stored_at")
+    stored_at = _stored_built_at(db)
+    if board is not None and stored_at is not None and stored_at == loaded_at:
+        with _lock:
+            _cache["at"] = _time.monotonic()
+        return board
+    stored = _load_stored(db) if stored_at is not None else None
+    if stored is not None:
+        with _lock:
+            _cache.update(at=_time.monotonic(), board=stored, stored_at=stored_at)
+        return stored
+    if board is not None:
+        return board
+    # Nothing stored yet (first start of a new database): build once here so the page is not empty; the worker keeps it current from then on.
+    started = _time.monotonic()
+    board = build_board(db, now)
+    with _lock:
+        _cache.update(at=_time.monotonic(), board=board)
+    _store(db, board, _time.monotonic() - started)
+    return board
+
+
+_strength_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+
+def strength_board_cached(db: Session, board: dict[str, Any], universe: str, held: set[str]) -> dict[str, Any]:
+    """strength_board's inputs (the board and the daily bars) change only when the board is rebuilt: compute it once per build and selection."""
+    key = (board.get("built_at"), universe, frozenset(held))
+    hit = _strength_cache.get(key)
+    if hit is None:
+        hit = strength_board(db, board, universe, held)
+        if len(_strength_cache) > 16:
+            _strength_cache.clear()
+        _strength_cache[key] = hit
+    return hit
 
 
 def refresh_now(db: Session, now: datetime | None = None) -> dict[str, Any]:
