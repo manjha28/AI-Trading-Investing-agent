@@ -91,6 +91,10 @@ def run_pass(now: datetime | None = None, *, budget_seconds: float | None = None
             instruments = lab.master_instruments(db, user.id, limit=None)
             if not live:
                 instruments = _missing_session_end(db, instruments, now)      # after the close: only what still lacks the end of the session
+            else:
+                from app import zone_live_refresh as zl
+                covered = zl.covered_ids(now)
+                instruments = [i for i in instruments if i.id not in covered]  # the zone board's loop refreshes its live-zone stocks every pass: spend the shared Dhan rate on the rest
             if not instruments:
                 continue
             users += 1

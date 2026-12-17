@@ -36,6 +36,8 @@ CYCLE_DELAY_SECONDS = 15                           # after the boundary, so the 
 MIN_REQUEST_GAP = 0.4                              # at most 2.5 candle requests a second across all workers (the Dhan candle gate spaces them the same way): about 90 s for a 220-stock pass
 WORKERS = 4
 OVERLAP_MINUTES = 12                               # each pass re-asks the last few minutes, so a missed pass or a short outage heals itself
+PASS_BUDGET_SECONDS = CYCLE_MINUTES * 60 - 15      # a pass stops asking before the next one is due: the live-zone stocks go first, the rest of the slice waits for the next pass instead of making every pass late
+COVERED_FOR = timedelta(minutes=6)                 # the 1-minute rotation (master_bar_refresh) leaves this loop's live-zone stocks alone while a pass ran this recently
 
 
 _gate = threading.Lock()
@@ -126,17 +128,22 @@ def _chunk(ids: list[UUID], parts: int) -> list[list[UUID]]:
     return [ids[i::parts] for i in range(parts) if ids[i::parts]]      # round-robin keeps the shown stocks at the front of every worker's list
 
 
-def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime, starts: dict[UUID, datetime] | None = None) -> dict[str, int]:
+def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime, starts: dict[UUID, datetime] | None = None, deadline: float | None = None) -> dict[str, Any]:
+    """Fetch the newest 1-minute candles for ``ids`` in order. With ``deadline`` (a monotonic time) the stocks not reached by then are left for the next pass and returned as ``skipped``."""
     from app.api import market_data as md
     from app.db import engine
     from app.services import history_backfill
     done = failed = 0
+    skipped: list[UUID] = []
     with Session(engine) as db:
         user = db.get(User, user_id)
         if user is None:
-            return {"done": 0, "failed": len(ids)}
+            return {"done": 0, "failed": len(ids), "skipped": []}
         provider = md.market_data_provider_for_user(db, user_id)
-        for iid in ids:
+        for n, iid in enumerate(ids):
+            if deadline is not None and _time.monotonic() >= deadline:
+                skipped = list(ids[n:])
+                break
             instrument = db.get(Instrument, iid)
             if instrument is None:
                 continue
@@ -149,7 +156,7 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
                 logger.warning("zone_live_failed symbol=%s reason=%s", instrument.symbol, reason[:100])
             else:
                 done += 1
-    return {"done": done, "failed": failed}
+    return {"done": done, "failed": failed, "skipped": skipped}
 
 
 def capture_depth(user_id: UUID, ids: list[UUID], now: datetime | None = None) -> int:
@@ -188,6 +195,13 @@ def capture_depth(user_id: UUID, ids: list[UUID], now: datetime | None = None) -
 
 
 _tail_offset = 0
+_covered: dict[str, Any] = {"ids": frozenset(), "at": None}
+
+
+def covered_ids(now: datetime) -> frozenset[UUID]:
+    """The live-zone stocks this loop refreshes on every pass, while its last pass is recent; empty otherwise, so nothing is left unrefreshed if this loop stops."""
+    at = _covered["at"]
+    return _covered["ids"] if at is not None and timedelta(0) <= now - at <= COVERED_FOR else frozenset()
 
 
 def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_hidden: bool = True) -> dict[str, Any] | None:
@@ -208,7 +222,6 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
             tail_syms = [s for s in tail_syms if s in board["stocks"]]
         top, tail = _ids(db, top_syms, board), _ids(db, tail_syms, board)
         shown_ids = _ids(db, sorted(board["stocks"]), board)
-    _tail_offset = next_offset
     depth: int | str
     from app.zone_feed import feed_current
     with Session(engine) as db:
@@ -224,12 +237,19 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
     day_start, _ = window(now, True)
     starts = {iid: day_start for iid in tail}               # a tail stock is visited every few passes: ask from the open so nothing is missed (one request either way)
     ids = top + tail
-    totals = {"done": 0, "failed": 0}
+    totals = {"done": 0, "failed": 0, "skipped": 0}
+    skipped_tail = 0
+    tail_set = set(tail)
+    _covered.update(ids=frozenset(top), at=now)
+    deadline = t0 + PASS_BUDGET_SECONDS
     if ids:
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            for r in pool.map(lambda part: refresh_chunk(user_id, part, start, end, starts), _chunk(ids, WORKERS)):
+            for r in pool.map(lambda part: refresh_chunk(user_id, part, start, end, starts, deadline), _chunk(ids, WORKERS)):
                 totals["done"] += r["done"]
                 totals["failed"] += r["failed"]
+                totals["skipped"] += len(r["skipped"])
+                skipped_tail += sum(1 for i in r["skipped"] if i in tail_set)
+    _tail_offset = next_offset - skipped_tail               # the slice not reached is asked first on the next pass (plan_pass takes the offset modulo the list)
     fetched = _time.monotonic() - t0
     with Session(engine) as db:
         zb.refresh_now(db)

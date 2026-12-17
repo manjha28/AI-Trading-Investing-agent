@@ -3542,7 +3542,8 @@ def _fetch_provider_history(
             if request_budget[0] <= 0:
                 raise MarketDataProviderError("provider_request_cap_reached")
             request_budget[0] -= 1
-        _wait_for_provider(_provider_host(active_provider))
+        if getattr(active_provider, "name", "") != "dhan":
+            _wait_for_provider(_provider_host(active_provider))      # Dhan is spaced by its adapter across the web and worker processes (dhan_history_min_gap_seconds); this extra one-a-second gate held every zone pass to a third of that
         try:
             returned = active_provider.get_historical_bars(
                 candidate, interval, start, end, limit

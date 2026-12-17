@@ -8,8 +8,8 @@ from app.models import Instrument, MarketBar, MarketQuote
 from app.services import report_prices
 from tests.test_crypto_delta import engine  # noqa: F401
 
-AFTER = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)      # Tue 17:30 IST, closed
-DURING = datetime(2026, 11, 24, 7, 35, tzinfo=timezone.utc)     # Tue 13:05 IST, open
+AFTER = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)      # Wed 17:30 IST, closed (24 Nov 2026 is an NSE holiday, so the next session is 25 Nov)
+DURING = datetime(2026, 11, 25, 7, 35, tzinfo=timezone.utc)     # Wed 13:05 IST, open
 
 
 def inst(sym):
@@ -31,11 +31,11 @@ def test_after_hours_shows_the_last_close_with_the_change_and_during_the_session
         closed = report_prices.build(db, rows, datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc))      # Mon 17:30 IST: the 23 Nov close is the latest
         assert closed[str(a.id)] == {"value": "103.00000000", "kind": "close", "as_of": "2026-11-23T00:00:00+00:00", "change": "3.00000000", "change_pct": "3.00", "stale": False}
         assert closed[str(b.id)]["change"] is None and closed[str(b.id)]["stale"] is False          # one bar only: no change is invented; an old research row does not make a current close stale
-        assert report_prices.build(db, rows, AFTER)[str(a.id)]["stale"] is True                      # Tue evening with no 24 Nov close stored: the close itself is old
+        assert report_prices.build(db, rows, AFTER)[str(a.id)]["stale"] is True                      # Wed evening with no 25 Nov close stored: the close itself is old
         assert "00000000-0000-0000-0000-000000000000" not in closed                                    # no price at all: no block
         live = report_prices.build(db, rows, DURING)[str(a.id)]
-        assert live["kind"] == "ltp" and live["value"] == "105.50000000" and live["change"] == "2.50000000" and live["as_of"].startswith("2026-11-24T07:35")      # against the previous close 103
-        old_quote = report_prices.build(db, rows, datetime(2026, 11, 24, 7, 50, tzinfo=timezone.utc))[str(a.id)]
+        assert live["kind"] == "ltp" and live["value"] == "105.50000000" and live["change"] == "2.50000000" and live["as_of"].startswith("2026-11-25T07:35")      # against the previous close 103
+        old_quote = report_prices.build(db, rows, datetime(2026, 11, 25, 7, 50, tzinfo=timezone.utc))[str(a.id)]
         assert old_quote["kind"] == "close"                                                              # a quote older than 10 minutes is not "live"
 
 
