@@ -551,7 +551,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
       <nav className="rt-modes rt-seg" aria-label="Research view">
         <button type="button" className={view === 'today' ? 'active' : ''} aria-pressed={view === 'today'} onClick={() => setView('today')}>Daily report</button>
         <button type="button" className={view === 'stock' ? 'active' : ''} aria-pressed={view === 'stock'} onClick={() => setView('stock')}>Stock research{selected ? ` · ${selected.symbol}` : ''}</button>
-        <button type="button" className={view === 'multibagger' ? 'active' : ''} aria-pressed={view === 'multibagger'} onClick={() => setView('multibagger')}>Experimental screen</button>
+        <button type="button" className={view === 'multibagger' ? 'active' : ''} aria-pressed={view === 'multibagger'} onClick={() => setView('multibagger')}>Multibagger</button>
       </nav>
       {view === 'today' && <DailyReport onOpen={openStock} />}
       {view === 'multibagger' && <Multibagger />}

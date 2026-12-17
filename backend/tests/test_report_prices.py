@@ -28,9 +28,10 @@ def test_after_hours_shows_the_last_close_with_the_change_and_during_the_session
         db.add(MarketQuote(instrument_id=a.id, timestamp=DURING, open=D(100), high=D(106), low=D(99), close=D("105.5"), volume=D(10), source="dhan", retrieved_at=DURING, is_synthetic=False))
         db.commit()
         rows = [{"instrument_id": str(a.id)}, {"instrument_id": str(b.id), "stale_close": True}, {"instrument_id": "00000000-0000-0000-0000-000000000000"}]
-        closed = report_prices.build(db, rows, AFTER)
+        closed = report_prices.build(db, rows, datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc))      # Mon 17:30 IST: the 23 Nov close is the latest
         assert closed[str(a.id)] == {"value": "103.00000000", "kind": "close", "as_of": "2026-11-23T00:00:00+00:00", "change": "3.00000000", "change_pct": "3.00", "stale": False}
-        assert closed[str(b.id)]["change"] is None and closed[str(b.id)]["stale"] is True           # one bar only: no change is invented
+        assert closed[str(b.id)]["change"] is None and closed[str(b.id)]["stale"] is False          # one bar only: no change is invented; an old research row does not make a current close stale
+        assert report_prices.build(db, rows, AFTER)[str(a.id)]["stale"] is True                      # Tue evening with no 24 Nov close stored: the close itself is old
         assert "00000000-0000-0000-0000-000000000000" not in closed                                    # no price at all: no block
         live = report_prices.build(db, rows, DURING)[str(a.id)]
         assert live["kind"] == "ltp" and live["value"] == "105.50000000" and live["change"] == "2.50000000" and live["as_of"].startswith("2026-11-24T07:35")      # against the previous close 103

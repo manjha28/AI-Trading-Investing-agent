@@ -270,7 +270,9 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
       <div className="rt-head-id"><button type="button" className="rt-sym" onClick={() => onOpen(row)} title={row.symbol}>{row.symbol}</button><span className="rt-name" title={row.name}>{row.name}</span></div>
     </header>
     <PriceLine price={row.price} />
-    <div className="rt-chips">{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{priceNotCurrent(row) && <span className="rt-chip rt-chip-warn" title="The stored close is older than the last trading session; this card refreshes when it is loaded.">Price not current</span>}<CallChips calls={row.calls} /></div>
+    <div className="rt-chips">{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{priceNotCurrent(row) && (row.price && !row.price.stale && row.last_close_date
+      ? <span className="rt-chip rt-chip-warn" title="The price shown is the latest close; the verdict and levels on this card are from the research of that earlier close and update when this stock is researched again.">Research of {dayText(row.last_close_date.slice(0, 10))}</span>
+      : <span className="rt-chip rt-chip-warn" title="The stored close is older than the last trading session; this card refreshes when it is loaded.">Price not current</span>)}<CallChips calls={row.calls} /></div>
     <div className="rt-seg" role="tablist" aria-label={`${row.symbol} horizon`}>
       {HORIZONS.map((h) => {
         const on = buyLike(row, h);

@@ -2,7 +2,7 @@
 Stored data only, one batch of queries, Decimal throughout. Missing data is left out (None), never zero."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -25,6 +25,17 @@ def _aware(ts: datetime) -> datetime:
 def market_open(now: datetime) -> bool:
     local = now.astimezone(IST)
     return local.weekday() < 5 and (9, 15) <= (local.hour, local.minute) < (15, 30)
+
+
+def last_session(now: datetime) -> date:
+    """The newest NSE session whose close should be stored by now: today after 15:30 IST, else the trading day before."""
+    from app.config import NSE_NON_TRADING_DATES
+
+    local = now.astimezone(IST)
+    day = local.date() if (local.hour, local.minute) >= (15, 30) else local.date() - timedelta(days=1)
+    while day.weekday() >= 5 or day in NSE_NON_TRADING_DATES:
+        day -= timedelta(days=1)
+    return day
 
 
 def _block(value: Decimal, kind: str, as_of: datetime | None, prev: Decimal | None, stale: bool) -> dict[str, Any]:
@@ -59,7 +70,8 @@ def build(db: Session, rows: list[dict], now: datetime | None = None) -> dict[st
             q = quotes[iid]
             out[r["instrument_id"]] = _block(q.close, "ltp", _aware(q.timestamp), series[0][1] if series else None, False)     # the previous session's close is the latest stored daily bar
         elif series:
-            out[r["instrument_id"]] = _block(series[0][1], "close", series[0][0], series[1][1] if len(series) > 1 else None, bool(r.get("stale_close") or r.get("stale")))
+            # stale only when the stored close itself is older than the last session, not because the research row is older
+            out[r["instrument_id"]] = _block(series[0][1], "close", series[0][0], series[1][1] if len(series) > 1 else None, series[0][0].date() < last_session(now))
     return out
 
 

@@ -42,3 +42,10 @@ def test_stale_instruments_are_found_stalest_first_and_current_ones_are_skipped(
 
 def test_nothing_is_refreshed_while_the_session_is_open_because_the_daily_candle_is_still_forming():
     assert dcr.run_pass(DURING) == {"users": 0, "stale": 0, "refreshed": 0, "errors": 0}
+
+
+
+def test_newest_daily_reads_the_latest_stored_dhan_close(engine):  # noqa: F811
+    with Session(engine) as db:
+        a = inst("AAA"); db.add(a); db.flush(); db.add_all([bar(a, 19), bar(a, 20)]); db.commit()
+        assert dcr._newest_daily(db, a.id) == date(2026, 11, 20)
