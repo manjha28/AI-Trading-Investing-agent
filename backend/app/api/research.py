@@ -951,6 +951,10 @@ def get_daily_report(
         bucket_name: [_hide_research_calculations(row) for row in rows]
         for bucket_name, rows in (public_payload.get("buckets") or {}).items()
     }}
+    tracked = public_payload.get("tracked_calls")
+    if isinstance(tracked, dict) and isinstance(tracked.get("calls"), list):        # Our calls shows levels and dates, not how the levels were derived
+        from app.services.call_book import public_levels
+        public_payload = {**public_payload, "tracked_calls": {**tracked, "calls": [{**c, "levels": public_levels(c.get("levels"))} if isinstance(c, dict) else c for c in tracked["calls"]]}}
     report = report_prices.attach(db, public_payload)
     if bucket:
         rows = (report.get("buckets") or {}).get(bucket, [])

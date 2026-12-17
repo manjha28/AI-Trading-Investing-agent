@@ -20,9 +20,9 @@ export function cardState(levels: CardLevels | null | undefined, lastClose?: str
   }
   if (close >= lo && close <= hi) return { compact: 'In buy band', kind: 'in_band', short: 'In band', label: levels.entry_label ?? 'In buy band', tone: 'positive', reason: null };
   const band = `${money(lo)}–${money(hi)}`;
-  if (close > hi) { const reason = `price ${money(close)} is above the band ${band}; needs a pullback`; return { compact: `Wait: price ${grouped(close)} above band ${grouped(lo)}-${grouped(hi).slice(1)}`, kind: 'above_band', short: 'Wait: above band', label: levels.entry_label ?? `Wait: ${reason}`, tone: 'caution', reason }; }
+  if (close > hi) { const reason = `price ${money(close)} is above the band ${band}; needs a pullback`; return { compact: `Wait: ${grouped(close)}, above the band`, kind: 'above_band', short: 'Wait: above band', label: levels.entry_label ?? `Wait: ${reason}`, tone: 'caution', reason }; }
   const reason = `price ${money(close)} is below the band ${band}; needs to recover`;
-  return { compact: `Wait: price ${grouped(close)} below band ${grouped(lo)}-${grouped(hi).slice(1)}`, kind: 'below_band', short: 'Wait: below band', label: levels.entry_label ?? `Wait: ${reason}`, tone: 'caution', reason };
+  return { compact: `Wait: ${grouped(close)}, below the band`, kind: 'below_band', short: 'Wait: below band', label: levels.entry_label ?? `Wait: ${reason}`, tone: 'caution', reason };
 }
 
 /** The entry band as text, or an em dash when there is none. */

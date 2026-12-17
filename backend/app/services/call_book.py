@@ -17,6 +17,7 @@ advice; hypothetical results, never real P&L."""
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -489,6 +490,48 @@ def backfill_from_verdicts(db: Any, user_id: Any, now: datetime | None = None, *
 
 
 # ───────────── what the page shows ─────────────
+# A review note keeps its verdict and a plain reason; the figures and rules behind it stay private (owner, 15 Dec 2026: "thats our trade secret").
+_NOTE_REASONS = (
+    (re.compile(r"resistance.*no room", re.I | re.S), "the price is close to a resistance level"),
+    (re.compile(r"first target.*only", re.I | re.S), "too little room to the first target"),
+    (re.compile(r"stop.*wider than", re.I | re.S), "the stop would be too far away"),
+    (re.compile(r"stop.*(inside one day|too close)", re.I | re.S), "the stop would be too close"),
+    (re.compile(r"own history.*(stop|failed)", re.I | re.S), "similar moves in this stock more often failed"),
+    (re.compile(r"stale or missing|not current", re.I | re.S), "its price data was not current"),
+    (re.compile(r"long-term class|quality", re.I | re.S), "the business checks are not strong enough for a new buy"),
+)
+_ENDED = re.compile(r"^Ended early on ([^:]+):(.*)$", re.S)
+_REVIEW = re.compile(r"^Our latest check \(([^)]*)\) rates it ([^:]+):(.*)$", re.S)
+
+
+def public_note(text: str) -> str:
+    """The note as the page shows it: verdict, date and a plain reason, with no thresholds, ratios or level names."""
+    ended = _ENDED.match(text or "")
+    if ended:
+        reason = next((plain for rx, plain in _NOTE_REASONS if rx.search(ended.group(2))), None)
+        if reason is None and not re.search(r"\d", ended.group(2)):
+            reason = ended.group(2).strip().rstrip(".")
+        return f"Ended early on {ended.group(1)}" + (f": {reason}." if reason else ".")
+    m = _REVIEW.match(text or "")
+    if not m:
+        return text
+    reason = next((plain for rx, plain in _NOTE_REASONS if rx.search(m.group(3))), None)
+    return f"Our check of {m.group(1)} rates it {m.group(2).strip()} for a new entry" + (f": {reason}." if reason else ".") + " This call stays open with its stop."
+
+
+_CALL_LEVEL_KEYS = ("entry_zone", "stop", "entry_status", "entry_label", "reference_close", "breakout_trigger", "event_gate")
+
+
+def public_levels(levels: dict[str, Any] | None) -> dict[str, Any]:
+    lv = levels or {}
+    out = {k: lv[k] for k in _CALL_LEVEL_KEYS if k in lv}
+    if isinstance(lv.get("targets"), list):
+        out["targets"] = [{k: t[k] for k in ("label", "price") if k in t} for t in lv["targets"] if isinstance(t, dict)]
+    if isinstance(lv.get("timing"), dict):
+        out["timing"] = {k: v for k, v in lv["timing"].items() if k != "basis"}
+    return out
+
+
 def _call_dict(c: Any, inst: Any) -> dict[str, Any]:
     def f(d: Any) -> float | None:
         return None if d is None else float(d)
@@ -500,7 +543,7 @@ def _call_dict(c: Any, inst: Any) -> dict[str, Any]:
             "target": f(c.target1), "target2": f(c.target2), "entry_by": c.entry_by.isoformat() if c.entry_by else None,
             "filled_on": c.filled_on.isoformat() if c.filled_on else None, "booked_on": c.booked_on.isoformat() if c.booked_on else None,
             "exit_on": c.exit_on.isoformat() if c.exit_on else None, "exit": f(c.exit_price), "now_price": f(c.last_price), "last_price_on": c.last_price_on.isoformat() if c.last_price_on else None, "return_pct": None if c.return_pct is None else round(float(c.return_pct), 2),
-            "timing": {k: v for k, v in ((c.levels or {}).get("timing") or {}).items() if k != "basis"} or None, "notes": list(c.notes or [])[-4:],
+            "timing": {k: v for k, v in ((c.levels or {}).get("timing") or {}).items() if k != "basis"} or None, "notes": [{**n, "text": public_note(str(n.get("text", "")))} for n in list(c.notes or [])[-4:]],
             "levels": {k: v for k, v in (c.levels or {}).items() if k != "timing"} | ({"timing": {k: v for k, v in c.levels["timing"].items() if k != "basis"}} if isinstance((c.levels or {}).get("timing"), dict) else {})}
 
 

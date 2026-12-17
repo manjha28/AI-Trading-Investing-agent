@@ -84,7 +84,7 @@ export const priceNotCurrent = (row: Row): boolean => !!(row.stale || row.stale_
 /** One word per horizon that never contradicts the card: an open call speaks for its own horizon, and a horizon held back only because the price is old says so instead of "Not enough data". */
 export function horizonVerdict(row: Row, h: string): { text: string; tone: 'positive' | 'negative' | 'caution' | 'info' | 'neutral' } {
   const call = row.calls?.find((c) => c.horizon === h && ACTIVE_CALL.has(c.status));
-  if (call) return { text: CALL_WORD[call.status] ?? call.status_text, tone: IN_TRADE.has(call.status) ? 'positive' : 'info' };
+  if (call) return { text: call.status === 'waiting' && call.verdict === 'buy_now' ? 'Fills at next open' : CALL_WORD[call.status] ?? call.status_text, tone: IN_TRADE.has(call.status) ? 'positive' : 'info' };
   const e = row.engine?.horizons?.[h];
   if (e) return e.decision === 'not_assessable' && priceNotCurrent(row) ? { text: 'Price not current', tone: 'caution' } : { text: e.label, tone: DECISION_TONE[e.decision] ?? 'neutral' };
   return { text: row.horizons[h] ? horizonText(row.horizons[h]) : '—', tone: 'neutral' };
@@ -200,9 +200,8 @@ export function Ladder({ levels, lastClose }: { levels: Levels; lastClose?: stri
     <ul className="rt-ladder-keys">
       <li className="bad"><small>Stop</small><b>{inr(levels.stop)}</b></li>
       <li className="mid"><small>{cardState(levels, lastClose).kind === 'in_band' ? 'In the band: limit between' : 'Wait, then limit between'}</small><b className="rt-range"><span>{inr(levels.entry_zone?.low)}</span><span>– {inr(levels.entry_zone?.high)}</span></b></li>
-      {[0, 1, 2].map((n) => { const t = levels.targets?.[n]; return <li key={n} className="good" title={t?.basis}><small>Target {t?.label ?? `T${n + 1}`}{t?.risk_reward ? ` · ${t.risk_reward}R` : ''}</small><b>{inr(t?.price)}</b></li>; })}
+      {(levels.targets ?? []).slice(0, 3).map((t, n) => <li key={n} className="good"><small>Target {n + 1}</small><b>{inr(t.price)}</b></li>)}
     </ul>
-    {levels.timing && <TimingLine timing={levels.timing} />}
   </div>;
 }
 
@@ -213,12 +212,23 @@ export function timingText(t: Timing | null | undefined): string | null {
   const part = (name: string, p: TimingPart) => (p.sessions == null ? `${name} not usually reached within ${t.window_sessions} sessions` : `${name} in about ${p.sessions} sessions (by ${dayText(p.by)})`);
   return `${part('Target', t.target)}; ${part('stop', t.stop)}.`;
 }
+/** The expected dates for the target and the stop, as two small marks under the levels. */
+export function ExpectedDates({ timing }: { timing?: Timing | null }) {
+  if (!timing) return null;
+  const mark = (name: string, p: TimingPart, cls: string) => <span className={`rt-eta ${cls}`} title={p.sessions == null ? `${name} is not usually reached soon in this stock's own history` : `An estimate from how moves of this size played out in this stock's own history, not a promise.`}>
+    <small>{name} expected</small><b>{p.sessions == null ? 'not soon' : `by ${dayText(p.by)}`}</b></span>;
+  return <div className="rt-etas" aria-label={timingText(timing) ?? undefined}>{mark('Target', timing.target, 'good')}{mark('Stop', timing.stop, 'bad')}</div>;
+}
 export function TimingLine({ timing }: { timing: Timing }) {
   return <p className="rt-note rt-timing" title={`From how moves of this size played out in this stock's own history, within ${timing.window_sessions} sessions. An estimate, not a promise.`}><b>Expected:</b> {timingText(timing)}</p>;
 }
 
 /** The price a card is judged on: the price it shows (today's quote or the latest close), unless that is stale; then the close the research used. */
-export const cardPrice = (row: Row): string | null | undefined => (row.price && !row.price.stale ? row.price.value : row.last_close);
+export const cardPrice = (row: Row): string | null | undefined => {
+  if (!row.price) return row.last_close;
+  if (!row.price.stale || !row.last_close_date || !row.price.as_of) return row.price.value;
+  return row.price.as_of.slice(0, 10) >= row.last_close_date.slice(0, 10) ? row.price.value : row.last_close;     // one close per card: the newer of the two, so the price line, the band state and the ladder agree
+};
 
 /** "Buy now" means the price is inside the buy range of a BUY horizon; anything else waits. `gap` is how far the price is from the nearest range (a share of the price);
  *  Infinity when no range is waiting to be reached (for example the first target is already below the price). The positional horizon is preferred when it qualifies. */
@@ -254,6 +264,7 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
   const active = HORIZONS.includes(horizon as never) ? horizon : buyHorizons[0];                // any horizon can be opened: a Hold or Avoid horizon explains itself instead of being a dead button
   const levels = row.levels[active];
   const eng = row.engine?.horizons?.[active];
+  const activeCall = row.calls?.find((c) => c.horizon === active && ACTIVE_CALL.has(c.status));
   return <article className={`rt-buy${showAction ? ` rt-buy-${row.bucket}` : ''}${waiting ? ' rt-buy-waiting' : ''}`}>
     <header className="rt-head">
       <div className="rt-head-id"><button type="button" className="rt-sym" onClick={() => onOpen(row)} title={row.symbol}>{row.symbol}</button><span className="rt-name" title={row.name}>{row.name}</span></div>
@@ -268,11 +279,11 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
           {HORIZON_NAME[h]}<small>{text}</small></button>;
       })}
     </div>
-    <div className="rt-slot-status">{levels?.status === 'available' && <small className="rt-note">Today&apos;s setup · {HORIZON_NAME[active] ?? active}</small>}{showAction && levels?.status !== 'available' && <p className="rt-setup rt-action" title={[row.action, ...(row.radar_reasons ?? [])].join(' · ')}>{row.action}{row.radar_reasons?.[0] ? ` · ${row.radar_reasons[0]}` : ''}</p>}{levels?.status === 'available' && <p className="rt-setup"><span className={`rt-chip ${cardState(levels, price).kind === 'in_band' ? 'rt-chip-ok' : 'rt-chip-warn'}`} title={cardState(levels, price).reason ?? cardState(levels, price).label}>{cardState(levels, price).compact}</span> {levels.selected_setup && <span className="rt-chip">{levels.selected_setup.replace(/_/g, ' ').toLowerCase()}</span>}{levels.breakout_trigger && <span className="rt-chip">trigger {inr(levels.breakout_trigger)}</span>}</p>}</div>
-    <div className="rt-slot-ladder">{levels?.status === 'available' ? <Ladder levels={levels} lastClose={price} /> : !buyLike(row, active)
+    <div className="rt-slot-status">{showAction && levels?.status !== 'available' && <p className="rt-setup rt-action" title={[row.action, ...(row.radar_reasons ?? [])].join(' · ')}>{row.action}{row.radar_reasons?.[0] ? ` · ${row.radar_reasons[0]}` : ''}</p>}{levels?.status === 'available' && <p className="rt-setup"><span className={`rt-chip ${cardState(levels, price).kind === 'in_band' ? 'rt-chip-ok' : 'rt-chip-warn'}`} title={cardState(levels, price).reason ?? cardState(levels, price).label}>{cardState(levels, price).compact}</span> {levels.selected_setup && <span className="rt-chip">{levels.selected_setup.replace(/_/g, ' ').toLowerCase()}</span>}{levels.breakout_trigger && <span className="rt-chip">trigger {inr(levels.breakout_trigger)}</span>}</p>}</div>
+    <div className="rt-slot-ladder">{levels?.status === 'available' ? <><Ladder levels={levels} lastClose={price} /><ExpectedDates timing={activeCall?.timing ?? levels.timing} /></> : !buyLike(row, active)
       ? <p className="rt-note"><b>{HORIZON_NAME[active]}: {callText(row, active)}.</b> {[...(row.horizons[active]?.why_not ?? []), row.horizons[active]?.data_note].filter(Boolean).join(' · ') || 'No buy signal on this horizon, so no levels are drawn.'}</p>
       : <p className="rt-note">{levels?.reason ?? 'No levels for this horizon.'}</p>}</div>
-    <div className="rt-slot-notes">{levels?.status === 'available' && <p className="rt-note">Last close {inr(row.last_close ?? levels.reference_close)}{levels.prior_high_reference ? ` · prior high ${inr(levels.prior_high_reference)}` : ''} · {HORIZON_SPAN[active]}</p>}
+    <div className="rt-slot-notes">{levels?.status === 'available' && <p className="rt-note">{activeCall ? `${HORIZON_NAME[active]} call of ${dayText(activeCall.called_on)}, levels locked` : `${HORIZON_NAME[active]} setup`} · {HORIZON_SPAN[active]}{levels.prior_high_reference ? ` · prior high ${inr(levels.prior_high_reference)}` : ''}</p>}
     {levels?.status === 'available' && levels.event_gate && <p className="rt-note"><b>Event:</b> {levels.event_gate}</p>}
     {levels?.status === 'available' && levels.gates?.event_calendar_note?.startsWith('EVENT CALENDAR UNRELIABLE') && <p className="rt-note">{levels.gates.event_calendar_note}</p>}
     {levels?.status === 'available' && (levels.pivot_support || levels.pivot_resistance) && <p className="rt-note">Pivot support {levels.pivot_support ? `${inr(levels.pivot_support.price)} (${levels.pivot_support.name})` : 'none below price'} · pivot resistance {levels.pivot_resistance ? `${inr(levels.pivot_resistance.price)} (${levels.pivot_resistance.name})` : 'none above price'}</p>}</div>
@@ -341,9 +352,12 @@ function OtherStocks({ rows, title, onOpen }: { rows: Row[]; title: string; onOp
 export function CallChips({ calls }: { calls?: Call[] }) {
   if (!calls?.length) return null;
   return <>{calls.map((c) => <span key={c.horizon} className={`rt-chip ${IN_TRADE.has(c.status) ? 'rt-chip-ok' : 'rt-chip-call'}`} title={[`${HORIZON_NAME[c.horizon] ?? c.horizon} call of ${dayText(c.called_on)}, levels locked`, c.entry != null ? `entry ${inr(c.entry)}` : null, (c.stop_now ?? c.stop) != null ? `stop ${inr(c.stop_now ?? c.stop)}` : null, c.target != null ? `target ${inr(c.target)}` : null, c.status === 'waiting' && c.entry_by ? `entry valid until ${dayText(c.entry_by)}` : null, timingText(c.timing)].filter(Boolean).join(' · ')}>
-    {HORIZON_NAME[c.horizon] ?? c.horizon} · Called {dayText(c.called_on)} · {c.status_text}{IN_TRADE.has(c.status) && c.return_pct != null ? ` ${c.return_pct > 0 ? '+' : ''}${c.return_pct}%` : ''}</span>)}</>;
+    {HORIZON_NAME[c.horizon] ?? c.horizon} · Called {dayText(c.called_on)} · {callStatus(c)}{IN_TRADE.has(c.status) && c.return_pct != null ? ` ${c.return_pct > 0 ? '+' : ''}${c.return_pct}%` : ''}</span>)}</>;
 }
 
+/** How a call enters, shown beside its date: a buy-now call fills at the next session's open, the others when the price reaches the band. */
+const ENTRY_KIND: Record<string, string> = { buy_now: 'entry at next open', buy_on_trigger: 'entry in the band', buy: 'entry in the band' };
+const callStatus = (c: Call): string => (c.status === 'waiting' && c.verdict === 'buy_now' ? 'Fills at next open' : c.status_text);
 const CALL_TONE: Record<Call['result'], 'positive' | 'negative' | 'info' | 'neutral'> = { right: 'positive', wrong: 'negative', open: 'info', no_trade: 'neutral' };
 const CALL_FILTERS: { key: string; label: string; pick: (c: Call) => boolean }[] = [
   { key: 'open', label: 'Open', pick: (c) => ACTIVE_CALL.has(c.status) }, { key: 'waiting', label: 'Waiting for entry', pick: (c) => c.status === 'waiting' }, { key: 'in_trade', label: 'In trade (entry reached)', pick: (c) => IN_TRADE.has(c.status) },
@@ -362,13 +376,13 @@ export function OurCalls({ tracked, onOpen }: { tracked: Tracked; onOpen: (c: Ca
   const columns: Column<Call>[] = [
     { key: 'symbol', header: 'Stock', sticky: true, sortValue: (c) => c.symbol, render: (c) => <><strong>{c.symbol}</strong>{c.venue === 'BSE' && <small className="ui-muted"> BSE</small>}</> },
     { key: 'horizon', header: 'Horizon', sortValue: (c) => c.horizon, render: (c) => HORIZON_NAME[c.horizon] ?? c.horizon },
-    { key: 'called', header: 'Called on', sortValue: (c) => c.called_on, firstSort: 'desc', render: (c) => <span>{dayText(c.called_on)} <small className="ui-muted">{VERDICT_TEXT[c.verdict] ?? c.verdict}</small></span> },
+    { key: 'called', header: 'Called on', sortValue: (c) => c.called_on, firstSort: 'desc', render: (c) => <span>{dayText(c.called_on)} <small className="ui-muted">{ENTRY_KIND[c.verdict] ?? VERDICT_TEXT[c.verdict] ?? c.verdict}</small></span> },
     { key: 'entry', header: 'Entry', align: 'right', sortValue: (c) => c.entry ?? null, render: (c) => <span title={c.filled_on ? `Filled on ${dayText(c.filled_on)}` : c.entry_by ? `Not filled yet; entry band ${inr(c.zone_low)} to ${inr(c.zone_high)} valid until ${dayText(c.entry_by)}` : 'Not filled'}>{inr(c.entry)}</span> },
     { key: 'stop', header: 'Stop', align: 'right', sortValue: (c) => c.stop_now ?? c.stop ?? null, render: (c) => <span title={c.status === 'book_profit' ? `Moved to the entry price after the first target (was ${inr(c.stop)})` : c.timing?.stop.sessions != null ? `Expected in about ${c.timing.stop.sessions} sessions if it comes` : undefined}>{inr(c.stop_now ?? c.stop)}</span> },
     { key: 'target', header: 'Target', align: 'right', sortValue: (c) => c.target ?? null, render: (c) => <>{inr(c.target)}{c.part_book && c.target2 != null && <small className="ui-muted"> then {inr(c.target2)}</small>}</> },
-    { key: 'expected', header: 'Expected by', sortValue: (c) => c.timing?.target.by ?? null, render: (c) => (c.timing?.target.by ? <span title={timingText(c.timing) ?? undefined}>{dayText(c.timing.target.by)}</span> : '—') },
-    { key: 'status', header: 'Status', sortValue: (c) => c.status_text, render: (c) => <Chip tone={CALL_TONE[c.result]} title={c.exit_on ? `Closed on ${dayText(c.exit_on)}` : c.booked_on ? `First target reached on ${dayText(c.booked_on)}` : undefined}>{c.status_text}</Chip> },
-    { key: 'return', header: 'Return', align: 'right', firstSort: 'desc', sortValue: (c) => c.return_pct ?? null, render: (c) => (c.return_pct == null ? '—' : <span className={c.return_pct >= 0 ? 'rt-up' : 'rt-down'}>{c.return_pct > 0 ? '+' : ''}{c.return_pct}%{c.result === 'open' && <small className="ui-muted">to close {dayText(c.last_price_on)}</small>}</span>) },
+    { key: 'expected', header: 'Expected by', sortValue: (c) => c.timing?.target.by ?? null, render: (c) => (c.timing?.target.by || c.timing?.stop.by ? <span title={timingText(c.timing) ?? undefined}>{c.timing?.target.by ? `Target ${dayText(c.timing.target.by)}` : 'Target not soon'}<small className="ui-muted"> · stop {c.timing?.stop.by ? dayText(c.timing.stop.by) : 'not soon'}</small></span> : '—') },
+    { key: 'status', header: 'Status', sortValue: (c) => c.status_text, render: (c) => <Chip tone={CALL_TONE[c.result]} title={c.exit_on ? `Closed on ${dayText(c.exit_on)}` : c.booked_on ? `First target reached on ${dayText(c.booked_on)}` : undefined}>{callStatus(c)}</Chip> },
+    { key: 'return', header: 'Return', align: 'right', firstSort: 'desc', sortValue: (c) => c.return_pct ?? null, render: (c) => (c.return_pct == null ? <small className="ui-muted">{c.status === 'waiting' ? 'not filled yet' : '—'}</small> : <span className={c.return_pct >= 0 ? 'rt-up' : 'rt-down'}>{c.return_pct > 0 ? '+' : ''}{c.return_pct}%{c.result === 'open' && <small className="ui-muted">to close {dayText(c.last_price_on)}</small>}</span>) },
     { key: 'note', header: 'Latest note', sortValue: (c) => c.notes?.at(-1)?.on ?? null, render: (c) => { const n = c.notes?.at(-1); return n ? <small title={n.text}>{dayText(n.on)}: {n.text}</small> : '—'; } },
   ];
   return <section className="rt-section" aria-label="Our calls">
@@ -382,6 +396,36 @@ export function OurCalls({ tracked, onOpen }: { tracked: Tracked; onOpen: (c: Ca
     {tracked.benchmark && <div className="rt-call-record" aria-label="Call returns compared with NIFTY 50"><div><b>{tracked.benchmark.label} comparison</b><span>{tracked.benchmark.status !== 'available' || tracked.benchmark.eligible_calls === 0 ? tracked.benchmark.reason : `${tracked.benchmark.matched_calls} of ${tracked.benchmark.eligible_calls} closed calls matched`}</span>{tracked.benchmark.status === 'available' && tracked.benchmark.eligible_calls > 0 && <small>Mean call return {tracked.benchmark.mean_call_return_pct === null ? '—' : `${tracked.benchmark.mean_call_return_pct > 0 ? '+' : ''}${tracked.benchmark.mean_call_return_pct}%`} · same-period NIFTY {tracked.benchmark.mean_benchmark_return_pct === null ? '—' : `${tracked.benchmark.mean_benchmark_return_pct > 0 ? '+' : ''}${tracked.benchmark.mean_benchmark_return_pct}%`} · excess {tracked.benchmark.mean_excess_pct_points === null ? '—' : `${tracked.benchmark.mean_excess_pct_points > 0 ? '+' : ''}${tracked.benchmark.mean_excess_pct_points} pp`}</small>}<small>{tracked.benchmark.method}</small></div></div>}
     <DataTable caption="Our calls" columns={columns} rows={shown} rowKey={(c) => `${c.instrument_id}-${c.horizon}-${c.called_on}`} onRowClick={onOpen} virtualiseAbove={100} empty={tracked.calls.length ? filter === 'in_trade' ? 'No tracked call has reached its entry price on a completed daily candle yet.' : 'No call matches these filters.' : 'No buy call has been made yet.'} />
     {tracked.disclaimer && <p className="rt-note">{tracked.disclaimer}</p>}
+  </section>;
+}
+
+/** Profit or loss of a filled call on the price the page shows now (the live quote in market hours, else the latest stored close). */
+export function tradePnl(row: Row, c: Call): { pct: number; perShare: number; on: string } | null {
+  const entry = Number(c.entry); if (!Number.isFinite(entry) || entry <= 0) return null;
+  const now = cardPrice(row) ?? (c.now_price != null ? String(c.now_price) : null); const p = Number(now);
+  if (now == null || !Number.isFinite(p)) return null;
+  const on = row.price && now === row.price.value ? (row.price.kind === 'ltp' ? 'live' : row.price.as_of ? `close ${dayText(row.price.as_of.slice(0, 10))}` : 'last close') : c.last_price_on ? `close ${dayText(c.last_price_on)}` : 'last close';
+  return { pct: ((p - entry) / entry) * 100, perShare: p - entry, on };
+}
+type TradeLine = { row: Row; call: Call };
+export const tradeLines = (rows: Row[]): TradeLine[] => rows.flatMap((row) => (row.calls ?? []).filter((c) => IN_TRADE.has(c.status)).map((call) => ({ row, call })));
+
+function InTrade({ rows, onOpen }: { rows: Row[]; onOpen: (row: Row) => void }) {
+  const lines = tradeLines(rows);
+  const columns: Column<TradeLine>[] = [
+    { key: 'symbol', header: 'Stock', sticky: true, sortValue: (l) => l.row.symbol, render: (l) => <><strong>{l.row.symbol}</strong>{l.row.held && <small className="ui-muted"> you hold it</small>}</> },
+    { key: 'horizon', header: 'Horizon', sortValue: (l) => l.call.horizon, render: (l) => HORIZON_NAME[l.call.horizon] ?? l.call.horizon },
+    { key: 'entry', header: 'Filled at', align: 'right', sortValue: (l) => l.call.entry ?? null, render: (l) => <span>{inr(l.call.entry)}<small className="ui-muted"> {l.call.filled_on ? dayText(l.call.filled_on) : ''}</small></span> },
+    { key: 'now', header: 'Now', align: 'right', sortValue: (l) => Number(cardPrice(l.row) ?? NaN), render: (l) => { const r = tradePnl(l.row, l.call); return <span>{inr(cardPrice(l.row) ?? l.call.now_price)}{r && <small className="ui-muted"> {r.on}</small>}</span>; } },
+    { key: 'pnl', header: 'Profit / loss', align: 'right', firstSort: 'desc', sortValue: (l) => tradePnl(l.row, l.call)?.pct ?? null, render: (l) => { const r = tradePnl(l.row, l.call); return r ? <span className={r.pct >= 0 ? 'rt-up' : 'rt-down'}><b>{r.pct >= 0 ? '+' : '−'}{Math.abs(r.pct).toFixed(2)}%</b><small> {r.perShare >= 0 ? '+' : '−'}{inr(String(Math.abs(r.perShare)))} a share</small></span> : '—'; } },
+    { key: 'stop', header: 'Stop', align: 'right', render: (l) => inr(l.call.stop_now ?? l.call.stop) },
+    { key: 'target', header: 'Target', align: 'right', render: (l) => inr(l.call.status === 'book_profit' && l.call.target2 != null ? l.call.target2 : l.call.target) },
+    { key: 'eta', header: 'Expected', render: (l) => (l.call.timing ? <span title={timingText(l.call.timing) ?? undefined}>Target {l.call.timing.target.by ? dayText(l.call.timing.target.by) : 'not soon'}<small className="ui-muted"> · stop {l.call.timing.stop.by ? dayText(l.call.timing.stop.by) : 'not soon'}</small></span> : '—') },
+    { key: 'status', header: 'Status', render: (l) => <Chip tone="positive">{l.call.status_text}</Chip> },
+  ];
+  return <section className="rt-section" aria-label="In trade">
+    <div className="rt-section-head"><h3 className="rt-h">In trade <b className="rt-count">{lines.length}</b> <small>our calls that reached their entry, with profit or loss on today&apos;s price</small></h3></div>
+    <DataTable caption="In trade" columns={columns} rows={lines} rowKey={(l) => `${l.row.instrument_id}-${l.call.horizon}`} onRowClick={(l) => onOpen(l.row)} empty="No call has reached its entry yet." />
   </section>;
 }
 
@@ -429,13 +473,14 @@ export function DailyReport({ onOpen }: { onOpen: (instrument: Instrument) => vo
   const inRange = candidates.filter((r) => entryFor(r).inRange);
   const waiting = candidates.filter((r) => !entryFor(r).inRange);
   const counts: Partial<Record<Bucket, number>> = { ...report.counts, buy: inRange.length, setup_waiting: waiting.length };
-  const others = rows.filter((r) => r.bucket !== 'buy' && r.bucket !== 'setup_waiting');
+  const others = rows.filter((r) => r.bucket !== 'buy' && r.bucket !== 'setup_waiting' && r.bucket !== 'in_trade');
+  const tradeRows = report.buckets.in_trade ?? [];
   const oldPriceCalls = candidates.filter(priceNotCurrent).length;
   const notCurrent = report.coverage ? Math.max(0, report.coverage.universe - report.coverage.researched_current - report.coverage.never_researched) : 0;   // the same count Coverage's first number leaves out     // open calls stay in Buy now / Wait for entry even on an old close; the tile says so instead of reading 0
   const otherTitle = tab === 'all' ? 'Everything else' : STATUS_OF[tab as Bucket]?.label ?? 'Everything else';
   const tiles: { key: Bucket; label: string; hint: string }[] = [
-    { key: 'buy', label: 'Buy now', hint: 'price inside the buy range' }, { key: 'setup_waiting', label: 'Wait for entry', hint: 'price outside the range' }, { key: 'in_trade', label: 'In trade', hint: 'our call is filled' }, { key: 'radar', label: 'Radar', hint: 'buy signal, no range yet' }, { key: 'hold', label: 'Hold', hint: 'in your portfolio' },
-    { key: 'no_new_entry', label: 'No new entry', hint: 'not a buy now' }, { key: 'stale_data', label: 'Not current', hint: oldPriceCalls > 0 ? `close or research is old · plus ${oldPriceCalls} open call${oldPriceCalls === 1 ? '' : 's'} above` : 'close or research is old' }, { key: 'not_enough_data', label: 'Needs data', hint: 'too little stored data' },
+    { key: 'buy', label: 'Buy now', hint: 'inside the buy range' }, { key: 'setup_waiting', label: 'Wait for entry', hint: 'outside the range' }, { key: 'in_trade', label: 'In trade', hint: 'call filled' }, { key: 'radar', label: 'Radar', hint: 'no range yet' }, { key: 'hold', label: 'Hold', hint: 'you hold it' },
+    { key: 'no_new_entry', label: 'No new entry', hint: 'not a buy now' }, { key: 'stale_data', label: 'Not current', hint: oldPriceCalls > 0 ? `old data · +${oldPriceCalls} open call${oldPriceCalls === 1 ? '' : 's'}` : 'old close or research' }, { key: 'not_enough_data', label: 'Needs data', hint: 'too little data' },
   ];
   return <section className="rt-daily" aria-label="Daily report">
     <div className="rt-daily-head">
@@ -453,7 +498,8 @@ export function DailyReport({ onOpen }: { onOpen: (instrument: Instrument) => vo
     {total === 0 && <div className="rt-card rt-empty-state"><h3>Nothing to report yet</h3><p>Add a stock to a watchlist or record a holding. It is researched automatically and appears here within a minute or two.</p></div>}
     {total > 0 && (tab === 'all' || tab === 'buy') && <CardSection title="Buy now" hint="price is inside the buy range" empty="No stock is inside its buy range right now." rows={inRange} onOpen={open} />}
     {total > 0 && (tab === 'all' || tab === 'setup_waiting') && <CardSection title="Wait for entry" hint="a buy signal, but the price is outside the range" empty="No stock is waiting for an entry." rows={waiting} onOpen={open} waiting />}
-    {total > 0 && tab !== 'buy' && tab !== 'setup_waiting' && tab !== 'calls' && <OtherStocks key={tab} title={otherTitle} rows={others} onOpen={open} />}
+    {total > 0 && (tab === 'all' || tab === 'in_trade') && <InTrade rows={tradeRows} onOpen={open} />}
+    {total > 0 && tab !== 'buy' && tab !== 'setup_waiting' && tab !== 'calls' && tab !== 'in_trade' && <OtherStocks key={tab} title={otherTitle} rows={others} onOpen={open} />}
     <p className="rt-disclaimer">{report.disclaimer}</p>
   </section>;
 }

@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { fireEvent } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DailyReport, horizonVerdict, type Row } from './DailyReport';
+import { DailyReport, cardPrice, horizonVerdict, tradePnl, type Row } from './DailyReport';
 
 // Test data only: a hand-written API payload, never a runtime path.
 const levels = { status: 'available', entry_zone: { low: '100.00', high: '103.00' }, stop: '95.00', reference_close: '101.50', prior_high_reference: '110.00', targets: [{ label: '2R', price: '115.00' }, { label: '3.5R', price: '125.00' }], derivation: { rule: 'rule text', inputs: { atr14_wilder: 2 }, tick: '0.05' } };
@@ -245,5 +245,19 @@ describe('horizonVerdict', () => {
     expect(horizonVerdict(staleRow, 'swing')).toEqual({ text: 'Price not current', tone: 'caution' });
     const fresh = { ...staleRow, stale_close: false, calls: [] } as unknown as Row;
     expect(horizonVerdict(fresh, 'long_term').text).toBe('Not enough data');
+  });
+});
+
+describe('one price per card and In trade profit or loss', () => {
+  const call = { horizon: 'positional', status: 'open', status_text: 'In trade', result: 'open', entry: 100, now_price: 104, last_price_on: '2026-12-16' } as never;
+  it('uses the newer of the quote and the research close', () => {
+    const row = { ...buy, last_close: '101.50', last_close_date: '2026-12-16', price: { value: '99.00', stale: true, as_of: '2026-12-15T10:00:00Z', kind: 'close' } } as unknown as Row;
+    expect(cardPrice(row)).toBe('101.50');
+    expect(cardPrice({ ...row, price: { value: '102.00', stale: false, as_of: '2026-12-18T05:00:00Z', kind: 'ltp' } } as unknown as Row)).toBe('102.00');
+  });
+  it('works out profit or loss on the live quote', () => {
+    const row = { ...buy, price: { value: '110.00', stale: false, as_of: '2026-12-18T05:00:00Z', kind: 'ltp' } } as unknown as Row;
+    const r = tradePnl(row, call);
+    expect(r?.pct).toBeCloseTo(10); expect(r?.on).toBe('live');
   });
 });
