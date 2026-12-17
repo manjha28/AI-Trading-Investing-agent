@@ -143,6 +143,8 @@ def annual_rows(rows: Iterable[Any]) -> list[dict[str, Any]]:
         ex = g("extra_metrics") or {}
         basis = g("statement_basis")
         sources = g("field_sources") or {}
+        if basis is None and not (isinstance(r, dict) and "field_sources" not in r):
+            continue  # a stored row with no statement basis can supply no figure; it must not hide the filed years behind it
 
         def value(field: str) -> float | None:
             raw = g(field)

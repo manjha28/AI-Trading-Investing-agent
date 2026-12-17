@@ -92,6 +92,7 @@ def researched_since(db: Session, user_id: UUID, start: datetime) -> set[UUID]:
 
 CLOSE_RETRY_MINUTES = 60     # a run that missed the session's close is tried again after this long (sooner once the close is stored)
 CLOSE_RETRY_ATTEMPTS = 4     # at most this many runs per session for a stock whose close never arrives (suspended, no trade that day)
+RUNNING_STALE_AFTER = timedelta(minutes=15)   # a run still "running" after this long was cut off (the same recovery window research_pipeline uses)
 
 
 def _bar_day(value: object) -> date | None:
@@ -124,6 +125,8 @@ def done_with_close(db: Session, user_id: UUID, now: datetime) -> set[UUID]:
     for iid, items in runs.items():
         items.sort(key=lambda r: r[0])
         last_start, status, bar_day = items[-1]
+        if status == "running" and now - last_start >= RUNNING_STALE_AFTER:
+            continue                     # left running by a restart or crash: not done; the next run marks it failed and researches the stock again
         if status == "running" or (bar_day is not None and bar_day >= completed) or len(items) >= CLOSE_RETRY_ATTEMPTS:
             done.add(iid)
         else:

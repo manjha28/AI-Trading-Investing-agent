@@ -222,6 +222,7 @@ class Settings(BaseSettings):
     scheduler_disabled: bool = False                              # start NO background loop or job worker at all (a standby copy of the app; leader election off would do the opposite)
     nse_shareholding_enabled: bool = False                         # Phase 6b: NSE shareholding patterns (promoter, FII, DII, public, pledge) with filing dates. Off in code; the owner's local .env turns it on
     nse_results_enabled: bool = False                              # Phase 6b: NSE filed financial results (XBRL) with filing dates. Off in code; the owner's local .env turns it on
+    nse_results_all_listed_enabled: bool = True                   # with nse_results_enabled: filed results for every NSE-listed company the research covers, not only the owner's own stocks (the long-term view needs five filed years)
     nse_raw_dir: str = "var/nse_raw"                               # every NSE response and XBRL document is stored here with its download date
     nse_min_interval_seconds: float = 2.2                          # polite spacing between NSE requests (at least 2 s)
     nse_nightly_request_budget: int = 2000                         # NSE requests per nightly run (about 75 minutes at 2.2 s; covers the owner universe in a few nights; the backfill script has no budget)

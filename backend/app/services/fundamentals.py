@@ -274,6 +274,18 @@ def refresh_valuation_inputs(db: Session, instrument: Instrument, provider_symbo
     return len(inputs)
 
 
+FILED_SOURCES = frozenset({"nse_results"})  # official exchange filings: Yahoo fills their gaps and never overwrites them
+
+
+def _filed_value(row: InstrumentFundamental, sources: dict[str, Any], key: str) -> bool:
+    """True when the stored value of `key` came from an exchange filing (its own provenance, or the filed row's when the field has none)."""
+    if getattr(row, key, None) is None:
+        return False
+    provenance = sources.get(key)
+    origin = provenance.get("source") if isinstance(provenance, dict) else None
+    return (origin or row.source) in FILED_SOURCES
+
+
 def _merge_yahoo_extras(row: InstrumentFundamental, extras_in: dict[str, Any], observed_at: datetime) -> None:
     """Yahoo's extra statement rows into extra_metrics with provenance. A value another source already provided (Screener, an owner import) is NEVER overwritten; Yahoo's own earlier value is refreshed."""
     if not extras_in:
@@ -321,15 +333,28 @@ def sync_instrument_fundamentals(
                 db.add(existing)
             else:
                 sources = dict(existing.field_sources or {})
+                filed_row = existing.source in FILED_SOURCES
                 for key, value in values.items():
+                    if key in ("period_type", "period_end"):
+                        continue
+                    if _filed_value(existing, sources, key):
+                        continue  # an exchange-filed value is never replaced or stripped by Yahoo (Yahoo only fills its gaps)
+                    if filed_row and key == "currency":
+                        continue
                     if value is None and getattr(existing, key, None) is not None and sources.get(key, {}).get("source") not in (None, "yfinance"):
                         continue  # a gap this refresh still cannot fill: keep the gap-filled value and its provenance
                     setattr(existing, key, value)
-                    if value is not None:
+                    if value is None:
+                        continue
+                    if filed_row:
+                        # a gap on a filed row: Yahoo's value is labelled as Yahoo's (no statement basis), never as the filing's
+                        sources[key] = {"source": "yfinance", "fetched_at": observed_at.isoformat(), "derived": False}
+                    else:
                         sources.pop(key, None)  # the primary provider now supplies it; provenance reverts to the row source
                 existing.field_sources = sources or None
-                existing.source = "yfinance"
-                existing.fetched_at = observed_at
+                if not filed_row:
+                    existing.source = "yfinance"
+                    existing.fetched_at = observed_at
             _merge_yahoo_extras(existing, extras_in, observed_at)
             rows.append(existing)
 

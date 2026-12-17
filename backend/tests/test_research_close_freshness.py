@@ -72,3 +72,11 @@ def test_run_with_yesterdays_close_is_retried_after_an_hour_then_given_up(db):
     for k in range(CLOSE_RETRY_ATTEMPTS - 1):
         _run(db, uid, iid, NOW - timedelta(minutes=80 - k), YESTERDAY_BAR)
     assert iid in done_with_close(db, uid, NOW)          # no close after several tries (suspended, no trade): stop retrying this session
+
+
+def test_a_run_left_running_by_a_restart_is_researched_again(db):
+    uid, iid = _setup(db)
+    db.add(InstrumentResearchRun(id=uuid4(), user_id=uid, instrument_id=iid, started_at=NOW - timedelta(minutes=5), finished_at=None, status="running"))
+    db.commit()
+    assert iid in done_with_close(db, uid, NOW)          # still running: leave it alone
+    assert iid not in done_with_close(db, uid, NOW + timedelta(minutes=30))   # cut off by a restart: research it again

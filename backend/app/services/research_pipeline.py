@@ -1149,8 +1149,7 @@ def _refresh_yahoo_fundamentals(
     ))
     now = datetime.now(timezone.utc)
     periods_have_values = bool(db.scalar(select(func.count()).select_from(InstrumentFundamental).where(
-        InstrumentFundamental.instrument_id == instrument.id,
-        InstrumentFundamental.source == "yfinance",
+        InstrumentFundamental.instrument_id == instrument.id,     # any source: rows Yahoo only gap-fills keep their filing source
         (InstrumentFundamental.revenue.is_not(None)) | (InstrumentFundamental.net_income.is_not(None)) |
         (InstrumentFundamental.eps.is_not(None)) | (InstrumentFundamental.total_assets.is_not(None)),
     )))

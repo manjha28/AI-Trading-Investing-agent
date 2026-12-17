@@ -341,8 +341,17 @@ def _filing_marker(f: dict[str, Any], *, balance_checked: bool) -> dict[str, Any
     }
 
 
+def _filing_intact(row: Any) -> bool:
+    """A processed filing still stands on the row: the row is the filing's and its headline figures keep their filing provenance. An older Yahoo refresh
+    replaced filed figures and stripped their provenance while the processed-filing marker stayed, so such a filing is read and stored again."""
+    if row.source != SOURCE:
+        return False
+    fs, extras = row.field_sources or {}, row.extra_metrics or {}
+    return any(isinstance(v, dict) and v.get("source") == SOURCE for v in list(fs.values()) + list(extras.values()))
+
+
 def _marker_matches(row: Any, f: dict[str, Any], *, need_balance: bool) -> bool:
-    if row is None:
+    if row is None or not _filing_intact(row):
         return False
     marker = (row.extra_metrics or {}).get("_nse_filing")
     if not isinstance(marker, dict):
@@ -590,6 +599,7 @@ def sync_results(db: Any, client: PoliteNse, instrument: Any, *, since: date, no
             filing_unchanged = f.get("filed_on") is None or (row is not None and row.filed_on == f["filed_on"])
             already_processed = (
                 row is not None
+                and _filing_intact(row)
                 and row.filed_on is not None
                 and (row.extra_metrics or {}).get("_nse_filing") is None
                 and filing_unchanged
@@ -692,6 +702,50 @@ def sync_shareholding(db: Any, client: PoliteNse, instrument: Any, *, max_quarte
     return out
 
 
+ANNUAL_HISTORY_YEARS = 5           # the long-term view needs this many filed years; the collectors fetch filings back far enough to cover them
+
+
+def annual_history_since(today: date) -> date:
+    """The first broadcast date to fetch so the last five filed financial years are covered. A year ending in March is filed by about May, so from June
+    the newest year is the one that just ended; the oldest of the five was filed in the April-May of four years before it."""
+    newest_fy_end_year = today.year if today >= date(today.year, 6, 1) else today.year - 1
+    return date(newest_fy_end_year - (ANNUAL_HISTORY_YEARS - 1), 1, 1)
+
+
+def filed_annual_years(db: Any, instrument_id: Any) -> int:
+    """How many annual rows hold this stock's own NSE filing (rows another source owns do not count)."""
+    from sqlalchemy import select
+
+    from app.models import InstrumentFundamental
+    rows = db.scalars(select(InstrumentFundamental).where(InstrumentFundamental.instrument_id == instrument_id, InstrumentFundamental.period_type == "annual",
+                                                           InstrumentFundamental.source == SOURCE))
+    return sum(1 for r in rows if _filing_intact(r))
+
+
+def results_since(db: Any, instrument_id: Any, today: date) -> date:
+    """Nightly window: the recent filings once five filed years are stored, otherwise back far enough to fill the five years."""
+    if filed_annual_years(db, instrument_id) >= ANNUAL_HISTORY_YEARS:
+        return today - timedelta(days=2 * 365 + 120)
+    return annual_history_since(today)
+
+
+def filings_universe(db: Any, user_id: Any) -> list[Any]:
+    """The owner's own stocks first, then every other NSE-listed company the research covers (BSE-only companies have no NSE filings)."""
+    from app.config import settings
+    from app.research_daily import research_universe, user_universe
+    own = user_universe(db, user_id)
+    if not settings.nse_results_all_listed_enabled:
+        return own
+    seen = {i.id for i in own}
+    try:
+        rest = [i for i in research_universe(db, user_id) if i.id not in seen and getattr(i, "venue", None) == "NSE"]
+    except Exception as exc:  # noqa: BLE001 - the listed-company list must never stop the owner's own stocks
+        db.rollback()
+        logger.warning("nse_filings_universe_failed error_class=%s", type(exc).__name__)
+        rest = []
+    return own + rest
+
+
 def nightly(db: Any, user_id: Any, *, budget: int | None = None) -> dict[str, Any]:
     """Incremental nightly run, bounded by a request budget; never raises. Stops quietly (and logs) if NSE blocks."""
     from app.config import settings
@@ -701,12 +755,19 @@ def nightly(db: Any, user_id: Any, *, budget: int | None = None) -> dict[str, An
         return out
     client = PoliteNse(settings.nse_raw_dir, min_interval=settings.nse_min_interval_seconds, budget=budget or settings.nse_nightly_request_budget)
     try:
-        universe = user_universe(db, user_id)
-        start = (date.today().toordinal() * 61) % max(1, len(universe))             # rotate the starting stock each night so a bounded budget still reaches every stock within a few nights
-        for inst in universe[start:] + universe[:start]:
+        today = date.today()
+        own = user_universe(db, user_id)
+        own_ids = {i.id for i in own}
+        listed = filings_universe(db, user_id) if settings.nse_results_enabled else own
+        rest = [i for i in listed if i.id not in own_ids]
+
+        def rotated(items: list[Any]) -> list[Any]:
+            start = (today.toordinal() * 61) % max(1, len(items))             # rotate the starting stock each night so a bounded budget still reaches every stock within a few nights
+            return items[start:] + items[:start]
+        for inst in rotated(own) + rotated(rest):                              # the owner's own stocks first, then the rest of the listed market
             if settings.nse_results_enabled:
-                out["results"][inst.symbol] = sync_results(db, client, inst, since=date.today() - timedelta(days=2 * 365 + 120), max_filings=4)
-            if settings.nse_shareholding_enabled:
+                out["results"][inst.symbol] = sync_results(db, client, inst, since=results_since(db, inst.id, today), max_filings=4)
+            if settings.nse_shareholding_enabled and inst.id in own_ids:
                 out["shareholding"][inst.symbol] = sync_shareholding(db, client, inst, max_quarters=8)
     except NseBlocked as exc:
         db.rollback()
