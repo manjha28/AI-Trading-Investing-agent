@@ -444,3 +444,4 @@
 - Make Overview the daily research home, surface call record, and mark unvalidated screen experimental.
 - Add a source-linked cash-flow quality review to stored equity research briefs.
 - Research: validate NSE FY25 XBRL on seven issuers; remove the 2% value-conflict tolerance, add bank result tags, and expose validated filing links from statement evidence.
+- Research: horizon labels follow an open call and say "Price not current" instead of "Not enough data" when only the close is old; Coverage and the Not current tile count those cards; scores and thresholds removed from the stock page and Experimental screen; news loads only under Stock research.

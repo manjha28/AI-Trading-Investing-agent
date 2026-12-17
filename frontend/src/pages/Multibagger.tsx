@@ -21,7 +21,7 @@ const LONG: Record<string, string> = {
 };
 const GAP_WORDS: Record<string, string> = { pledge: 'pledge', surveillance: 'ASM/GSM', auditor_or_regulatory: 'auditor' };
 const SCORE_KEYS = ['Q', 'G', 'V', 'T', 'X'] as const;
-const NA_REASON = 'No score: fewer than 70% of its inputs are stored';
+const NA_REASON = 'No score: too few of its inputs are stored';
 const PRICE_KEY = 'mb.price';
 export const PRICE_PRESETS: { label: string; max: string }[] = [{ label: 'Any price', max: '' }, { label: 'Below ₹20', max: '20' }, { label: 'Below ₹50', max: '50' }, { label: 'Below ₹100', max: '100' }, { label: 'Below ₹500', max: '500' }];
 /** The price filter lives in the URL (price_min, price_max) and local storage; the URL wins when both exist. */
@@ -111,6 +111,7 @@ export function Multibagger({ onOpen }: { onOpen?: (symbol: string) => void }) {
     { key: 'unknown', header: 'Unknowns', align: 'right', sortValue: (i) => i.unknown_count, render: (i) => (i.unknown_count === undefined ? '—' : i.unknown_count === 0 ? '0' : <Chip tone="caution" title={(i.unknown_ids ?? []).map(nice).join(', ')}>{i.unknown_count} unknown</Chip>) },
   ], [hasRank]);
 
+  const assessed = Object.values(counts).reduce((a, b) => a + (b ?? 0), 0);     // the screen loads a capped list; say so rather than imply the rest are missing
   const classTabs = [{ id: 'all', label: 'All', count: items.filter((i) => showExcluded || !EXCLUDED.has(i.class)).length },
     ...CLASS_ORDER.filter((c) => (showExcluded || !EXCLUDED.has(c)) && (counts[c] ?? 0) > 0).map((c) => ({ id: c, label: toneLabel(c), count: counts[c] ?? 0 }))];
 
@@ -141,7 +142,7 @@ export function Multibagger({ onOpen }: { onOpen?: (symbol: string) => void }) {
           <input type="number" min={0} placeholder="Min ₹" value={price.min} onChange={(e) => setPrice({ ...price, min: e.target.value })} aria-label="Minimum price" />
           <input type="number" min={0} placeholder="Max ₹" value={price.max} onChange={(e) => setPrice({ ...price, max: e.target.value })} aria-label="Maximum price" />
         </span>
-        <span className="ui-muted" role="status">{rows.length} of {items.length} stocks</span>
+        <span className="ui-muted" role="status">{rows.length} of {items.length} stocks{assessed > items.length ? ` · the first ${items.length} of ${assessed} assessed are loaded` : ''}</span>
       </div>
       {priceActive && <p className="ui-muted">Price is the latest stored daily close. Low-price stocks are often illiquid: the tradability gates below are shown unchanged, and a stock with no stored close is left out of a price filter.</p>}
 
@@ -149,7 +150,7 @@ export function Multibagger({ onOpen }: { onOpen?: (symbol: string) => void }) {
       <DataTable caption="Multibagger screen" columns={columns} rows={rows} rowKey={(i) => i.instrument_id} virtualiseAbove={40} loading={!data && !error} error={error} onRetry={load}
         selectedKey={items.find((i) => i.symbol === selected)?.instrument_id ?? null} onRowClick={(i) => setSelected(i.symbol)}
         empty={<>{priceEmpty ?? 'No stocks match these filters.'} <Button variant="ghost" size="sm" onClick={() => { setKlass('all'); setQuery(''); setBuyZone(false); setFewUnknown(false); setMinQ(0); setPrice({ min: '', max: '' }); }}>Clear filters</Button></>} />
-      <p className="ui-muted">{data?.disclaimer} A score exists only when 70% of its inputs are stored; unknown is shown as n/a and never as zero.</p>
+      <p className="ui-muted">{data?.disclaimer} A score is shown only when enough of its inputs are stored; unknown is shown as n/a and never as zero.</p>
       <Sheet open={selected !== null} onClose={() => setSelected(null)} title={selected ?? ''}>{selected && <StockDetail symbol={selected} onOpen={onOpen} />}</Sheet>
     </section>
   );

@@ -66,7 +66,7 @@ describe('Multibagger screen', () => {
     mockApi.mockResolvedValue(response());
     render(<Multibagger />);
     await screen.findByRole('table', { name: 'Multibagger screen' });
-    expect(screen.getAllByLabelText(/not available. No score: fewer than 70% of its inputs are stored/).length).toBeGreaterThan(0);
+    expect(screen.getAllByLabelText(/not available. No score: too few of its inputs are stored/).length).toBeGreaterThan(0);
   });
 
   it('opens a side sheet with the full checklist grouped, a Verify list, and Open research', async () => {

@@ -56,6 +56,8 @@ export type Row = {
   calls?: Call[]; verdict_as_of?: string | null;
   /** A locked call decides this card: its levels are the call's own and do not change until it ends. */
   locked?: boolean; call_notes?: CallNote[] | null;
+  /** The stored close is older than the last completed session; not_current marks a stock held back only for that reason. */
+  stale_close?: boolean; last_close_date?: string | null; not_enough_kind?: 'not_current' | 'insufficient_evidence' | null;
 };
 type Coverage = { universe: number; researched_current: number; stale: number; never_researched: number; last_research_at: string | null; universe_rule: string; schedule: string };
 type Report = { tracked_calls?: Tracked; coverage?: Coverage; as_of: string; buckets: Record<Bucket, Row[]>; counts: Record<Bucket, number>; scope: string; disclaimer: string; researching?: string[] };
@@ -75,8 +77,19 @@ const horizonText = (h: HorizonRec): string => (h.verdict && VERDICT_TEXT[h.verd
 const isBuyLike = (h: HorizonRec | null | undefined): boolean => (h?.verdict ? BUY_VERDICTS.has(h.verdict) : h?.recommendation === 'BUY');
 /** The engine's call decides when it exists; older stored reports fall back to the earlier versions. */
 export const buyLike = (row: Row, h: string): boolean => { if (row.calls?.some((c) => c.horizon === h && ACTIVE_CALL.has(c.status))) return true; const e = row.engine?.horizons?.[h]; return e ? BUY_VERDICTS.has(e.decision) : isBuyLike(row.horizons[h]); };
-const callText = (row: Row, h: string): string => row.engine?.horizons?.[h]?.label ?? (row.horizons[h] ? horizonText(row.horizons[h]) : '—');
 const DECISION_TONE: Record<string, 'positive' | 'negative' | 'caution' | 'info' | 'neutral'> = { buy_now: 'positive', buy_on_trigger: 'positive', watch: 'info', review_exit: 'caution', avoid: 'negative', not_assessable: 'neutral' };
+const CALL_WORD: Record<string, string> = { waiting: 'Waiting for entry', open: 'In trade', book_profit: 'Part booked' };
+/** The stored close or the research is older than the last session, so no fresh call can be made today. */
+export const priceNotCurrent = (row: Row): boolean => !!(row.stale || row.stale_close || row.not_enough_kind === 'not_current');
+/** One word per horizon that never contradicts the card: an open call speaks for its own horizon, and a horizon held back only because the price is old says so instead of "Not enough data". */
+export function horizonVerdict(row: Row, h: string): { text: string; tone: 'positive' | 'negative' | 'caution' | 'info' | 'neutral' } {
+  const call = row.calls?.find((c) => c.horizon === h && ACTIVE_CALL.has(c.status));
+  if (call) return { text: CALL_WORD[call.status] ?? call.status_text, tone: IN_TRADE.has(call.status) ? 'positive' : 'info' };
+  const e = row.engine?.horizons?.[h];
+  if (e) return e.decision === 'not_assessable' && priceNotCurrent(row) ? { text: 'Price not current', tone: 'caution' } : { text: e.label, tone: DECISION_TONE[e.decision] ?? 'neutral' };
+  return { text: row.horizons[h] ? horizonText(row.horizons[h]) : '—', tone: 'neutral' };
+}
+const callText = (row: Row, h: string): string => horizonVerdict(row, h).text;
 const POLL_FAST_MS = 15_000;
 const POLL_SLOW_MS = 300_000;
 
@@ -246,7 +259,7 @@ function BuyCard({ row, onOpen, showAction = false, waiting = false }: { row: Ro
       <div className="rt-head-id"><button type="button" className="rt-sym" onClick={() => onOpen(row)} title={row.symbol}>{row.symbol}</button><span className="rt-name" title={row.name}>{row.name}</span></div>
     </header>
     <PriceLine price={row.price} />
-    <div className="rt-chips">{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{row.stale && <span className="rt-chip rt-chip-warn">Not current</span>}<CallChips calls={row.calls} /></div>
+    <div className="rt-chips">{row.held && <span className="rt-chip rt-chip-held" title={`You hold ${row.quantity}`}>In portfolio</span>}{priceNotCurrent(row) && <span className="rt-chip rt-chip-warn" title="The stored close is older than the last trading session; this card refreshes when it is loaded.">Price not current</span>}<CallChips calls={row.calls} /></div>
     <div className="rt-seg" role="tablist" aria-label={`${row.symbol} horizon`}>
       {HORIZONS.map((h) => {
         const on = buyLike(row, h);
@@ -308,8 +321,7 @@ function OtherStocks({ rows, title, onOpen }: { rows: Row[]; title: string; onOp
     { key: 'status', header: 'Status', sortValue: (r) => statusOf(r).order, render: (r) => <><Chip tone={statusOf(r).tone}>{statusOf(r).label}</Chip><CallChips calls={r.calls} /></> },
     { key: 'close', header: 'Last close', align: 'right', sortValue: (r) => (r.last_close == null ? null : Number(r.last_close)), render: (r) => inr(r.last_close) },
     ...HORIZONS.map((h): Column<Row> => ({ key: h, header: HORIZON_NAME[h], render: (r) => {
-      const e = r.engine?.horizons?.[h];
-      if (e) return <Chip tone={DECISION_TONE[e.decision] ?? 'neutral'} title={r.horizons[h]?.data_note ?? undefined}>{e.label}</Chip>;
+      if (r.engine?.horizons?.[h] || r.calls?.some((c) => c.horizon === h && ACTIVE_CALL.has(c.status))) { const v = horizonVerdict(r, h); return <Chip tone={v.tone} title={r.horizons[h]?.data_note ?? undefined}>{v.text}</Chip>; }
       const rec = r.horizons[h]?.recommendation; const text = REC_TEXT[rec ?? ''] ?? '—'; return <Chip tone={REC_TONE[rec ?? ''] ?? 'neutral'} title={r.horizons[h]?.data_note ?? undefined}>{text}</Chip>; } })),
     { key: 'held', header: 'You hold', align: 'right', sortValue: (r) => (r.held ? Number(r.quantity ?? 0) : null), render: (r) => (r.held ? Number(r.quantity ?? 0).toLocaleString('en-IN') : '—') },
     { key: 'why', header: 'What to do', render: (r) => <span className="rt-why-cell" title={reasonOf(r)}>{reasonOf(r)}</span> },
@@ -418,10 +430,12 @@ export function DailyReport({ onOpen }: { onOpen: (instrument: Instrument) => vo
   const waiting = candidates.filter((r) => !entryFor(r).inRange);
   const counts: Partial<Record<Bucket, number>> = { ...report.counts, buy: inRange.length, setup_waiting: waiting.length };
   const others = rows.filter((r) => r.bucket !== 'buy' && r.bucket !== 'setup_waiting');
+  const oldPriceCalls = candidates.filter(priceNotCurrent).length;
+  const notCurrent = report.coverage ? Math.max(0, report.coverage.universe - report.coverage.researched_current - report.coverage.never_researched) : 0;   // the same count Coverage's first number leaves out     // open calls stay in Buy now / Wait for entry even on an old close; the tile says so instead of reading 0
   const otherTitle = tab === 'all' ? 'Everything else' : STATUS_OF[tab as Bucket]?.label ?? 'Everything else';
   const tiles: { key: Bucket; label: string; hint: string }[] = [
     { key: 'buy', label: 'Buy now', hint: 'price inside the buy range' }, { key: 'setup_waiting', label: 'Wait for entry', hint: 'price outside the range' }, { key: 'in_trade', label: 'In trade', hint: 'our call is filled' }, { key: 'radar', label: 'Radar', hint: 'buy signal, no range yet' }, { key: 'hold', label: 'Hold', hint: 'in your portfolio' },
-    { key: 'no_new_entry', label: 'No new entry', hint: 'not a buy now' }, { key: 'stale_data', label: 'Not current', hint: 'close or research is old' }, { key: 'not_enough_data', label: 'Needs data', hint: 'too little stored data' },
+    { key: 'no_new_entry', label: 'No new entry', hint: 'not a buy now' }, { key: 'stale_data', label: 'Not current', hint: oldPriceCalls > 0 ? `close or research is old · plus ${oldPriceCalls} open call${oldPriceCalls === 1 ? '' : 's'} above` : 'close or research is old' }, { key: 'not_enough_data', label: 'Needs data', hint: 'too little stored data' },
   ];
   return <section className="rt-daily" aria-label="Daily report">
     <div className="rt-daily-head">
@@ -429,7 +443,7 @@ export function DailyReport({ onOpen }: { onOpen: (instrument: Instrument) => vo
       <span className={`rt-live${researching ? ' busy' : ''}`}>{researching ? `Researching ${report.researching?.join(', ')}…` : 'Auto-updating'}</span>
     </div>
     {error && <p className="rt-alert rt-alert-error" role="alert">{error}</p>}
-    {report.coverage && <details className="rt-cover" open><summary><b>Coverage</b> · {report.coverage.researched_current} of {report.coverage.universe} stocks researched and current{report.coverage.stale > 0 ? ` · ${report.coverage.stale} not current` : ''}{report.coverage.never_researched > 0 ? ` · ${report.coverage.never_researched} waiting` : ''} · last run {when(report.coverage.last_research_at)}</summary>
+    {report.coverage && <details className="rt-cover" open><summary><b>Coverage</b> · {report.coverage.researched_current} of {report.coverage.universe} stocks researched and current{notCurrent > 0 ? ` · ${notCurrent} with an old close or research` : ''}{report.coverage.never_researched > 0 ? ` · ${report.coverage.never_researched} waiting` : ''} · last run {when(report.coverage.last_research_at)}</summary>
       <p className="rt-note"><b>Universe:</b> {report.coverage.universe_rule}</p><p className="rt-note"><b>Schedule:</b> {report.coverage.schedule}</p>
       <p className="rt-note">Every stock in the universe is listed below, including any that failed or are still waiting. Nothing is hidden.</p></details>}
     <div className="rt-tiles">{tiles.map((t) => <button key={t.key} type="button" className={`rt-tile rt-tile-${t.key}${tab === t.key ? ' active' : ''}`} onClick={() => setTab(tab === t.key ? 'all' : t.key)}><b>{counts[t.key] ?? 0}</b><span>{t.label}</span><small>{t.hint}</small></button>)}</div>

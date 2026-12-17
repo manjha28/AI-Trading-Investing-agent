@@ -136,7 +136,12 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
     setSentimentError(failed?.status === 'rejected' && failed.reason instanceof Error ? failed.reason.message : '');
   }, []);
 
+  // News and sentiment show only under Stock research, so the Daily report does not wait on six extra requests; they load once, the first time that tab opens.
+  const newsWanted = view === 'stock';
+  const [newsLoaded, setNewsLoaded] = useState(false);
+  useEffect(() => { if (newsWanted) setNewsLoaded(true); }, [newsWanted]);
   useEffect(() => {
+    if (!newsLoaded) return undefined;
     let active = true;
     void apiRequest<StoredNewsItem[]>('/news?limit=50').then((items) => {
       if (active) setStoredNews(items);
@@ -148,7 +153,7 @@ export function Research({ watchlist, addInstrumentToWatchlist, removeInstrument
     }).catch(() => undefined);
     void refreshSentiment();
     return () => { active = false; };
-  }, [refreshSentiment]);
+  }, [refreshSentiment, newsLoaded]);
 
   useEffect(() => {
     if (!selected) {

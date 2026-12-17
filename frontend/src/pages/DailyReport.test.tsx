@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { fireEvent } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DailyReport } from './DailyReport';
+import { DailyReport, horizonVerdict, type Row } from './DailyReport';
 
 // Test data only: a hand-written API payload, never a runtime path.
 const levels = { status: 'available', entry_zone: { low: '100.00', high: '103.00' }, stop: '95.00', reference_close: '101.50', prior_high_reference: '110.00', targets: [{ label: '2R', price: '115.00' }, { label: '3.5R', price: '125.00' }], derivation: { rule: 'rule text', inputs: { atr14_wilder: 2 }, tick: '0.05' } };
@@ -231,5 +231,19 @@ describe('DailyReport · the other lists share one table', () => {
     expect(screen.queryByText(/expected [+-]?\d/)).toBeNull();
     expect(screen.queryByText(/Win rate/)).toBeNull();
     mockApi.mockImplementation(() => Promise.resolve(report));
+  });
+});
+
+describe('horizonVerdict', () => {
+  const notAssessable = { decision: 'not_assessable', label: 'Not enough data', why: ['The price data is not current, so there is no call today.'] };
+  const staleRow = { ...buy, stale: false, stale_close: true, engine: { headline: null, horizons: { swing: notAssessable, positional: notAssessable, long_term: notAssessable } },
+    calls: [{ instrument_id: 'i1', symbol: 'AAA', name: 'Alpha Ltd', horizon: 'positional', verdict: 'buy_on_trigger', called_on: '2026-12-15', status: 'waiting', status_text: 'Waiting for entry', result: 'open' }] } as unknown as Row;
+  it('lets an open call speak for its horizon instead of a contradicting label', () => {
+    expect(horizonVerdict(staleRow, 'positional').text).toBe('Waiting for entry');
+  });
+  it('says the price is not current when that, not missing data, holds the call back', () => {
+    expect(horizonVerdict(staleRow, 'swing')).toEqual({ text: 'Price not current', tone: 'caution' });
+    const fresh = { ...staleRow, stale_close: false, calls: [] } as unknown as Row;
+    expect(horizonVerdict(fresh, 'long_term').text).toBe('Not enough data');
   });
 });

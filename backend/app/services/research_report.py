@@ -249,6 +249,7 @@ def _engine(sections: dict[str, Any] | None, v3_for_inst: dict[str, dict[str, An
     return {"version": engine_v4.VERSION, "horizons": out, "headline": engine_v4.headline(out)}
 
 
+STALE_LABEL = "Price not current"     # an old close is not missing data: the label says which it is (owner, 17 Dec 2026)
 _V5_SHOWN = ("decision", "label", "confidence", "band", "why", "exits", "notes", "warnings", "flags", "sell_triggers", "quality", "fair_value")
 
 
@@ -268,7 +269,7 @@ def _engine_v5(sections: dict[str, Any] | None, held: bool, stale: bool) -> dict
         out = {k: hv.get(k) for k in _V5_SHOWN if k in hv}
         out["version"] = engine_v5.VERSION
         if stale:
-            out.update(decision="not_assessable", label=engine_v5.LABELS["not_assessable"], confidence=None, band=None, why=["The price data is not current, so there is no call today."])
+            out.update(decision="not_assessable", label=STALE_LABEL, confidence=None, band=None, why=["The price data is not current, so there is no call today."])
         elif held and out["decision"] == "avoid":
             out.update(decision="review_exit", label=engine_v5.LABELS["review_exit"], why=(out.get("why") or [])[:2] + ["You hold it, so review whether to keep it."])
         elif held and h == "long_term" and out.get("sell_triggers") and out["decision"] != "not_assessable":
