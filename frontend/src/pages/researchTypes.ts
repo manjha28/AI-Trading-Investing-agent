@@ -144,6 +144,9 @@ export type Brief = {
       bars_available: number;
       indicators: Record<string, IndicatorValue>;
     };
+    market_data_recovery?: {
+      latest_candle?: { session?: string | null; status?: 'official' | 'provisional' | 'stale' | 'missing'; coverage?: { observed_bars?: number; missing_intervals?: number; rejected?: Record<string, number> } | null; reason?: string | null };
+    };
     financials_trend: {
       status: string;
       periods: {

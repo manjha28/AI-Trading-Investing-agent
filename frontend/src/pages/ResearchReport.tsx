@@ -499,6 +499,13 @@ export function ResearchBriefView({ brief, instrument, sentimentSummary = null, 
       </>}
       {tab === 'Technicals' && <>
         <h3>Technical analysis · stored daily bars</h3>
+        {brief.sections.market_data_recovery?.latest_candle && <p className="rt-note" role="status">
+          {brief.sections.market_data_recovery.latest_candle.status === 'provisional'
+            ? `Provisional close for ${brief.sections.market_data_recovery.latest_candle.session ?? 'the latest session'} from Dhan 1-minute candles; it is not the official NSE closing-auction price.`
+            : brief.sections.market_data_recovery.latest_candle.status === 'official' ? 'Latest completed daily candle is from the daily data feed.'
+              : brief.sections.market_data_recovery.latest_candle.status === 'stale' ? 'The latest stored close is stale.' : 'The latest completed session candle is missing.'}
+          {brief.sections.market_data_recovery.latest_candle.coverage?.observed_bars !== undefined && ` ${brief.sections.market_data_recovery.latest_candle.coverage.observed_bars} valid minute bars${brief.sections.market_data_recovery.latest_candle.coverage.missing_intervals === undefined ? '.' : `; ${brief.sections.market_data_recovery.latest_candle.coverage.missing_intervals} missing intervals.`}`}
+        </p>}
         {technicals.staleness?.reason && <div className="rt-reasons rt-reasons-block"><strong>Technical data is not current</strong><ul><li>{technicals.staleness.reason}</li></ul></div>}
         {technicals.message && !technicals.staleness?.reason && <p className="rt-note">{technicals.message}</p>}
         {instrument && !instrument.is_synthetic ? <TechnicalChart instrument={instrument} refreshKey={brief.run_id} /> : <p className="rt-empty">No chart for synthetic or unselected instruments.</p>}

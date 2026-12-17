@@ -1035,6 +1035,18 @@ def _log_market_data_failure(
     )
 
 
+# Provider errors that reflect the requested symbol/range, not provider health (e.g. Dhan DH-907
+# "no data" for an ETF, a suspended stock, or a range with no trading sessions). These must not trip
+# the circuit breaker, and logging them at ERROR just buries real provider outages in noise.
+_BENIGN_PROVIDER_ERROR_CATEGORIES = frozenset({
+    "instrument_not_found",
+    "provider_symbol_unavailable",
+    "invalid_instrument_mapping",
+    "unsupported_interval",
+    "provider_no_history_for_range",
+})
+
+
 def _safe_provider_error_code(code: str) -> str:
     if (
         not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", code)
@@ -7844,7 +7856,10 @@ async def dhan_watchlist_quote_stream(
     watchlist_id: UUID,
     db: Session = Depends(get_db),
 ) -> None:
-    await _dhan_quote_stream(websocket, watchlist_id, db)
+    try:
+        await _dhan_quote_stream(websocket, watchlist_id, db)
+    except WebSocketDisconnect:
+        pass
 
 
 def _snapshot_db(action: str, *args: Any) -> Any:
@@ -8103,7 +8118,10 @@ async def dhan_universe_quote_stream(
 ) -> None:
     """Live ticks for every Dhan-mapped NSE instrument (the Market watch terminal). Same hub, session
     checks, throttling and message format as a watchlist stream."""
-    await _dhan_quote_stream(websocket, None, db)
+    try:
+        await _dhan_quote_stream(websocket, None, db)
+    except WebSocketDisconnect:
+        pass
 
 
 async def _dhan_quote_stream(
@@ -8524,21 +8542,24 @@ async def _dhan_quote_stream(
         feed_health: dict[str, Any] | None = None,
     ) -> None:
         nonlocal client_messages_sent
-        await websocket.send_json({
-            "type": "status",
-            "status": status,
-            "message": message,
-            "feed_health": (
-                feed_health
-                if feed_health is not None
-                else dhan_live_feed_hub.health("ticker")
-            ),
-            "last_snapshot_at": (
-                _utc(last_snapshot_at).isoformat()
-                if last_snapshot_at is not None
-                else None
-            ),
-        })
+        try:
+            await websocket.send_json({
+                "type": "status",
+                "status": status,
+                "message": message,
+                "feed_health": (
+                    feed_health
+                    if feed_health is not None
+                    else dhan_live_feed_hub.health("ticker")
+                ),
+                "last_snapshot_at": (
+                    _utc(last_snapshot_at).isoformat()
+                    if last_snapshot_at is not None
+                    else None
+                ),
+            })
+        except WebSocketDisconnect:
+            return
         client_messages_sent += 1
 
     def _watchlist_snapshot_time_sync() -> datetime | None:
@@ -9946,19 +9967,16 @@ def sync_history(
                     cooldown_seconds=30,
                     owner=breaker_owner,
                 )
-            elif safe_error not in {
-                "instrument_not_found",
-                "provider_symbol_unavailable",
-                "invalid_instrument_mapping",
-                "unsupported_interval",
-                # Dhan DH-907 "no data" for one symbol/range (an ETF, a suspended or illiquid stock, a range with no sessions) says nothing about
-                # Dhan's health. Counting it opened the breaker after 3 such symbols and blocked every other stock's candle fetch.
-                "provider_no_history_for_range",
-            }:
+            elif safe_error not in _BENIGN_PROVIDER_ERROR_CATEGORIES:
                 _provider_circuit_breaker.record_failure(
                     active_provider.name, owner=breaker_owner
                 )
-            logger.error(
+            log = (
+                logger.info
+                if safe_error in _BENIGN_PROVIDER_ERROR_CATEGORIES
+                else logger.error
+            )
+            log(
                 "market_data_provider_failure",
                 extra={
                     "provider": active_provider.name,

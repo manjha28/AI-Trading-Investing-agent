@@ -1,3 +1,4 @@
+"""V5 regression fixtures are synthetic TEST DATA and are never used by runtime paths."""
 from datetime import date
 
 import numpy as np
@@ -30,12 +31,27 @@ def test_rebuilds_ebit_and_ebitda_from_filed_figures_not_a_stored_operating_prof
     assert r["ebit"] == 130 + 10 - 5 and r["ebitda"] == r["ebit"] + 20 and r["fcf"] == r["cfo"] - 40
 
 
+def test_mixed_field_basis_is_unknown_to_v5_even_when_row_basis_is_consolidated():
+    source = year(2026, 1100.0, 150.0)
+    source["source"] = "nse_results"
+    source["field_sources"] = {
+        "revenue": {"source": "nse_results", "basis": "consolidated"},
+        "net_income": {"source": "yfinance", "basis": "standalone"},
+        "total_equity": {"source": "yfinance", "basis": "standalone"},
+    }
+    got = v5.annual_rows([source])[0]
+    assert got["revenue"] == 1100.0
+    assert got["pat"] is None and got["equity"] is None
+
+
 def test_quality_business_at_a_low_price_is_a_buy_with_usable_levels():
     res = v5.long_term(good_company(), kind="operating", price=50.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
     assert res["decision"] == "buy_now" and res["label"] in ("Buy", "Strong buy")
     lv = res["levels"]
     assert float(lv["stop"]) < float(lv["planned_entry"]) < float(lv["targets"][0]["price"])
     assert res["quality"] in ("High", "Good") and res["fair_value"]["base"] is not None
+    assert res["fair_value"]["assumptions"]["discount_rate_pct"] == 12.0
+    assert len(res["fair_value"]["sensitivity"]) == 9
     assert "score" not in str(res["why"]).lower()
 
 
@@ -74,6 +90,38 @@ def test_lenders_are_exempt_from_interest_cover_and_cash_conversion():
     res = v5.long_term(rows, kind="lender", price=100.0, shares=100.0, as_of=AS_OF, pledge_pct=0.0, governance_events=[], governance_since=GOV_SINCE)
     assert not res["flags"] and not any("cash" in w for w in res["warnings"])
     assert res["fair_value"] is None or res["fair_value"]["method"] == "justified price to book"
+
+
+def test_unknown_cash_is_not_zero_for_quality_or_dcf():
+    rows = good_company()
+    for row in rows:
+        row["cash"] = None
+    metrics = v5.quality_metrics(rows, "operating")
+    assert metrics["returns"] is None and metrics["balance"] is None
+    fv = v5.fair_value(rows, "operating", 50.0, 100.0)
+    assert fv["status"] == "unavailable" and "cash" in fv["reason"]
+
+
+def test_yahoo_period_end_without_official_filing_does_not_clear_results_risk():
+    q = [{"period_end": date(2026, 9, 30), "basis": "consolidated", "revenue": 100.0, "pat": 10.0,
+          "filed_on": None, "filed_on_verified": False}]
+    note = v5.results_risk(q, date(2026, 12, 16), 14, None, 10, True)
+    assert note and "verified official results filing date" in note
+
+
+def test_verified_official_quarter_and_basis_can_clear_pending_results_check():
+    q = [{"period_end": date(2026, 9, 30), "basis": "consolidated", "revenue": 100.0, "pat": 10.0,
+          "filed_on": date(2026, 11, 10), "filed_on_verified": True}]
+    assert v5.results_risk(q, date(2026, 12, 16), 1, None, 10, True) is None
+
+
+def test_assess_keeps_lenders_watch_only_and_special_entities_not_assessable(monkeypatch):
+    monkeypatch.setattr(v5, "positional", lambda *a, **k: {"decision": "buy_now", "label": "Buy", "confidence": 80, "levels": {"status": "available"}, "why": ["Trend passed."]})
+    monkeypatch.setattr(v5, "swing", lambda *a, **k: {"decision": "buy_on_trigger", "label": "Buy on trigger", "confidence": 80, "levels": {"status": "available"}, "why": ["Setup passed."]})
+    lender = v5.assess(annual=[], quarters=[], kind="lender", daily=pd.DataFrame({"close": [100.0]}), bench=None, as_of=AS_OF, shares=None)
+    assert all(h["decision"] == "watch" and h["levels"] is None for h in (lender["horizons"]["positional"], lender["horizons"]["swing"]))
+    trust = v5.assess(annual=[], quarters=[], kind="trust", daily=pd.DataFrame({"close": [100.0]}), bench=None, as_of=AS_OF, shares=None)
+    assert all(h["decision"] == "not_assessable" and h["levels"] is None for h in (trust["horizons"]["positional"], trust["horizons"]["swing"]))
 
 
 def test_weak_cash_conversion_caps_at_watch_and_is_a_warning_not_a_score():
@@ -355,7 +403,6 @@ def test_governance_counts_only_the_unbroken_run_of_fetched_feed_windows():
             db.add(NewsItem(external_id="nse:y", source="nse", isin="INE000A01029", published_at=now - timedelta(days=3), retrieved_at=now,
                             category="Updates", headline="Unmatched filing", raw_payload={}))
             db.commit()
-            v5._UNRESOLVED_CACHE.clear()
             assert "could not be matched" in v5._governance(db, inst, AS_OF)[2]          # an unmatched filing with its issuer key: unknown
             record_window(db, ANNOUNCEMENTS, date(2025, 4, 28), date(2025, 5, 14), ok=True)  # a later fetch of the failed dates closes the gap
             assert covered_since(db, ANNOUNCEMENTS, AS_OF) == start and open_gaps(db, ANNOUNCEMENTS, start, AS_OF) == []

@@ -302,3 +302,82 @@ def test_a_september_half_year_filing_gives_the_balance_sheet_and_a_six_month_ca
     assert nd.store_balance_cash(db, i.id, date(2025, 9, 30), b, date(2025, 11, 5), "consolidated", NOW, period_type="quarterly") == "updated"
     row = db.scalar(select(InstrumentFundamental).where(InstrumentFundamental.period_type == "quarterly"))
     assert row.total_equity == Decimal("500") and row.total_debt == Decimal("150") and row.operating_cash_flow is None and row.extra_metrics["cfo_6m"]["value"] == "60"
+
+
+def test_nse_override_updates_row_metadata_and_preserves_untouched_column_provenance(db):
+    i = _inst(db)
+    old_time = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    db.add(InstrumentFundamental(
+        instrument_id=i.id, period_type="quarterly", period_end=date(2026, 9, 30), currency="INR",
+        revenue=Decimal("1000"), net_income=Decimal("100"), eps=Decimal("10"), operating_margin=Decimal("9"),
+        shares_outstanding=Decimal("5000000"), source="yfinance", fetched_at=old_time,
+        statement_basis="standalone", filed_on=date(2026, 10, 1), field_sources=None, extra_metrics=None,
+    ))
+    db.commit()
+    vals = nd.parse_results_xbrl(results_xml(revenue="1010", pat="130", eps="10.1"), date(2026, 9, 30))["quarterly"]
+    log: list = []
+    res = nd.store_results(db, i.id, "quarterly", date(2026, 9, 30), vals, date(2026, 10, 8), "consolidated", NOW, log)
+    db.commit()
+    row = db.scalar(select(InstrumentFundamental))
+    assert res == "updated"
+    assert row.source == "nse_results"
+    assert row.fetched_at.replace(tzinfo=timezone.utc) == NOW
+    assert row.statement_basis == "consolidated"
+    assert row.filed_on == date(2026, 10, 8)
+    assert row.operating_margin == Decimal("14.85148515")  # parsed operating profit 150 / filed revenue 1010 * 100
+    assert [c["field"] for c in log] == ["revenue", "net_income", "eps", "operating_margin"]
+    assert row.field_sources["operating_margin"]["source"] == "nse_results"
+    assert row.field_sources["shares_outstanding"]["source"] == "yfinance"
+    assert row.field_sources["shares_outstanding"]["basis"] == "standalone"
+
+
+def test_sync_results_skips_repeat_downloads_when_optional_tags_or_nse_url_are_absent(db, tmp_path):
+    i = _inst(db)
+    # Bank-like September filing: InterestEarned + PAT only (no RevenueFromOperations, no balance sheet / Equity tags) and non-NSE URL.
+    sep_xml = (
+        '<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:i="x">'
+        '<xbrli:context id="OneD"><xbrli:entity/><xbrli:period><xbrli:startDate>2026-07-01</xbrli:startDate><xbrli:endDate>2026-09-30</xbrli:endDate></xbrli:period></xbrli:context>'
+        '<i:InterestEarned contextRef="OneD">1000</i:InterestEarned>'
+        '<i:ProfitLossForThePeriod contextRef="OneD">120</i:ProfitLossForThePeriod>'
+        '</xbrli:xbrl>'
+    ).encode()
+    xbrl_url = "https://cdn.example.invalid/filings/sep2026.xml"
+
+    class CountingClient(nd.PoliteNse):
+        def __init__(self):
+            super().__init__(tmp_path, min_interval=0.0, sleep=lambda s: None, clock=lambda: 0.0)
+            self.doc_calls = 0
+
+        def results_old(self, symbol, period, from_date, to_date):
+            return []
+
+        def results_new(self, symbol, from_date, to_date):
+            return [{"qe_Date": "30-SEP-2026", "consolidated": "Consolidated", "broadcast_Date": "20-Oct-2026 10:00:00",
+                     "xbrl": xbrl_url, "ixbrl": "https://mirror.example.invalid/sep2026.html"}]
+
+        def document(self, url, *, now=None):
+            self.doc_calls += 1
+            return sep_xml
+
+    client = CountingClient()
+    first = nd.sync_results(db, client, i, since=date(2026, 4, 1), now=NOW)
+    assert first["inserted"] == 1 and client.doc_calls == 1
+    row = db.scalar(select(InstrumentFundamental))
+    assert "source_url" not in row.field_sources["revenue"]
+
+    second = nd.sync_results(db, client, i, since=date(2026, 4, 1), now=NOW)
+    assert second["skipped"] == 1 and client.doc_calls == 1
+
+    # Revised filing with a new broadcast date/URL must still be fetched and overwrite stale values + filed_on.
+    rev_xml = sep_xml.replace(b">120<", b">125<")
+    client.results_new = lambda symbol, from_date, to_date: [{
+        "qe_Date": "30-SEP-2026", "consolidated": "Consolidated", "broadcast_Date": "25-Oct-2026 10:00:00",
+        "xbrl": "https://nsearchives.nseindia.com/filings/sep2026_rev.xml",
+        "ixbrl": "https://nsearchives.nseindia.com/filings/sep2026_rev.html",
+    }]
+    client.document = lambda url, *, now=None: (setattr(client, "doc_calls", client.doc_calls + 1) or rev_xml)
+    third = nd.sync_results(db, client, i, since=date(2026, 4, 1), now=NOW)
+    assert third["updated"] == 1 and client.doc_calls == 2
+    row = db.scalar(select(InstrumentFundamental))
+    assert row.net_income == Decimal("125") and row.filed_on == date(2026, 10, 25)
+    assert row.field_sources["net_income"]["source_url"] == "https://nsearchives.nseindia.com/filings/sep2026_rev.html"

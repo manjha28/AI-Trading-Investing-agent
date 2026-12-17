@@ -357,6 +357,7 @@ def _fundamentals_section(
                 })
         stale = fundamentals_service.is_stale(row.fetched_at)
         extras = dict(row.extra_metrics or {})
+        extras.pop("_nse_filing", None)
         conflicts = extras.pop("screener_conflicts", None) or {}
         for conflict_field, detail in conflicts.items():
             quality.append({
@@ -1272,7 +1273,7 @@ def ensure_latest_daily_candle(
     """
     now = now or datetime.now(timezone.utc)
     result: dict[str, Any] = {"action": "none", "session": None, "state_before": None, "persisted": None,
-                              "provider": None, "attempts": [], "reason": None}
+                              "provider": None, "attempts": [], "reason": None, "status": "missing"}
     if instrument.is_synthetic or (instrument.country or "").upper() != "IN" or is_continuous_market(instrument):
         result["reason"] = "not_applicable"
         return result
@@ -1289,13 +1290,26 @@ def ensure_latest_daily_candle(
     state = latest_session_candle_state(db, instrument, session_date, source)
     result["state_before"] = state
     if state == "present":
+        from app.models.daily_bar_from_minutes import DailyBarFromMinutes
+        marker = db.scalar(select(DailyBarFromMinutes).where(DailyBarFromMinutes.instrument_id == instrument.id, DailyBarFromMinutes.session_date == session_date))
+        result.update(status="official" if marker is None else "provisional", persisted=True,
+                      coverage=None if marker is None else {"observed_bars": marker.minute_bars})
         return result  # already stored and valid: no provider request
+    last_query = select(MarketBar.timestamp).where(MarketBar.instrument_id == instrument.id, MarketBar.interval == "1d", MarketBar.is_synthetic.is_(False))
+    if source is not None:
+        last_query = last_query.where(MarketBar.source == source)
+    last_timestamp = db.scalar(last_query.order_by(MarketBar.timestamp.desc()).limit(1))
+    if last_timestamp is not None and (last_timestamp if last_timestamp.tzinfo else last_timestamp.replace(tzinfo=timezone.utc)).astimezone(IST).date() < session_date:
+        result["status"] = "stale"
     key = (instrument.id, session_date)
     with _SESSION_FETCH_GUARD:
         lock = _SESSION_FETCH_LOCKS.setdefault(key, threading.Lock())
     with lock:  # one fetch per instrument and session; concurrent runs wait, then re-check the store
         if latest_session_candle_state(db, instrument, session_date, source) == "present":
-            result.update(action="none", persisted=True, reason="stored_by_concurrent_request")
+            from app.models.daily_bar_from_minutes import DailyBarFromMinutes
+            marker = db.scalar(select(DailyBarFromMinutes).where(DailyBarFromMinutes.instrument_id == instrument.id, DailyBarFromMinutes.session_date == session_date))
+            result.update(action="none", persisted=True, reason="stored_by_concurrent_request", status="official" if marker is None else "provisional",
+                          coverage=None if marker is None else {"observed_bars": marker.minute_bars})
             return result
         failed = _SESSION_FETCH_FAILURES.get(key)
         if failed is not None and time.monotonic() - failed[0] < SESSION_FETCH_RETRY_SECONDS:
@@ -1332,10 +1346,15 @@ def ensure_latest_daily_candle(
                 after = latest_session_candle_state(db, instrument, session_date, source)
                 if after == "present":
                     result["action"] = "built_from_minutes"
+                    result["status"] = "provisional"
+                    result["coverage"] = built.get("coverage")
+                    result["provider"] = "dhan_1m_recovery"
                     logger.info("daily_candle_built_from_minutes symbol=%s session=%s minute_bars=%s", instrument.symbol, session_date.isoformat(), built["minute_bars"])
         result["persisted"] = after == "present"
         if after == "present":
             result["reason"] = None
+            if result.get("status") != "provisional":
+                result["status"] = "official"
             _SESSION_FETCH_FAILURES.pop(key, None)
             return result
         problems = "; ".join(f"{a['provider']}: {a['reason'] or a['outcome']}" for a in attempts if a["outcome"] != "used") or "no provider returned the candle"
@@ -1354,7 +1373,7 @@ IST = ZoneInfo("Asia/Kolkata")
 MINUTE_SESSION_OPEN = (9, 15)
 MINUTE_SESSION_CLOSE = (15, 30)
 MINUTE_REPLACE_AFTER = timedelta(hours=2)      # try Dhan's own daily candle again from two hours after the built one
-MINUTE_REPLACE_MAX_ATTEMPTS = 5                # then the built candle stays (Dhan never published that day)
+MINUTE_REPLACE_MAX_ATTEMPTS = 5                # retained as a legacy constant; provisional markers are never discarded on misses
 
 
 def daily_from_minutes(bars: list[Any], session_date: date) -> dict[str, Any] | None:
@@ -1362,18 +1381,47 @@ def daily_from_minutes(bars: list[Any], session_date: date) -> dict[str, Any] | 
     (09:15-15:30 IST) of ``session_date`` count. The close is the last traded minute's close, not NSE's official closing price (a 30-minute weighted average),
     which is why Dhan's own daily candle replaces it once published. None when there is no candle."""
     from datetime import time as _t
+    from decimal import Decimal, InvalidOperation
     lo, hi = _t(*MINUTE_SESSION_OPEN), _t(*MINUTE_SESSION_CLOSE)
-    day = []
+    day: list[tuple[datetime, Any, dict[str, Decimal]]] = []
+    rejected = {"invalid_timestamp": 0, "invalid_ohlcv": 0, "duplicate_timestamp": 0}
+    seen: set[datetime] = set()
     for b in bars:
-        local = b.timestamp.astimezone(IST)
-        if local.date() == session_date and lo <= local.time() <= hi:
-            day.append((local, b))
+        stamp = getattr(b, "timestamp", None)
+        if not isinstance(stamp, datetime) or stamp.tzinfo is None or stamp.utcoffset() is None:
+            rejected["invalid_timestamp"] += 1
+            continue
+        local = stamp.astimezone(IST)
+        if local.date() != session_date or not lo <= local.time().replace(tzinfo=None) < hi:
+            continue
+        if local.second or local.microsecond:
+            rejected["invalid_timestamp"] += 1
+            continue
+        if local in seen:
+            rejected["duplicate_timestamp"] += 1
+            continue
+        seen.add(local)
+        try:
+            vals = {k: Decimal(str(getattr(b, k))) for k in ("open", "high", "low", "close", "volume")}
+            if not all(v.is_finite() for v in vals.values()):
+                raise InvalidOperation
+            if min(vals[k] for k in ("open", "high", "low", "close")) <= 0 or vals["volume"] < 0:
+                raise InvalidOperation
+            if vals["high"] < max(vals["open"], vals["close"], vals["low"]) or vals["low"] > min(vals["open"], vals["close"]):
+                raise InvalidOperation
+        except (AttributeError, TypeError, ValueError, InvalidOperation):
+            rejected["invalid_ohlcv"] += 1
+            continue
+        day.append((local, b, vals))
     if not day:
         return None
     day.sort(key=lambda x: x[0])
-    first, last = day[0][1], day[-1][1]
-    return {"open": Decimal(first.open), "high": max(Decimal(b.high) for _, b in day), "low": min(Decimal(b.low) for _, b in day), "close": Decimal(last.close),
-            "volume": sum((Decimal(b.volume) for _, b in day), Decimal(0)), "minute_bars": len(day), "last_minute": day[-1][0].isoformat()}
+    first, last = day[0][2], day[-1][2]
+    deltas = [(b[0] - a[0]).total_seconds() // 60 for a, b in zip(day, day[1:])]
+    return {"open": first["open"], "high": max(v["high"] for _, _, v in day), "low": min(v["low"] for _, _, v in day), "close": last["close"],
+            "volume": sum((v["volume"] for _, _, v in day), Decimal(0)), "minute_bars": len(day), "last_minute": day[-1][0].isoformat(),
+            "provisional": True, "coverage": {"first_minute": day[0][0].isoformat(), "last_minute": day[-1][0].isoformat(),
+                "observed_bars": len(day), "missing_intervals": sum(max(0, int(delta) - 1) for delta in deltas), "rejected": rejected}}
 
 
 def _dhan_provider_item(db: Session, user_id: UUID) -> Any:
@@ -1401,19 +1449,21 @@ def build_daily_from_minutes(db: Session, instrument: Instrument, user_id: UUID,
         key = datetime.combine(session_date, datetime.min.time(), tzinfo=timezone.utc)
         fields = {k: agg[k] for k in ("open", "high", "low", "close", "volume")}
         row = db.scalar(select(MarketBar).where(MarketBar.instrument_id == instrument.id, MarketBar.interval == "1d", MarketBar.timestamp == key, MarketBar.source == provider.name))
+        mark = db.scalar(select(DailyBarFromMinutes).where(DailyBarFromMinutes.instrument_id == instrument.id, DailyBarFromMinutes.session_date == session_date))
+        if row is not None and mark is None:
+            return {**out, "reason": "An existing Dhan daily candle is present but did not pass completion checks; provisional minute data was not allowed to overwrite it."}
         if row is None:
             db.add(MarketBar(instrument_id=instrument.id, interval="1d", timestamp=key, source=provider.name, retrieved_at=now, is_synthetic=False, **fields))
         else:                                       # a partial candle stored before the close: the completed session replaces it
             for k, v in fields.items():
                 setattr(row, k, v)
             row.retrieved_at = now
-        mark = db.scalar(select(DailyBarFromMinutes).where(DailyBarFromMinutes.instrument_id == instrument.id, DailyBarFromMinutes.session_date == session_date))
         if mark is None:
             db.add(DailyBarFromMinutes(instrument_id=instrument.id, session_date=session_date, minute_bars=agg["minute_bars"], built_at=now, replace_attempts=0))
         else:
             mark.minute_bars, mark.built_at = agg["minute_bars"], now
         db.commit()
-        return {**out, "built": True, "minute_bars": agg["minute_bars"], "last_minute": agg["last_minute"]}
+        return {**out, "built": True, "status": "provisional", "minute_bars": agg["minute_bars"], "last_minute": agg["last_minute"], "coverage": agg["coverage"]}
     except Exception as exc:  # noqa: BLE001 - the caller reports the missing candle as before
         db.rollback()
         return {**out, "reason": f"{type(exc).__name__}: {getattr(exc, 'code', None) or str(exc)}"[:200]}
@@ -1449,10 +1499,11 @@ def replace_minute_built_candles(db: Session, instrument: Instrument, user_id: U
                 row.open, row.high, row.low, row.close, row.volume, row.retrieved_at = b.open, b.high, b.low, b.close, b.volume, now
                 db.delete(m)
                 replaced += 1
-            elif row is None or m.replace_attempts + 1 >= MINUTE_REPLACE_MAX_ATTEMPTS:
-                db.delete(m)                         # the built candle stays as that day's candle
+            elif row is None:
+                db.delete(m)
             else:
                 m.replace_attempts += 1
+                m.built_at = now                    # retry at most every MINUTE_REPLACE_AFTER, indefinitely until Dhan's daily candle arrives
         db.commit()
     except Exception as exc:  # noqa: BLE001
         db.rollback()
@@ -1709,6 +1760,7 @@ def _execute_instrument_research(
     sections["market_data_recovery"] = {
         "history": {k: history.get(k) for k in ("action", "bars_before", "bars_after", "reason")},
         "latest_candle": {"session": recovery.get("session"), "state_before": recovery.get("state_before"), "action": recovery.get("action"),
+                          "status": recovery.get("status", "missing"), "coverage": recovery.get("coverage"),
                           "persisted": recovery.get("persisted"), "provider": recovery.get("provider"), "reason": recovery.get("reason"), "attempts": recovery.get("attempts")},
     }
     if not _progress_event(db, run, "validating_evidence", "completed",

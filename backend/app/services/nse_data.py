@@ -308,6 +308,67 @@ def _official_filing_url(url: str | None) -> str | None:
     return url
 
 
+_CANONICAL_COLUMNS = (
+    "revenue", "net_income", "eps", "operating_margin",
+    "total_assets", "total_liabilities", "total_equity",
+    "operating_cash_flow", "free_cash_flow", "total_debt", "shares_outstanding",
+)
+
+
+def _preserve_prior_field_sources(row: Any, fs: dict[str, Any]) -> bool:
+    """Preserve non-NSE row provenance on untouched columns before updating row-level source."""
+    if row.source == SOURCE:
+        return False
+    added = False
+    base: dict[str, Any] = {"source": row.source, "derived": False}
+    if row.fetched_at is not None:
+        base["fetched_at"] = row.fetched_at.isoformat()
+    if row.statement_basis:
+        base["basis"] = row.statement_basis
+    for col in _CANONICAL_COLUMNS:
+        if getattr(row, col) is not None and col not in fs:
+            fs[col] = dict(base)
+            added = True
+    return added
+
+
+def _filing_marker(f: dict[str, Any], *, balance_checked: bool) -> dict[str, Any]:
+    return {
+        "xbrl": f["xbrl"],
+        "filed_on": f["filed_on"].isoformat() if f.get("filed_on") else None,
+        "basis": "consolidated" if f["consolidated"] else "standalone",
+        "balance_checked": bool(balance_checked),
+    }
+
+
+def _marker_matches(row: Any, f: dict[str, Any], *, need_balance: bool) -> bool:
+    if row is None:
+        return False
+    marker = (row.extra_metrics or {}).get("_nse_filing")
+    if not isinstance(marker, dict):
+        return False
+    expected = _filing_marker(f, balance_checked=need_balance)
+    if (
+        marker.get("xbrl") != expected["xbrl"]
+        or marker.get("filed_on") != expected["filed_on"]
+        or marker.get("basis") != expected["basis"]
+    ):
+        return False
+    return not need_balance or bool(marker.get("balance_checked"))
+
+
+def _mark_filing_processed(row: Any, f: dict[str, Any], *, balance_checked: bool) -> None:
+    if row is None:
+        return
+    extras = dict(row.extra_metrics or {})
+    cur = extras.get("_nse_filing")
+    prior_bal = bool(cur.get("balance_checked")) if isinstance(cur, dict) and cur.get("xbrl") == f["xbrl"] else False
+    marker = _filing_marker(f, balance_checked=balance_checked or prior_bal)
+    if cur != marker:
+        extras["_nse_filing"] = marker
+        row.extra_metrics = extras
+
+
 def store_balance_cash(db: Any, instrument_id: Any, period_end: date, vals: dict[str, Decimal], filed_on: date | None, basis: str, now: datetime, conflicts_log: list[dict[str, Any]] | None = None, period_type: str = "annual", source_url: str | None = None) -> str:
     """Gap-fill annual statements from NSE; any unequal existing value is logged and NSE's filed value takes priority."""
     from sqlalchemy import select
@@ -325,6 +386,7 @@ def store_balance_cash(db: Any, instrument_id: Any, period_end: date, vals: dict
     filing_url = _official_filing_url(source_url)
     cols = {"equity": "total_equity", "assets": "total_assets", "debt": "total_debt", "cfo": "operating_cash_flow"}
     changed = created
+    preserved = False if created else _preserve_prior_field_sources(row, fs)
     for key, col in cols.items():
         new = vals.get(key)
         if new is None:
@@ -354,12 +416,16 @@ def store_balance_cash(db: Any, instrument_id: Any, period_end: date, vals: dict
         if cur is None or (extras.get(key) or {}).get("source") != SOURCE or (filing_url and not (extras.get(key) or {}).get("source_url")):
             extras[key] = {"value": str(new), **prov(basis, iso, filing_url)}
             changed = True
-    if filed_on is not None and row.filed_on is None:
+    if filed_on is not None and row.filed_on != filed_on:
         row.filed_on = filed_on
         changed = True
     if changed:
+        row.source = SOURCE
+        row.fetched_at = now
+        row.statement_basis = basis
         row.field_sources, row.extra_metrics = fs, extras or None
-        row.statement_basis = row.statement_basis or basis
+    elif preserved:
+        row.field_sources = fs
     return "inserted" if created else "updated" if changed else "unchanged"
 
 
@@ -429,7 +495,8 @@ def store_results(db: Any, instrument_id: Any, period_type: str, period_end: dat
     changed = False
     fs = dict(row.field_sources or {})
     extras = dict(row.extra_metrics or {})
-    for field in ("revenue", "net_income", "eps"):
+    preserved = _preserve_prior_field_sources(row, fs)
+    for field in ("revenue", "net_income", "eps", "operating_margin"):
         new, old = vals.get(field), getattr(row, field)
         if new is None:
             continue
@@ -458,17 +525,17 @@ def store_results(db: Any, instrument_id: Any, period_type: str, period_end: dat
                 extras.setdefault("conflicts", []).append({"field": k, "period_end": str(period_end), "nse": str(v), "previous": str(cur), "previous_source": (extras.get(k) or {}).get("source"), "logged_at": iso})
             extras[k] = {"value": str(v), **prov(basis, iso, filing_url)}
             changed = True
-    if row.operating_margin is None and vals.get("operating_margin") is not None:
-        row.operating_margin = vals["operating_margin"]
-        fs["operating_margin"] = prov(basis, iso, filing_url)
-        changed = True
-    if filed_on is not None and row.filed_on is None:
+    if filed_on is not None and row.filed_on != filed_on:
         row.filed_on = filed_on
         changed = True
     if changed:
+        row.source = SOURCE
+        row.fetched_at = now
+        row.statement_basis = basis
         row.field_sources, row.extra_metrics = fs, extras or None
-        row.statement_basis = row.statement_basis or basis
         return "updated"
+    if preserved:
+        row.field_sources = fs
     return "unchanged"
 
 
@@ -510,21 +577,35 @@ def sync_results(db: Any, client: PoliteNse, instrument: Any, *, since: date, no
     have = {(r.period_type, r.period_end): r for r in db.scalars(select(InstrumentFundamental).where(InstrumentFundamental.instrument_id == instrument.id))}
     n = 0
     for f in filings:
-        row = have.get(("annual" if f["kind"] == "annual" else "quarterly", f["period_end"]))
+        primary_type = "annual" if f["kind"] == "annual" else "quarterly"
+        row = have.get((primary_type, f["period_end"]))
         year_end = f["period_end"].month == 3
         half_year = f["period_end"].month in (3, 9)                      # March and September filings carry the statement of assets and liabilities and the cash flow (6 / 12 months)
         arow = have.get(("annual", f["period_end"])) if year_end else have.get(("quarterly", f["period_end"]))
-        balance_provenance = (arow.field_sources or {}).get("total_equity", {}) if arow is not None else {}
-        need_balance = half_year and not (balance_provenance.get("source") == SOURCE and balance_provenance.get("source_url"))
-        revenue_provenance = (row.field_sources or {}).get("revenue", {}) if row is not None else {}
-        if row is not None and row.filed_on is not None and revenue_provenance.get("source") == SOURCE and revenue_provenance.get("source_url") and not need_balance:
+        already_processed = _marker_matches(row, f, need_balance=half_year) or (year_end and _marker_matches(arow, f, need_balance=True))
+        if not already_processed:
+            balance_provenance = (arow.field_sources or {}).get("total_equity", {}) if arow is not None else {}
+            need_balance = half_year and not (balance_provenance.get("source") == SOURCE and balance_provenance.get("source_url"))
+            revenue_provenance = (row.field_sources or {}).get("revenue", {}) if row is not None else {}
+            filing_unchanged = f.get("filed_on") is None or (row is not None and row.filed_on == f["filed_on"])
+            already_processed = (
+                row is not None
+                and row.filed_on is not None
+                and (row.extra_metrics or {}).get("_nse_filing") is None
+                and filing_unchanged
+                and revenue_provenance.get("source") == SOURCE
+                and bool(revenue_provenance.get("source_url"))
+                and not need_balance
+            )
+        if already_processed:
             out["skipped"] += 1                                       # already stored from this filing
             continue
         if max_filings is not None and n >= max_filings:
             break
         n += 1
         try:
-            parsed = parse_results_xbrl(client.document(f["xbrl"], now=now), f["period_end"])
+            document = client.document(f["xbrl"], now=now)
+            parsed = parse_results_xbrl(document, f["period_end"])
         except NseBlocked:
             raise
         except NseDocumentUnavailable:
@@ -542,22 +623,35 @@ def sync_results(db: Any, client: PoliteNse, instrument: Any, *, since: date, no
             out["failed_empty"] += 1                                  # parsed, but none of the reader's fields were found (another format)
             continue
         basis = "consolidated" if f["consolidated"] else "standalone"
+        stored_types: set[str] = set()
         for kind, vals in parsed.items():
-            if kind != ("annual" if f["kind"] == "annual" else "quarterly") and not (f["kind"] == "quarterly" and kind == "annual" and f["period_end"].month == 3):
+            if kind != primary_type and not (f["kind"] == "quarterly" and kind == "annual" and year_end):
                 continue
             res = store_results(db, instrument.id, kind, f["period_end"], vals, f["filed_on"], basis, now, source_url=f.get("source_url") or f["xbrl"])
             out[res] += 1
+            stored_types.add(kind)
         if half_year:                                                 # the March filing carries the balance sheet and the year's cash flow; the September filing the half-year balance sheet and 6-month cash flow
             try:
-                bal = parse_balance_cash_xbrl(client.document(f["xbrl"], now=now), f["period_end"], (350, 380) if year_end else (170, 195))
+                bal = parse_balance_cash_xbrl(document, f["period_end"], (350, 380) if year_end else (170, 195))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("nse_balance_parse_failed symbol=%s error_class=%s", sym, type(exc).__name__)
                 bal = None
             if bal and not year_end and "cfo" in bal:
                 bal = {**bal, "cfo_6m": bal.pop("cfo")}                     # a 6-month figure never goes in the per-period cash-flow column
             if bal:
-                key = "balance_" + store_balance_cash(db, instrument.id, f["period_end"], bal, f["filed_on"], basis, now, period_type="annual" if year_end else "quarterly", source_url=f.get("source_url") or f["xbrl"])
+                bal_type = "annual" if year_end else "quarterly"
+                key = "balance_" + store_balance_cash(db, instrument.id, f["period_end"], bal, f["filed_on"], basis, now, period_type=bal_type, source_url=f.get("source_url") or f["xbrl"])
                 out[key] = out.get(key, 0) + 1
+                stored_types.add(bal_type)
+        for kind in stored_types:
+            target = db.scalar(select(InstrumentFundamental).where(
+                InstrumentFundamental.instrument_id == instrument.id,
+                InstrumentFundamental.period_type == kind,
+                InstrumentFundamental.period_end == f["period_end"],
+            ))
+            if target is not None:
+                _mark_filing_processed(target, f, balance_checked=half_year)
+                have[(kind, f["period_end"])] = target
     db.commit()
     return out
 

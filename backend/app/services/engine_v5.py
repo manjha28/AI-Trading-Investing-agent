@@ -18,10 +18,11 @@ from __future__ import annotations
 import logging
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from statistics import median
 from typing import Any, Iterable, Sequence
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -140,10 +141,30 @@ def annual_rows(rows: Iterable[Any]) -> list[dict[str, Any]]:
         if g("period_type") not in (None, "annual"):
             continue
         ex = g("extra_metrics") or {}
-        d = {"period_end": g("period_end"), "basis": g("statement_basis"), "revenue": _f(g("revenue")), "pat": _f(g("net_income")), "cfo": _f(g("operating_cash_flow")),
-             "equity": _f(g("total_equity")), "debt": _f(g("total_debt")), "assets": _f(g("total_assets")), "shares": _f(g("shares_outstanding")),
-             "fcf_col": _f(g("free_cash_flow")), "interest": _f(ex.get("interest_expense")), "pbt": _f(ex.get("profit_before_tax")),
-             "other_income": _f(ex.get("other_income")), "depreciation": _f(ex.get("depreciation")), "cash": _f(ex.get("cash")), "capex": _f(ex.get("capital_expenditure"))}
+        basis = g("statement_basis")
+        sources = g("field_sources") or {}
+
+        def value(field: str) -> float | None:
+            raw = g(field)
+            if isinstance(r, dict) and "field_sources" not in r:
+                return _f(raw)  # direct pure-function input; ORM data always requires persisted field provenance
+            source = sources.get(field)
+            if not isinstance(source, dict) or not source.get("source") or not source.get("basis") or source.get("basis") != basis:
+                return None
+            return _f(raw)
+
+        def extra(name: str) -> float | None:
+            raw = ex.get(name)
+            if isinstance(r, dict) and "field_sources" not in r:
+                return _f(raw)
+            if not isinstance(raw, dict) or not raw.get("source") or not raw.get("basis") or raw.get("basis") != basis:
+                return None
+            return _f(raw)
+
+        d = {"period_end": g("period_end"), "basis": basis, "revenue": value("revenue"), "pat": value("net_income"), "cfo": value("operating_cash_flow"),
+             "equity": value("total_equity"), "debt": value("total_debt"), "assets": value("total_assets"), "shares": value("shares_outstanding"),
+             "fcf_col": value("free_cash_flow"), "interest": extra("interest_expense"), "pbt": extra("profit_before_tax"),
+             "other_income": extra("other_income"), "depreciation": extra("depreciation"), "cash": extra("cash"), "capex": extra("capital_expenditure")}
         if d["shares"] == 0:
             d["shares"] = None
         # EBIT = PBT + interest - other income, only when all three are filed (a missing other income is unknown, not zero); else the source's own EBIT
@@ -166,7 +187,41 @@ def quarterly_rows(rows: Iterable[Any]) -> list[dict[str, Any]]:
         g = (lambda k: r.get(k)) if isinstance(r, dict) else (lambda k: getattr(r, k, None))
         if g("period_type") != "quarterly" or g("period_end") is None:
             continue
-        out.append({"period_end": g("period_end"), "basis": g("statement_basis"), "revenue": _f(g("revenue")), "pat": _f(g("net_income")), "filed_on": g("filed_on")})
+        basis = g("statement_basis")
+        fs = g("field_sources") or {}
+        extras = g("extra_metrics") or {}
+        marker = extras.get("_nse_filing") if isinstance(extras, dict) else None
+        filed = g("filed_on")
+        marker_date = marker.get("filed_on") if isinstance(marker, dict) else None
+        official = bool(
+            g("source") == "nse_results" and basis in ("standalone", "consolidated") and filed is not None
+            and marker_date == filed.isoformat()
+            and marker.get("basis") == basis
+            and marker.get("xbrl")
+        ) if isinstance(marker, dict) else False
+        if not official and isinstance(fs, dict):
+            # Older NSE rows without a processed-filing marker remain usable only when an NSE-sourced, basis-matched
+            # statement field has an official NSE evidence URL and a real filing date.
+            def official_evidence(field: str) -> bool:
+                provenance = fs.get(field)
+                url = urlparse(str(provenance.get("source_url", ""))) if isinstance(provenance, dict) else None
+                host = (url.hostname or "").lower() if url else ""
+                return bool(isinstance(provenance, dict) and provenance.get("source") == "nse_results" and provenance.get("basis") == basis
+                            and url and url.scheme == "https" and (host == "nseindia.com" or host.endswith(".nseindia.com")))
+            official = bool(filed is not None and basis in ("standalone", "consolidated") and any(official_evidence(k) for k in ("revenue", "net_income")))
+        def value(field: str) -> float | None:
+            raw = g(field)
+            if isinstance(r, dict) and "field_sources" not in r:
+                return _f(raw)
+            provenance = fs.get(field) if isinstance(fs, dict) else None
+            if not isinstance(provenance, dict) or not provenance.get("source") or provenance.get("basis") != basis or basis not in ("standalone", "consolidated"):
+                return None
+            return _f(raw)
+
+        if isinstance(r, dict):
+            official = bool(r.get("filed_on_verified"))
+        out.append({"period_end": g("period_end"), "basis": basis, "revenue": value("revenue"), "pat": value("net_income"), "filed_on": filed,
+                    "filed_on_verified": official})
     return sorted(out, key=lambda d: d["period_end"])
 
 
@@ -224,7 +279,7 @@ def quality_metrics(years: list[dict[str, Any]], kind: str) -> dict[str, float |
     if kind == "operating":
         roce = []
         for r in years:
-            cap = None if r["equity"] is None or r["debt"] is None else r["equity"] + r["debt"] - (r["cash"] or 0.0)
+            cap = None if r["equity"] is None or r["debt"] is None or r["cash"] is None else r["equity"] + r["debt"] - r["cash"]
             if r["ebit"] is not None and cap and cap > 0:
                 roce.append(r["ebit"] / cap * 100.0)
         if len(roce) >= max(2, len(years) - 1):
@@ -234,8 +289,8 @@ def quality_metrics(years: list[dict[str, Any]], kind: str) -> dict[str, float |
         if None not in pats and None not in cfos and sum(pats) > 0:
             out["cash"] = sum(cfos) / sum(pats)
         last = years[-1]
-        if last["debt"] is not None:
-            net_debt = last["debt"] - (last["cash"] or 0.0)
+        if last["debt"] is not None and last["cash"] is not None:
+            net_debt = last["debt"] - last["cash"]
             earn = last["ebitda"] if last["ebitda"] is not None else last["ebit"]
             if net_debt <= 0:
                 out["balance"] = 0.0
@@ -357,6 +412,8 @@ def fair_value(years: list[dict[str, Any]], kind: str, price: float | None, shar
     """Bear / base / bull value per share, or a plain reason why there is none."""
     if kind in NOT_ASSESSED:
         return {"status": "not_assessed", "reason": "Fair value is not assessed for insurers, holding companies, REITs and InvITs."}
+    if not years:
+        return {"status": "unavailable", "reason": "No compatible annual financial history is stored."}
     if price is None or not shares or shares <= 0:
         return {"status": "unavailable", "reason": "The share count or price is not stored."}
     last = years[-1]
@@ -383,11 +440,11 @@ def fair_value(years: list[dict[str, Any]], kind: str, price: float | None, shar
         margin = median(margins)
         if margin <= 0:
             return {"status": "unavailable", "reason": "Free cash flow has not been positive on average, so a cash-flow value would mean nothing."}
-        if last["debt"] is None or last["revenue"] is None:
-            return {"status": "unavailable", "reason": "Debt or sales for the latest year is not stored."}
+        if last["debt"] is None or last["revenue"] is None or last["cash"] is None:
+            return {"status": "unavailable", "reason": "Debt, cash or sales for the latest year is not stored; gross-debt value is not substituted for unknown cash."}
         c = _cagr(years[0]["revenue"], last["revenue"], len(years) - 1)
         g0 = max(0.0, min(c if c is not None else 0.0, cfg.growth_cap))
-        net_debt = last["debt"] - (last["cash"] or 0.0)
+        net_debt = last["debt"] - last["cash"]
         vals = [dcf_equity(last["revenue"], margin, g, net_debt, cfg) / shares for g in (g0 * 0.5, g0, min(g0 * 1.5, 0.30))]
         method = "discounted cash flow"
         implied = implied_growth(price, shares, last["revenue"], margin, net_debt, cfg)
@@ -396,8 +453,23 @@ def fair_value(years: list[dict[str, Any]], kind: str, price: float | None, shar
     if not (price / 25.0 <= vals[1] <= price * 25.0):
         return {"status": "unavailable", "reason": "The stored figures do not line up with the share price, so no fair value is shown."}
     bear, base, bull = sorted(max(v, 0.0) for v in vals)
-    return {"status": "available", "method": method, "bear": bear, "base": base, "bull": bull, "buy_below": base * (1.0 - cfg.buy_discount),
-            "implied_growth_pct": None if implied is None else round(implied * 100.0, 1)}
+    out = {"status": "available", "method": method, "bear": bear, "base": base, "bull": bull, "buy_below": base * (1.0 - cfg.buy_discount),
+           "implied_growth_pct": None if implied is None else round(implied * 100.0, 1)}
+    if kind == "operating":
+        rates = sorted({max(cfg.terminal_growth + 0.01, cfg.discount_rate - 0.01), cfg.discount_rate, cfg.discount_rate + 0.01})
+        terminal_rates = sorted({max(0.0, cfg.terminal_growth - 0.01), cfg.terminal_growth, min(cfg.discount_rate - 0.02, cfg.terminal_growth + 0.01)})
+        sensitivity = []
+        for discount_rate in rates:
+            for terminal_growth in terminal_rates:
+                if terminal_growth < discount_rate:
+                    variant = replace(cfg, discount_rate=discount_rate, terminal_growth=terminal_growth)
+                    sensitivity.append({"discount_rate_pct": round(discount_rate * 100, 1), "terminal_growth_pct": round(terminal_growth * 100, 1),
+                                        "value_per_share": dcf_equity(last["revenue"], margin, g0, net_debt, variant) / shares})
+        out["assumptions"] = {"revenue_growth_start_pct": round(g0 * 100, 1), "historical_fcf_margin_pct": round(margin * 100, 1),
+                              "discount_rate_pct": round(cfg.discount_rate * 100, 1), "terminal_growth_pct": round(cfg.terminal_growth * 100, 1),
+                              "explicit_years": cfg.explicit_years, "net_debt": _px(net_debt)}
+        out["sensitivity"] = sensitivity
+    return out
 
 
 # ---------------------------------------------------------------- long term
@@ -472,7 +544,7 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
         return _result("not_assessable", [NOT_ASSESSED[kind]], None, exits=exits, flags=[], warnings=warnings,
                        notes=notes, sell_triggers=sell_triggers, quality=None, fair_value=None, _internal={"quality": None})
     # data gate: every needed figure in every one of the five years
-    need = ("revenue", "pat", "equity") + (("assets",) if lender else ("cfo", "debt"))
+    need = ("revenue", "pat", "equity") + (("assets",) if lender else ("cfo", "debt", "cash"))
     missing = [] if len(years) < cfg.years else [k for k in need if any(r[k] is None for r in years)]
     stale = last is None or (as_of - last["period_end"]).days > cfg.max_annual_age_days
     if len(years) < cfg.years or missing or stale:
@@ -501,7 +573,9 @@ def long_term(annual: list[dict[str, Any]], *, kind: str, price: float | None, s
     strength = 0.6 * q + 0.4 * (value_score if value_score is not None else 50.0)
     completeness = qs["measured_share"] * (1.0 if value_score is not None else 0.8) * (0.9 if notes else 1.0)
     conf = 50.0 + (strength - 50.0) * completeness
-    fv_out = None if fv["status"] != "available" else {k: _px(fv[k]) for k in ("bear", "base", "bull", "buy_below")} | {"method": fv["method"], "implied_growth_pct": fv["implied_growth_pct"]}
+    fv_out = None if fv["status"] != "available" else {k: _px(fv[k]) for k in ("bear", "base", "bull", "buy_below")} | {
+        "method": fv["method"], "implied_growth_pct": fv["implied_growth_pct"], "assumptions": fv.get("assumptions"),
+        "sensitivity": [{**s, "value_per_share": _px(s["value_per_share"])} for s in fv.get("sensitivity", [])]}
     if q < cfg.watch_quality:
         return _result("avoid", [f"Business quality is {qband.lower()} for its industry." if qs["basis"] != "anchors" else f"Business quality is {qband.lower()}."] + warnings,
                        100.0 - conf, exits=exits, flags=[], warnings=warnings, notes=notes, sell_triggers=sell_triggers, quality=qband, fair_value=fv_out,
@@ -611,11 +685,16 @@ def results_risk(quarters: list[dict[str, Any]], as_of: date | None, hold_days: 
     if not filings_matched:
         return "This stock's exchange filings are not all matched to it, so an announced results date cannot be ruled out."
     q = _quarter_end(as_of)
-    if max(r["period_end"] for r in quarters) < q:
+    verified = [r for r in quarters if r.get("filed_on_verified") and r.get("basis") in ("standalone", "consolidated")
+                and r.get("period_end") is not None and r["period_end"] <= q and r.get("filed_on") is not None and r["filed_on"] <= as_of]
+    if not verified:
+        return "No verified official results filing date is stored, so pending results cannot be ruled out."
+    if max(r["period_end"] for r in verified) < q:
         due = q + timedelta(days=60 if q.month == 3 else 45)
         return f"Results for the quarter ended {q.strftime('%d %b %Y')} are not out yet (due by {due.strftime('%d %b %Y')}); wait until they are."
     nq = _next_quarter_end(q)
-    year_ago = next((r for r in quarters if r.get("filed_on") and abs((nq - r["period_end"]).days - 365) <= 10), None)
+    latest_basis = max(verified, key=lambda r: r["period_end"])["basis"]
+    year_ago = next((r for r in verified if r["basis"] == latest_basis and abs((nq - r["period_end"]).days - 365) <= 10), None)
     if year_ago is not None:
         expected = nq + (year_ago["filed_on"] - year_ago["period_end"])
         if expected - timedelta(days=7) <= as_of + timedelta(days=hold_days):
@@ -863,6 +942,21 @@ def assess(*, annual: list[dict[str, Any]], quarters: list[dict[str, Any]], kind
                      event_feed_stale=event_feed_stale, filings_matched=matched, as_of=as_of, cfg=cfg)
     sw = swing(daily, bench=bench, long_term_decision=lt_dec, results_in_sessions=results_in_sessions, event_feed_stale=event_feed_stale, held=held,
                quarters=quarters, filings_matched=matched, as_of=as_of, cfg=cfg)
+    if kind in NOT_ASSESSED:
+        reason = NOT_ASSESSED[kind]
+        for horizon, current in (("positional", pos), ("swing", sw)):
+            if current.get("decision") not in ("avoid", "review_exit"):
+                (pos if horizon == "positional" else sw).update(
+                    decision="not_assessable", label=LABELS["not_assessable"], confidence=None, band=None, levels=None,
+                    why=[reason, "A dedicated assessment is required before this business type can receive a research call."],
+                )
+    elif kind == "lender":
+        reason = "Banks and NBFCs remain watch-only until lender-specific asset-quality and capital metrics are available."
+        for current in (pos, sw):
+            if current.get("decision") in BUY:
+                current.update(decision="watch", label=LABELS["watch"], confidence=min(current.get("confidence") or WATCH_MAX_CONFIDENCE, WATCH_MAX_CONFIDENCE),
+                               band=band(min(current.get("confidence") or WATCH_MAX_CONFIDENCE, WATCH_MAX_CONFIDENCE)), levels=None,
+                               why=[reason, *(current.get("why") or [])[:2]])
     hz = {"swing": sw, "positional": pos, "long_term": lt}
     return {"version": VERSION, "as_of": as_of.isoformat(), "horizons": hz, "headline": headline(hz)}
 
@@ -962,9 +1056,6 @@ def pledge_state(snaps: Sequence[Any], today: date, cfg: V5Config = CFG) -> tupl
     return now, history, None
 
 
-_UNRESOLVED_CACHE: dict[tuple[date, date], tuple[set[str], set[str]]] = {}
-
-
 def _governance(db: Any, instrument: Any, today: date, cfg: V5Config = CFG) -> tuple[list[dict[str, Any]] | None, date | None, str | None]:
     """Governance events from this stock's stored NSE announcements, the date from which the check is complete, and why it is not (None, None, reason).
     The announcements feed lists every company, so the period covered is the unbroken run of fetched feed windows up to today (a failed window breaks
@@ -987,12 +1078,9 @@ def _governance(db: Any, instrument: Any, today: date, cfg: V5Config = CFG) -> t
     linked = db.scalar(select(func.count()).select_from(NewsItem).where(NewsItem.instrument_id == instrument.id, NewsItem.source == "nse", NewsItem.published_at >= lo))
     if not linked:
         return None, None, "No exchange filings are matched to this stock, so its governance could not be checked."
-    ck = (today, since)
-    if ck not in _UNRESOLVED_CACHE:
-        if len(_UNRESOLVED_CACHE) > 8:
-            _UNRESOLVED_CACHE.clear()
-        _UNRESOLVED_CACHE[ck] = unresolved(db, lo)
-    keys, symbols = _UNRESOLVED_CACHE[ck]
+    # Query the shared database on every assessment: process-local caches can hide new unresolved
+    # filings and ISIN links from this worker and are never coherent across multiple workers.
+    keys, symbols = unresolved(db, lo)
     if key in keys or (getattr(instrument, "symbol", "") or "").strip().upper() in symbols:
         return None, None, "Some exchange filings that may belong to this stock could not be matched to it, so its governance could not be fully checked."
     start = datetime.combine(max(since, today - timedelta(days=365 * cfg.governance_years)), time.min, tzinfo=timezone.utc)

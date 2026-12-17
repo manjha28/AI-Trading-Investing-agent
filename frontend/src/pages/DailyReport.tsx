@@ -34,7 +34,9 @@ const IN_TRADE = new Set(['open', 'book_profit']);
 export type WinConfidence = { line: string; band?: string | null; band_label?: string | null; tooltip?: string | null; expected_r?: number | null };
 export type Confidence = { score: number; win_confidence?: WinConfidence | null; band: string; kind?: 'factor_v2'; label?: string; grade?: string | null; measured_line?: string | null; factor_rank?: { rank: number; of: number; composite: number; percentile: number; as_of?: string; universe_size?: number; text: string } | null; setup?: { label: string; checks: { key: string; label: string; result: string; reason: string; veto: boolean }[]; failed_vetoes: string[] }; note: string; parts: { key: string; label: string; value: number; weight: number }[]; horizon?: string };
 /** The latest user-facing verdict per horizon; older research versions remain in the background. */
-export type FairValue = { bear: string; base: string; bull: string; buy_below: string; method?: string; implied_growth_pct?: number | null };
+export type FairValue = { bear: string; base: string; bull: string; buy_below: string; method?: string; implied_growth_pct?: number | null;
+  assumptions?: { revenue_growth_start_pct: number; historical_fcf_margin_pct: number; discount_rate_pct: number; terminal_growth_pct: number; explicit_years: number; net_debt: string } | null;
+  sensitivity?: { discount_rate_pct: number; terminal_growth_pct: number; value_per_share: string }[] };
 export type EngineHorizon = { decision: string; label: string; score?: number | null; why?: string[]; exits?: string[]; notes?: string[]; warnings?: string[]; flags?: string[];
   sell_triggers?: string[]; quality?: string | null; fair_value?: FairValue | null };
 export type Engine = { horizons: Record<string, EngineHorizon>; headline: ({ horizon: string } & EngineHorizon) | null };
@@ -132,6 +134,8 @@ export function Ring({ score, band }: { score: number; band: string | null }) {
 /** The one number on a card: how strongly everything the app knows supports this call. */
 export function EngineWhy({ eng, held = false }: { eng: EngineHorizon; held?: boolean }) {
   const fv = eng.fair_value;
+  const sensitivityRates = [...new Set((fv?.sensitivity ?? []).map((row) => row.terminal_growth_pct))].sort((a, b) => a - b);
+  const sensitivityDiscounts = [...new Set((fv?.sensitivity ?? []).map((row) => row.discount_rate_pct))].sort((a, b) => a - b);
   const extra = [...(eng.warnings ?? []), ...(eng.notes ?? [])].filter((w) => !(eng.why ?? []).includes(w));
   return <>
     <ul className="rt-checks">{(eng.why ?? []).map((w) => <li key={w}>{w}</li>)}</ul>
@@ -140,6 +144,15 @@ export function EngineWhy({ eng, held = false }: { eng: EngineHorizon; held?: bo
       {fv && <><dt>Fair value range</dt><dd>{inr(fv.bear)} to {inr(fv.bull)} (middle {inr(fv.base)})</dd><dt>Worth buying below</dt><dd>{inr(fv.buy_below)}</dd></>}
       {fv?.implied_growth_pct != null && <><dt>Today's price assumes</dt><dd>sales growth starting near {fv.implied_growth_pct}% a year, slowing over a decade</dd></>}
     </dl>}
+    {fv?.assumptions && fv.sensitivity && fv.sensitivity.length > 0 && <details className="rt-fold">
+      <summary>DCF assumptions and sensitivity</summary>
+      <p className="rt-note">Illustrative model inputs: sales growth starts at {fv.assumptions.revenue_growth_start_pct}%, free-cash-flow margin {fv.assumptions.historical_fcf_margin_pct}%, discount rate {fv.assumptions.discount_rate_pct}%, terminal growth {fv.assumptions.terminal_growth_pct}%, over {fv.assumptions.explicit_years} years. Net debt used: {inr(fv.assumptions.net_debt)}. Small assumption changes can materially change value; this is a range, not a precise target.</p>
+      <div className="rt-table-wrap"><table className="rt-table"><caption>Illustrative value per share sensitivity</caption><thead><tr><th>Discount rate \ terminal growth</th>{sensitivityRates.map((g) => <th key={g}>{g}%</th>)}</tr></thead>
+        <tbody>{sensitivityDiscounts.map((r) => <tr key={r}><th scope="row">{r}%</th>{sensitivityRates.map((g) => {
+          const cell = fv.sensitivity?.find((v) => v.discount_rate_pct === r && v.terminal_growth_pct === g);
+          return <td key={g}>{cell ? inr(cell.value_per_share) : '—'}</td>;
+        })}</tr>)}</tbody></table></div>
+    </details>}
     {extra.length > 0 && <ul className="rt-checks rt-v5-notes">{extra.map((w) => <li key={w}>{w}</li>)}</ul>}
     {held && (eng.sell_triggers ?? []).length > 0 && <p className="rt-note"><b>Sell signals now:</b> {(eng.sell_triggers ?? []).join(' ')}</p>}
     {(eng.exits ?? []).length > 0 && <><p className="rt-note"><b>When to exit</b></p><ul className="rt-checks">{(eng.exits ?? []).map((w) => <li key={w}>{w}</li>)}</ul></>}

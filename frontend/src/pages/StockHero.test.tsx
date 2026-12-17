@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StockHero } from './StockHero';
+import type { Brief } from './researchTypes';
+
+vi.mock('../api', () => ({ apiRequest: vi.fn(() => Promise.resolve({})) }));
 
 afterEach(cleanup);
 const base = { horizon: 'positional' as const, onHorizon: vi.fn(), busy: false, watched: false, onRun: vi.fn(), onRefresh: vi.fn(), onToggleWatch: vi.fn(), onJump: vi.fn() };
@@ -22,5 +25,17 @@ describe('StockHero when there is no report', () => {
     expect(screen.queryByText('No research report yet')).toBeNull();
     rerender(<StockHero {...base} instrument={inst} brief={null} />);
     expect(screen.getByText('No research report yet')).toBeTruthy();
+  });
+});
+
+describe('StockHero price status', () => {
+  it('labels a minute-built price as provisional', () => {
+    const brief = { run_id: 'r', created_at: '2026-12-16T12:00:00Z', sections: {
+      technicals: { status: 'available', latest_close: '100' },
+      market_data_recovery: { latest_candle: { status: 'provisional', session: '2026-12-16' } },
+    } } as unknown as Brief;
+    render(<StockHero {...base} instrument={inst} brief={brief} />);
+    expect(screen.getByText('Price data provisional')).toBeTruthy();
+    expect(screen.queryByText('Price data current')).toBeNull();
   });
 });

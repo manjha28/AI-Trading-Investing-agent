@@ -14,8 +14,10 @@ type Props = {
 
 /** Top of the stock page: who it is, the verdict on each horizon, and (for a buy) confidence and levels. Numbers come from the stored report only. */
 export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched, onRun, onRefresh, onToggleWatch, loading = false, loadError = null, onRetry }: Props) {
-  const sections = brief?.sections as (Brief['sections'] & { market_data_recovery?: { history?: { reason?: string | null; bars_before?: number | null; bars_after?: number | null }; latest_candle?: { reason?: string | null; persisted?: boolean | null } } }) | undefined;
-  const current = sections?.technicals?.status === 'available';
+  const sections = brief?.sections as (Brief['sections'] & { market_data_recovery?: { history?: { reason?: string | null; bars_before?: number | null; bars_after?: number | null }; latest_candle?: { status?: string; reason?: string | null; persisted?: boolean | null } } }) | undefined;
+  const candleStatus = sections?.market_data_recovery?.latest_candle?.status;
+  const current = sections?.technicals?.status === 'available' && candleStatus !== 'stale' && candleStatus !== 'missing';
+  const priceLabel = candleStatus === 'provisional' ? 'Price data provisional' : candleStatus === 'official' ? 'Price data current' : current ? 'Price data current' : `Price data ${(sections?.technicals?.status ?? 'unavailable').replaceAll('_', ' ')}`;
   const close = sections?.technicals?.latest_close;
   const [row, setRow] = useState<Row | null>(null);           // engine v4's call and confidence come from the stored daily report row
   const [catchingUp, setCatchingUp] = useState(false);
@@ -47,7 +49,7 @@ export function StockHero({ instrument, brief, horizon, onHorizon, busy, watched
         <h2>{instrument.symbol}</h2>
         <span className="rt-name">{instrument.display_name} · {instrument.venue}{instrument.is_synthetic ? ' · synthetic' : ''}</span>
         <div className="rt-chips">
-          {brief && <span className={`rt-chip ${current ? 'rt-chip-ok' : 'rt-chip-warn'}`}>{current ? 'Price data current' : `Price data ${(sections?.technicals?.status ?? 'unavailable').replaceAll('_', ' ')}`}</span>}
+          {brief && <span className={`rt-chip ${current && candleStatus !== 'provisional' ? 'rt-chip-ok' : 'rt-chip-warn'}`}>{priceLabel}</span>}
           <span className="rt-chip">Researched {when(brief?.finished_at ?? brief?.created_at ?? null)}</span>
         </div>
       </div>

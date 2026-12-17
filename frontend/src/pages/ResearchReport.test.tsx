@@ -78,6 +78,15 @@ describe('ResearchBriefView', () => {
     expect(screen.queryByText(/predates the technical engine/)).toBeNull();
   });
 
+  it('labels a 1-minute-derived close provisional instead of presenting it as the official close', () => {
+    const b = brief(assessment());
+    b.sections.market_data_recovery = { latest_candle: { session: '2026-12-16', status: 'provisional', coverage: { observed_bars: 372, missing_intervals: 2 } } };
+    render(<ResearchBriefView brief={b} instrument={null} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Technicals' }));
+    expect(screen.getByText(/Provisional close for 2026-12-16 from Dhan 1-minute candles/)).toBeInTheDocument();
+    expect(screen.getByText(/not the official NSE closing-auction price/)).toBeInTheDocument();
+  });
+
   it('renders empty states for news and financial statements', () => {
     render(<ResearchBriefView brief={brief(assessment())} instrument={null} />);
     fireEvent.click(screen.getByRole('tab', { name: 'News' }));
