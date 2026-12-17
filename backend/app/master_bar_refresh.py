@@ -103,7 +103,20 @@ def run_pass(now: datetime | None = None, *, budget_seconds: float | None = None
                         _after_close["tries"][key] = _after_close["tries"].get(key, 0) + 1
             refreshed += sum(1 for v in result.values() if v is None)
             errors += sum(1 for v in result.values() if v is not None)
+    if not live and (refreshed or _after_close.get("board_at") is None):
+        _after_close["board_at"] = now
+        _rebuild_zone_board(now)                                            # the live zone loop stops at the close: show the session with its filled minutes now, not at tomorrow's open
     return {"users": users, "refreshed": refreshed, "errors": errors}
+
+
+def _rebuild_zone_board(now: datetime) -> None:
+    """After the close, once a top-up stored candles: build and store the zone board again, so the board the pages read covers the whole session. Errors are logged, never raised."""
+    from app.services import zone_board as zb
+    try:
+        with Session(engine) as db:
+            zb.refresh_now(db, now)
+    except Exception:  # noqa: BLE001 - the stored board stays as it was; the next top-up or the next session tries again
+        logger.warning("zone_board_rebuild_after_close_failed", exc_info=True)
 
 
 async def master_bar_refresh_loop() -> None:
