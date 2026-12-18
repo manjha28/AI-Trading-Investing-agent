@@ -364,6 +364,17 @@ def _dhan_backend_capture_inputs_sync() -> tuple[UUID, dict[str, tuple[str, str]
             mapped = mappings_by_instrument.get(instrument_id, [])
             if mapped:
                 candidates[instrument_id] = mapped[0]
+        # The whole Market watch list (its default list plus the stocks this user added) stays on the shared feed
+        # whether or not the page is open, so every tick is captured and stored all session for strategies and history.
+        from app.api.market_data import _universe_instrument_ids
+        from app.models.market_watch import MarketWatchExtra
+        market_watch_ids = set(_universe_instrument_ids(db)) | set(db.scalars(
+            select(MarketWatchExtra.instrument_id).where(MarketWatchExtra.user_id == user.id)
+        ))
+        for instrument_id in market_watch_ids:
+            mapped = mappings_by_instrument.get(instrument_id, [])
+            if mapped:
+                candidates.setdefault(instrument_id, mapped[0])
 
         holdings = db.scalars(
             select(BrokerMirror).where(
