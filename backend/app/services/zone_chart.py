@@ -62,6 +62,49 @@ def _bars(db: Session, iid: Any, interval: str, start: datetime | None, limit: i
     return f.reset_index(drop=True)
 
 
+def _feed_minutes(db: Session, iid: Any, start: datetime, now: datetime) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """1-minute candles built from the live feed for one stock since ``start``: (finished minutes with a known volume, every minute up to now including the
+    one still forming). The second is only used to draw the forming candle, never in the overlays."""
+    from app.models.live_minute_bar import LiveMinuteBar as L
+    cols = ["time", "open", "high", "low", "close", "volume"]
+    rows = db.execute(select(L.minute, *(cast(getattr(L, k), Float) for k in ("open", "high", "low", "close", "volume")), L.complete)
+                      .where(L.instrument_id == iid, L.minute >= start, L.minute <= now).order_by(L.minute)).all()
+    f = pd.DataFrame(rows, columns=[*cols, "complete"])
+    f["time"] = pd.to_datetime(f["time"], utc=True)
+    f = f[(f[["open", "high", "low", "close"]] > 0).all(axis=1) & (f["high"] >= f["low"])]
+    done = f[f["complete"].astype(bool) & f["volume"].notna()][cols].reset_index(drop=True)
+    return done, f[cols].reset_index(drop=True)
+
+
+def _merge_minutes(official: pd.DataFrame, feed: pd.DataFrame) -> pd.DataFrame:
+    """Official Dhan minutes plus feed minutes for minutes Dhan has not stored yet; the official candle always wins."""
+    if feed.empty:
+        return official
+    extra = feed[~feed["time"].isin(set(official["time"]))] if not official.empty else feed
+    if extra.empty:
+        return official
+    return pd.concat([official, extra], ignore_index=True).sort_values("time", kind="stable").reset_index(drop=True)
+
+
+def forming_candle(minutes: pd.DataFrame, done: pd.DataFrame, size: int, now: datetime) -> dict[str, Any] | None:
+    """The candle of ``size`` minutes that is still forming at ``now``, from the minutes stored for it so far (feed minutes included), or None. Shown on the
+    chart only: it is not in the candles list, the VWAP lines or the zones. Only drawn when it follows the last finished candle with no gap."""
+    now_ist = now.astimezone(IST)
+    rel = now_ist.hour * 60 + now_ist.minute - (9 * 60 + 15)
+    if minutes.empty or not 0 <= rel < 375:
+        return None
+    start = pd.Timestamp(datetime.combine(now_ist.date(), dtime(9, 15), IST) + timedelta(minutes=rel // size * size)).tz_convert("UTC")
+    if start > pd.Timestamp(datetime.combine(now_ist.date(), dtime(9, 15), IST)).tz_convert("UTC"):
+        if done.empty or done["bar_end"].iloc[-1] != start:
+            return None
+    m = minutes[(minutes["time"] >= start) & (minutes["time"] <= pd.Timestamp(now))]
+    if m.empty:
+        return None
+    v = m["volume"].dropna()
+    return {"t": start.isoformat(), "o": px(float(m["open"].iloc[0])), "h": px(float(m["high"].max())), "l": px(float(m["low"].min())),
+            "c": px(float(m["close"].iloc[-1])), "v": int(v.sum()) if len(v) else None}
+
+
 def session_vwap(days: list[date], h: np.ndarray, l: np.ndarray, c: np.ndarray, v: np.ndarray) -> list[float | None]:
     """Volume-weighted typical price from each session's open; restarts when the IST date changes."""
     out: list[float | None] = []
@@ -137,11 +180,12 @@ def _daily_oi(db: Session, symbol: str, days: list[date]) -> tuple[list[float | 
 
 def chart(db: Session, symbol: str, tf: str, direction: str, zone_time: str | None, now: datetime | None = None) -> dict[str, Any]:
     """Candles of one candle size with the overlays the zone chart draws. Intraday sizes come from stored 1-minute Dhan bars aggregated from the 09:15 open
-    (a forming candle is never included); the daily size comes from stored daily Dhan bars."""
+    and, until Dhan's own candle is stored, 1-minute candles built from the live feed. The candle still forming is never in ``candles``; it is returned apart as
+    ``forming`` for drawing only. The daily size comes from stored daily Dhan bars."""
     now = now or datetime.now(timezone.utc)
     tfm, n = TIMEFRAMES[tf]
     iid = _instrument_id(db, symbol)
-    base: dict[str, Any] = {"symbol": symbol.upper(), "tf": tf, "candles": [], "vwap": [], "anchored_vwap": [], "anchor": None, "build_up": [], "build_up_note": None}
+    base: dict[str, Any] = {"symbol": symbol.upper(), "tf": tf, "candles": [], "forming": None, "vwap": [], "anchored_vwap": [], "anchor": None, "build_up": [], "build_up_note": None}
     if iid is None:
         base["note"] = "No stored bars for this symbol."
         return base
@@ -155,9 +199,12 @@ def chart(db: Session, symbol: str, tf: str, direction: str, zone_time: str | No
         newest = newest if newest.tzinfo else newest.replace(tzinfo=timezone.utc)
         start = _sessions_start(newest, n)
         f1 = _bars(db, iid, "1m", start)
+        done_feed, open_feed = _feed_minutes(db, iid, start, now)
+        f1 = _merge_minutes(f1, done_feed)           # finished feed minutes fill in until Dhan's own candle for that minute is stored
         f1 = clip_opening_tick_wicks(f1, symbol.upper(), CFG) if not f1.empty else f1
         c = aggregate(f1, tfm, EQUITY_IN) if not f1.empty else pd.DataFrame()
         c = c[c["bar_end"] <= pd.Timestamp(now)] if not c.empty else c
+        base["forming"] = forming_candle(_merge_minutes(f1, open_feed), c, int(tfm.rstrip("m")), now)
     else:
         c = _bars(db, iid, "1d", None, limit=n)
     if c.empty:

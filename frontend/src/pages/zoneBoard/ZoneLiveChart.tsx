@@ -93,13 +93,25 @@ function palette(el: Element | null): Palette {
 
 type Built = {
   key: string; n: number; times: number[];
-  c: { time: Time; open: number; high: number; low: number; close: number }[];
+  c: { time: Time; open: number; high: number; low: number; close: number; color?: string; wickColor?: string; borderColor?: string }[];
   v: { time: Time; value: number; color?: string }[];
   a: ({ time: Time; value: number } | { time: Time })[];
   vol: { time: Time; value: number; color: string }[];
 };
 
-export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail: Detail; direction: Dir; signals: Signals | null; builtAt?: string }) {
+const LIVE_CHART_MS = 5_000;
+
+/** The candle still forming, drawn faded after the finished ones. It is never in the VWAP lines, the volume bars or the zones. */
+function formingBar(data: ChartData, times: number[], p: Palette): Built['c'] {
+  const f = data.forming;
+  if (!f) return [];
+  const t = secs(f.t);
+  if (times.length && t <= times[times.length - 1]) return [];
+  const col = alpha(num(f.c) >= num(f.o) ? p.up : p.dn, 0.45);
+  return [{ time: t as Time, open: num(f.o), high: num(f.h), low: num(f.l), close: num(f.c), color: col, wickColor: col, borderColor: col }];
+}
+
+export function ZoneLiveChart({ detail, direction, signals, builtAt, live = false }: { detail: Detail; direction: Dir; signals: Signals | null; builtAt?: string; live?: boolean }) {
   const [tf, setTf] = useState<Tf>('5m');
   const [layers, setLayers] = useState<Record<Layer, boolean>>({ ob: true, walls: true, pain: true, prof: true, vwap: true, fut: true });
   const [data, setData] = useState<ChartData | null>(null);
@@ -131,6 +143,22 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
       .catch((e: unknown) => { if (live) { setData(null); setError(e instanceof Error && e.message ? e.message : 'The chart data could not be loaded.'); } });
     return () => { live = false; };
   }, [detail.symbol, tf, direction, builtAt]);
+
+  // while the session is live, the intraday chart is read again every few seconds, so a finished minute and the forming candle show without waiting for
+  // the next board build; a failed read keeps the chart as it is
+  useEffect(() => {
+    if (!live || tf === '1d') return undefined;
+    let on = true, busy = false;
+    const id = window.setInterval(() => {
+      if (busy || (typeof document !== 'undefined' && document.hidden)) return;
+      busy = true;
+      apiRequest<ChartData>(`/zone-board/stocks/${encodeURIComponent(detail.symbol)}/chart?tf=${tf}&direction=${direction}`)
+        .then((d) => { if (on) setData(d); })
+        .catch(() => undefined)
+        .finally(() => { busy = false; });
+    }, LIVE_CHART_MS);
+    return () => { on = false; window.clearInterval(id); };
+  }, [live, detail.symbol, tf, direction]);
 
   // one chart per mounted component
   useEffect(() => {
@@ -192,7 +220,7 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
     const showFut = layers.fut && fno;
     return {
       key: `${data.symbol}:${data.tf}`, n: times.length, times,
-      c: data.candles.map((b, i) => ({ time: times[i] as Time, open: num(b.o), high: num(b.h), low: num(b.l), close: num(b.c) })),
+      c: [...data.candles.map((b, i) => ({ time: times[i] as Time, open: num(b.o), high: num(b.h), low: num(b.l), close: num(b.c) })), ...formingBar(data, times, p)],
       v: layers.vwap ? data.vwap.map((v, i) => (v === null ? { time: times[i] as Time, value: NaN } : { time: times[i] as Time, value: num(v), ...(i > 0 && tf !== '1d' && day(i) !== day(i - 1) ? { color: 'transparent' } : {}) })).filter((x) => !Number.isNaN(x.value)) : [],
       a: layers.vwap ? data.anchored_vwap.map((v, i) => (v === null ? { time: times[i] as Time } : { time: times[i] as Time, value: num(v) })) : [],
       vol: data.candles.map((b, i) => {
@@ -267,7 +295,7 @@ export function ZoneLiveChart({ detail, direction, signals, builtAt }: { detail:
       if (s.fresh) { s.fresh = false; s.t0 = t; s.intro.t0 = t; }
       const n0 = b.n, q = clamp((t - s.intro.t0) / INTRO_MS, 0, 1), want = s.intro.from + Math.floor(ease(q) * (n0 - s.intro.from));
       while (s.shown < want) { const i = s.shown; S.c.update(b.c[i]); const vv = b.v.find((z) => z.time === b.c[i].time); if (vv && S.v) S.v.update(vv); if (S.a) S.a.update(b.a[i]); if (S.vol) S.vol.update(b.vol[i]); s.shown += 1; }
-      if (q >= 1) s.intro = null;
+      if (q >= 1) { s.intro = null; if (b.c.length > n0) S.c.update(b.c[n0]); }   // the forming candle, after the intro
     }
     overlay.current?.update();
   };

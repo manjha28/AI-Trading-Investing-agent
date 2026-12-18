@@ -269,6 +269,8 @@ async def lifespan(_app: FastAPI):
         if settings.zone_feed_enabled:
             from app.zone_feed import zone_feed_loop
             _leader(zone_feed_loop, 'zone_feed')                     # session hours: the board's stocks in Full mode on Market watch's shared Dhan feed socket (no second connection, no Data API requests)
+            from app.zone_live_refresh import zone_board_minute_loop
+            _leader(zone_board_minute_loop, 'zone_minute_board')     # session hours: the board rebuilt a few seconds after every minute from the feed's finished minutes (worker)
         import threading as _threading
         from app.services.zone_board import warm as _warm_zone_board
         if web:

@@ -37,6 +37,7 @@ MIN_REQUEST_GAP = 0.4                              # at most 2.5 candle requests
 WORKERS = 4
 OVERLAP_MINUTES = 12                               # each pass re-asks the last few minutes, so a missed pass or a short outage heals itself
 PASS_BUDGET_SECONDS = CYCLE_MINUTES * 60 - 15      # a pass stops asking before the next one is due: the live-zone stocks go first, the rest of the slice waits for the next pass instead of making every pass late
+BOARD_DELAY_SECONDS = 6                            # the minute rebuild runs this long after each minute ends: the feed marks a minute ended 3 s after it and writes every second
 COVERED_FOR = timedelta(minutes=6)                 # the 1-minute rotation (master_bar_refresh) leaves this loop's live-zone stocks alone while a pass ran this recently
 
 
@@ -251,7 +252,7 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
                 skipped_tail += sum(1 for i in r["skipped"] if i in tail_set)
     _tail_offset = next_offset - skipped_tail               # the slice not reached is asked first on the next pass (plan_pass takes the offset modulo the list)
     fetched = _time.monotonic() - t0
-    with Session(engine) as db:
+    with _build_lock, Session(engine) as db:
         zb.refresh_now(db)
     return {"instruments": len(ids), "top": len(top), "tail": len(tail), "first_of_day": first_of_day, **totals, "bid_ask": depth, "fetch_seconds": round(fetched, 1), "total_seconds": round(_time.monotonic() - t0, 1)}
 
@@ -274,3 +275,51 @@ async def zone_live_refresh_loop() -> None:
         except Exception as error:  # noqa: BLE001 - retried at the next pass; the board shows its own freshness state meanwhile
             logger.warning("zone_live_error error_class=%s", type(error).__name__)
         await asyncio.sleep(wait)
+
+
+_build_lock = threading.Lock()          # one board build at a time in this process: the 2-minute pass and the minute rebuild never build together
+
+
+def seconds_to_next_minute_build(now: datetime) -> float:
+    """Seconds until BOARD_DELAY_SECONDS past the next minute boundary (at least one second)."""
+    into = now.second + now.microsecond / 1e6
+    wait = BOARD_DELAY_SECONDS - into if into < BOARD_DELAY_SECONDS else 60 - into + BOARD_DELAY_SECONDS
+    return max(1.0, wait)
+
+
+def rebuild_from_feed(now: datetime | None = None) -> dict[str, Any] | None:
+    """Rebuilds the stored board from what is stored now (Dhan's candles plus the minutes the live feed just finished), with no Dhan request. Skipped (None)
+    while the feed is not writing or another build is running."""
+    from app.db import engine
+    from app.services import zone_board as zb
+    from app.zone_feed import feed_current
+    now = now or datetime.now(timezone.utc)
+    with Session(engine) as db:
+        if not feed_current(db, now):
+            return None
+    if not _build_lock.acquire(blocking=False):
+        return None
+    try:
+        t0 = _time.monotonic()
+        with Session(engine) as db:
+            board = zb.refresh_now(db)
+        return {"stocks": len(board.get("stocks", {})), "hidden": len(board.get("hidden", [])), "build_seconds": round(_time.monotonic() - t0, 1)}
+    finally:
+        _build_lock.release()
+
+
+async def zone_board_minute_loop() -> None:
+    """Session hours: the board is rebuilt a few seconds after every minute from the feed's finished minutes, so a zone shows within about a minute of its
+    candle closing instead of waiting for the next 2-minute candle pass."""
+    while True:
+        try:
+            now = datetime.now(timezone.utc)
+            if in_session(now):
+                result = await asyncio.to_thread(rebuild_from_feed, now)
+                if result is not None:
+                    logger.warning("zone_board_minute %s", result)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - the next minute tries again; the 2-minute pass still rebuilds the board
+            logger.warning("zone_board_minute_error error_class=%s", type(error).__name__)
+        await asyncio.sleep(seconds_to_next_minute_build(datetime.now(timezone.utc)))

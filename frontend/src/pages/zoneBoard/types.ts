@@ -54,7 +54,7 @@ export type Tf = '5m' | '15m' | '1h' | '1d';
 export type BuildUp = 'LB' | 'SC' | 'SB' | 'LU';
 export type Bar = { t: string; o: string; h: string; l: string; c: string; v: number };
 export type ChartData = {
-  label?: string; symbol: string; tf: Tf; candles: Bar[]; vwap: (string | null)[]; anchored_vwap: (string | null)[]; anchor: { index: number; rule: string } | null;
+  label?: string; symbol: string; tf: Tf; candles: Bar[]; forming?: (Omit<Bar, 'v'> & { v: number | null }) | null; vwap: (string | null)[]; anchored_vwap: (string | null)[]; anchor: { index: number; rule: string } | null;
   build_up: (BuildUp | null)[]; build_up_note: string | null; source?: string; note?: string;
 };
 export type Strike = { strike: string; call_oi: number | null; put_oi: number | null; call_prev_oi: number | null; put_prev_oi: number | null };

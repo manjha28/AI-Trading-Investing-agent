@@ -41,6 +41,7 @@ IST = ZoneInfo("Asia/Kolkata")
 logger = logging.getLogger(__name__)
 DISCLAIMER = "Decision support, not investment advice. Zones are context, not signals or orders; hypothetical, never real portfolio P&L."
 CACHE_SECONDS = 90
+READ_CHECK_SECONDS = 5            # the web process looks for a newer stored board this often (one small query); the worker rebuilds it every minute in session
 SESSION_SLOTS = 375                      # 09:15 .. 15:29 one-minute candles (the Flow replay); zones and cards still use 5-minute candles
 
 
@@ -483,7 +484,35 @@ def _load(db: Session, start: datetime) -> pd.DataFrame:
     names = ["instrument_id", "time", "open", "high", "low", "close", "volume"]
     frame = pd.DataFrame({n: (cols[i] if cols else []) for i, n in enumerate(names)})
     frame["time"] = pd.to_datetime(frame["time"], utc=True)
-    return frame
+    return merge_feed_minutes(frame, _load_feed(db, start))
+
+
+def _load_feed(db: Session, start: datetime) -> pd.DataFrame:
+    """Finished 1-minute candles built from the live feed (zone_feed), same columns as _load. Only complete minutes with a known volume."""
+    from app.models.live_minute_bar import LiveMinuteBar as L
+    q = (select(L.instrument_id, L.minute, *(cast(getattr(L, k), Float) for k in ("open", "high", "low", "close", "volume")))
+         .join(Instrument, Instrument.id == L.instrument_id)
+         .where(L.complete.is_(True), L.volume.is_not(None), L.minute >= start,
+                Instrument.asset_class == "equity", Instrument.country == "IN", Instrument.is_synthetic.is_(False), Instrument.instrument_kind == "stock"))
+    cols = list(zip(*db.execute(q).all()))
+    names = ["instrument_id", "time", "open", "high", "low", "close", "volume"]
+    feed = pd.DataFrame({n: (cols[i] if cols else []) for i, n in enumerate(names)})
+    feed["time"] = pd.to_datetime(feed["time"], utc=True)
+    return feed
+
+
+def merge_feed_minutes(official: pd.DataFrame, feed: pd.DataFrame) -> pd.DataFrame:
+    """Adds feed-built minutes only where Dhan's own candle for that stock and minute is not stored yet, so an official candle always replaces a feed one."""
+    if feed.empty:
+        return official
+    if official.empty:
+        return feed.sort_values(["instrument_id", "time"], kind="stable").reset_index(drop=True)
+    keys = pd.MultiIndex.from_frame(official[["instrument_id", "time"]].astype({"instrument_id": str}))
+    fkeys = pd.MultiIndex.from_frame(feed[["instrument_id", "time"]].astype({"instrument_id": str}))
+    extra = feed[~fkeys.isin(keys)]
+    if extra.empty:
+        return official
+    return pd.concat([official, extra], ignore_index=True).sort_values(["instrument_id", "time"], kind="stable").reset_index(drop=True)
 
 
 def _daily_stats(db: Session, ids: list[Any], session: Any) -> tuple[dict[Any, float | None], dict[Any, float | None]]:
@@ -708,10 +737,10 @@ def _stored_built_at(db: Session) -> datetime | None:
 
 
 def _get_board_readonly(db: Session, now: datetime | None) -> dict[str, Any]:
-    """Web process: serve the stored board, reloading it only when the worker stored a newer one (one small query every CACHE_SECONDS)."""
+    """Web process: serve the stored board, reloading it only when the worker stored a newer one (one small query every READ_CHECK_SECONDS)."""
     with _lock:
         board, age = _cache["board"], _time.monotonic() - _cache["at"]
-        if board is not None and age < CACHE_SECONDS:
+        if board is not None and age < READ_CHECK_SECONDS:
             return board
         loaded_at = _cache.get("stored_at")
     stored_at = _stored_built_at(db)
