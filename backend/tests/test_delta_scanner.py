@@ -175,3 +175,87 @@ def test_ema9_vwap_retest_follows_the_reel_and_stays_paper(engine, monkeypatch):
         db.add(sc); db.commit()
         snap = service.run_once(db, sc, now)                                                 # even with the Live switch on, nothing is queued for live
         assert snap["paper_only"] is True and snap["signals_seen"] == 1
+
+
+def _walk(n=2500, seed=3):
+    """TEST DATA: seeded random walk on 30m candles with occasional wick spikes and volume bursts (so sweeps happen)."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    c = 100 * np.exp(np.cumsum(rng.normal(0, 0.004, n)))
+    o = np.r_[c[0], c[:-1]]
+    spike = rng.random(n) < 0.04
+    h = np.maximum(o, c) * (1 + np.abs(rng.normal(0, 0.002, n)) + spike * rng.uniform(0.004, 0.012, n))
+    lo = np.minimum(o, c) * (1 - np.abs(rng.normal(0, 0.002, n)) - (rng.random(n) < 0.04) * rng.uniform(0.004, 0.012, n))
+    v = rng.uniform(50, 150, n) * (1 + spike * 3)
+    return pd.DataFrame({"o": o, "h": h, "l": lo, "c": c, "v": v}, index=pd.date_range("2026-09-01", periods=n, freq="30min", tz="UTC"))
+
+
+def test_sweep_scanner_matches_the_backtest_and_stays_paper(engine, monkeypatch):
+    from app.crypto_delta.candles import Candle
+    from app.crypto_delta.forward import Spec
+    from app.delta_execution import service as live
+    from app.delta_lab import liquidity_sweep as ls, sweep_confluence as cf
+    from app.delta_scanner import sweep_reversal as sr
+
+    raw = _walk()
+    d = cf.add_features(ls.prepare(raw, "30m"))
+    for key in ("sweep_vp_30m", "sweep_ema_30m"):
+        tf, levels, filt, rr = sr.CONFIGS[key]
+        pos = [p for p in sr.positions(d, key) if p["b"] is not None]
+        ev = [e for e in ls.sweeps(d, levels, 3) if cf.keep(d, e, filt)]
+        bt = ls.simulate(d, ev, "BTC", rr, 1.5, "H1")
+        assert pos, "the test data should produce some sweeps"
+        assert [d.index[p["a"]] for p in pos] == list(pd_times(bt))[:len(pos)]       # same entries as the research backtest
+        assert all(p["side"] == -1 or d.bias.iat[p["i"]] > 0 for p in pos)            # no longs unless the higher timeframe is bullish
+
+    def boom(*a, **k):
+        raise AssertionError("the sweep strategies must never reach an order path")
+    monkeypatch.setattr(live, "maybe_place_scanner", boom)
+    candles = [Candle(t.to_pydatetime(), D(str(r.o)), D(str(r.h)), D(str(r.l)), D(str(r.c)), D(str(r.v))) for t, r in raw.iterrows()]
+    spec = Spec("AAAUSD", D("0.1"), D("0.0005"), D("0.1"))
+    monkeypatch.setattr(service, "fetch_spec", lambda s, transport=None: spec)
+    monkeypatch.setattr(sr, "sync_candles", lambda *a, **k: {})
+    monkeypatch.setattr(sr, "load_candles", lambda *a, **k: candles)
+    day = raw.index[0].to_pydatetime()
+    now = raw.index[-1].to_pydatetime() + timedelta(minutes=30)
+    with Session(engine) as db:
+        user = User(email="sweep@example.com", password_hash="x", email_verified=True, created_at=day)
+        db.add(user); db.flush()
+        sc = DeltaScanner(user_id=user.id, name="sweep", strategy_key="sweep_vp_30m", resolution="30m", symbols=["AAAUSD"], params={"slippage_bps": "1"}, execute_live=True,
+                          wallet_usd=D(1000), risk_pct=D("0.005"), total_risk_cap_pct=D("0.02"), leverage_cap=D(5), label="unproven", start_time=day + timedelta(days=20), status="active", created_at=day, updated_at=day)
+        db.add(sc); db.commit()
+        snap = service.run_once(db, sc, now)                                                   # Live switch on, still nothing queued for live
+        assert snap["paper_only"] is True and snap["signals_seen"] > 0
+
+
+def pd_times(bt):
+    return [t["t"] for t in bt]
+
+
+def test_sweep_live_signal_builds_a_gated_intent_only_with_the_switch_on(engine, monkeypatch):
+    """TEST DATA. A sweep on the newest candle -> one intent (1 contract, <= 25x, stop and target) through attempt_order; switch off -> nothing."""
+    from app.crypto_delta.forward import Spec
+    from app.delta_execution import policy, service as live
+
+    sent = []
+    monkeypatch.setattr(live, "attempt_order", lambda db, sc, spec, intent, **k: sent.append((intent, k)) or "order")
+    spec = Spec("AAAUSD", D("0.1"), D("0.0005"), D("0.1"), product_id=7, initial_margin_pct=D("2"))       # exchange max 50x -> capped at 25x
+    t = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
+    signal = {"side": "sell", "reference": D("100"), "stop": D("100.6"), "target": D("98.2"), "signal_time": t, "candle_close": t + timedelta(minutes=30)}
+    with Session(engine) as db:
+        user = User(email="sweeplive@example.com", password_hash="x", email_verified=True, created_at=t)
+        db.add(user); db.flush()
+        sc = DeltaScanner(user_id=user.id, name="s", strategy_key="sweep_vp_30m", resolution="30m", symbols=["AAAUSD"], params={}, execute_live=False,
+                          wallet_usd=D(1000), risk_pct=D("0.005"), total_risk_cap_pct=D("0.02"), leverage_cap=D(5), label="unproven", start_time=t, status="active", created_at=t, updated_at=t)
+        db.add(sc); db.commit()
+        assert live.maybe_place_sweep(db, sc, spec, signal, t) is None and sent == []             # Live switch off (the default): nothing is built
+        sc.execute_live = True; db.commit()
+        assert live.scanner_live_block(sc) is None
+        assert live.maybe_place_sweep(db, sc, spec, signal, t) == "order"
+        intent, kw = sent[0]
+        assert intent.contracts == 1 and intent.leverage == policy.LEVERAGE_CAP == 25 and intent.strategy_key == "sweep_vp_30m"
+        assert intent.stop_price == D("100.6") and intent.target_price == D("98.2") and kw["last_close"] == t + timedelta(minutes=30)
+        sc.resolution = "15m"; db.commit()
+        assert "30m candles only" in live.scanner_live_block(sc)

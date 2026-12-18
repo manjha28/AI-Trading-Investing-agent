@@ -12,12 +12,12 @@ from sqlalchemy.orm import Session
 
 from app.crypto_delta.candles import RESOLUTION_SECONDS, CandleDataError, load_candles, sync_candles
 from app.crypto_delta.forward import WARMUP_BARS, FiveEmaParams, fetch_spec, replay
-from app.delta_scanner import ema9_vwap
+from app.delta_scanner import ema9_vwap, sweep_reversal
 from app.delta_scanner.portfolio import RiskRules, simulate
 from app.delta_scanner.trend_strategies import TREND_STRATEGIES, trades as trend_trades
 from app.models.delta_scanner import DeltaScanner
 
-STRATEGIES = ("five_ema_alert", "funding_extreme", "trend_donchian_4h", "momentum_56d", "rsi2_daily", ema9_vwap.KEY)
+STRATEGIES = ("five_ema_alert", "funding_extreme", "trend_donchian_4h", "momentum_56d", "rsi2_daily", ema9_vwap.KEY, *sweep_reversal.KEYS)
 FUNDING_PARAMS = (0.9, 12, 48, 2.5)        # frozen: funding percentile, stall bars, hold bars, stop in ATR (Part D2 finalist, hash 00bd99ec7d9baf79). UNPROVEN: it did not pass the pass rule.
 
 
@@ -66,6 +66,7 @@ def run_once(db: Session, sc: DeltaScanner, now: datetime | None = None, *, tran
     errors: dict[str, str] = {}
     open_now: list[dict[str, Any]] = []
     live_queue: list[tuple[Any, list[dict[str, Any]], list[Any]]] = []
+    sweep_queue: list[tuple[Any, dict[str, Any]]] = []
     for symbol in sc.symbols:
         try:
             spec = fetch_spec(symbol, transport=transport)
@@ -76,6 +77,13 @@ def run_once(db: Session, sc: DeltaScanner, now: datetime | None = None, *, tran
                 closed, opened = ema9_vwap.trades(db, symbol, spec, start, now, Decimal(str(p.get("slippage_bps", 1))), transport)
                 per_symbol[symbol] = {"contract_value": spec.contract_value, "trades": closed}
                 open_now += [{"symbol": symbol, **x} for x in opened]
+                continue
+            if sc.strategy_key in sweep_reversal.KEYS:                   # allowlisted (30 Nov 2026); live only via the scanner's Live switch, below
+                closed, opened, signal = sweep_reversal.trades(db, sc.strategy_key, symbol, spec, start, now, Decimal(str(p.get("slippage_bps", 1))), transport)
+                per_symbol[symbol] = {"contract_value": spec.contract_value, "trades": closed}
+                open_now += [{"symbol": symbol, **x} for x in opened]
+                if sc.execute_live and signal is not None:
+                    sweep_queue.append((spec, signal))
                 continue
             if sc.strategy_key in TREND_STRATEGIES:
                 closed, opened = trend_trades(db, sc.strategy_key, symbol, spec, start, now, transport)
@@ -100,6 +108,13 @@ def run_once(db: Session, sc: DeltaScanner, now: datetime | None = None, *, tran
     sc.snapshot, sc.last_run_at, sc.updated_at = snap, now, now
     sc.last_error = (f"{len(errors)} of {len(sc.symbols)} symbols had no data" if errors else None)
     db.commit()
+    if sweep_queue:                                  # same gate as below; the service re-reads the Live switch and checks the allowlist, flag and arming
+        from app.delta_execution import service as live
+        for spec, signal in sweep_queue:
+            try:
+                live.maybe_place_sweep(db, sc, spec, signal, now)
+            except Exception:  # noqa: BLE001 - recorded in the audit trail by the service; never raised into the scheduler
+                db.rollback()
     if live_queue:                                   # layer 3 of 3 (the scanner's Live switch); the service re-reads it and checks the allowlist, flag and arming
         from app.delta_execution import service as live
         for spec, entries, candles in live_queue:
