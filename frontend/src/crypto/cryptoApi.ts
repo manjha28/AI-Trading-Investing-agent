@@ -51,9 +51,9 @@ export type ContractInfo = {
   position_size_limit?: number | null;
 };
 
-export const RESOLUTIONS = ['1m', '5m', '15m', '1h', '4h', '1d'] as const;
+export const RESOLUTIONS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const;
 /** Default candle history to download per resolution (the server enforces its own maximum). */
-export const DEFAULT_DAYS: Record<string, number> = { '1m': 3, '5m': 14, '15m': 30, '1h': 90, '4h': 180, '1d': 365 };
+export const DEFAULT_DAYS: Record<string, number> = { '1m': 3, '5m': 14, '15m': 30, '30m': 60, '1h': 90, '4h': 180, '1d': 365 };
 
 /** Display a price at the contract's tick precision (display only; the API supplies every figure). */
 export function atTick(value: string | null, tickSize: string | null | undefined): string {

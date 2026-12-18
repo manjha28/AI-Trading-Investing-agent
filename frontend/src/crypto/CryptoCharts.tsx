@@ -18,7 +18,10 @@ export type TradeMarker = { time: string; kind: 'entry' | 'exit'; side: 'long' |
 export function exitMarker(reason: string): { text: string; outcome: ExitOutcome } {
   if (reason === 'stop') return { text: 'SL', outcome: 'stop' };
   if (reason === 'target') return { text: 'T', outcome: 'target' };
-  if (reason === 'signal') return { text: 'X', outcome: 'signal' };
+  if (reason === 'signal' || reason === 'opposite_signal') return { text: 'X', outcome: 'signal' };
+  if (reason === 'trailing_stop') return { text: 'TS', outcome: 'stop' };
+  if (reason === 'breakeven') return { text: 'BE', outcome: 'other' };
+  if (reason === 'time') return { text: 'time', outcome: 'other' };
   return { text: reason === 'data_gap' ? 'gap' : reason === 'end_of_data' ? 'end' : '', outcome: 'other' };
 }
 

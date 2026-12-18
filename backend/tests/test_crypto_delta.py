@@ -341,7 +341,8 @@ def test_candles_strategies_and_contract_endpoints(client, engine, delta_store):
     spec = client.get("/api/v1/crypto-delta/contracts/testusd").json()
     assert spec["taker_fee_rate"] == "0.0005" and spec["quote_currency"] == "USD" and spec["source"] == "Delta Exchange product data"
     strategies = client.get("/api/v1/crypto-delta/strategies").json()
-    assert {s["id"] for s in strategies["strategies"]} == {"ema_cross", "rsi_reversion", "donchian_breakout", "five_ema_alert", "trend_donchian_4h", "momentum_56d", "rsi2_daily", "ema9_vwap_retest", "funding_extreme"}
+    assert {s["id"] for s in strategies["strategies"]} == {"ema_cross", "rsi_reversion", "donchian_breakout", "five_ema_alert", "trend_donchian_4h", "momentum_56d", "rsi2_daily", "ema9_vwap_retest", "funding_extreme",
+                                                            "rc_scalper_v3", "hf_momentum", "pivotpulse", "fc_adaptive_momentum", "multi_trend"}
     assert "15m" in strategies["resolutions"]
     stored = client.get("/api/v1/crypto-delta/candles", params={"symbol": "testusd", "resolution": "15m", "limit": 100}).json()
     assert stored["count"] == 100 and stored["source"] == "delta_rest_history" and stored["candles"][0]["open"]

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.api.auth import get_active_session, require_csrf
 from app.config import settings
 from app.crypto_delta.five_ema_backtest import run_five_ema_backtest
+from app.crypto_delta.rule_strategies import RULE_STRATEGIES, run_rule_backtest
 from app.crypto_delta.scanner_strategies import SCANNER_STRATEGIES, funding_context
 from app.crypto_delta.backtest import MAX_BARS, ContractSpec, _plain, run_backtest
 from app.crypto_delta.candles import (
@@ -30,6 +31,7 @@ from app.models import UserSession
 from app.models.crypto_delta import CryptoBacktestRun, CryptoForwardTest
 
 STRATEGIES.update(SCANNER_STRATEGIES)      # the Delta scanner's strategies are backtestable here too
+STRATEGIES.update(RULE_STRATEGIES)         # rule strategies with their own exits (breakeven, trailing, time stop)
 router = APIRouter(prefix="/crypto-delta", tags=["crypto-delta"])
 DISCLAIMER = "Decision support, not investment advice. Backtests are hypothetical."
 Resolution = str
@@ -359,6 +361,12 @@ def create_backtest(
             if payload.sizing_mode != "contracts":
                 raise ValueError("This strategy trades a fixed number of contracts (as the forward test does); set position size to contracts. Leverage is not applied.")
             result = run_five_ema_backtest(candles, resolution, params, spec, initial_capital=payload.initial_capital, contracts=payload.contracts, slippage_bps=payload.slippage_bps)
+        elif strategy.runner == "rules":
+            result = run_rule_backtest(
+                candles, resolution, strategy, params, spec,
+                initial_capital=payload.initial_capital, contracts=payload.contracts, slippage_bps=payload.slippage_bps,
+                leverage=payload.leverage, sizing_mode=payload.sizing_mode, sizing_value=sizing_value,
+            )
         else:
             result = run_backtest(
                 candles, resolution, strategy, params, spec,
