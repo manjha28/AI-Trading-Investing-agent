@@ -67,7 +67,8 @@ def test_the_board_uses_feed_minutes_only_where_dhan_has_not_stored_its_own(engi
         zf.store_minutes(db, [mk(0, "103.6"), mk(1, "103.7"), {**mk(2, "103.8"), "complete": False}, dup])
         zf.store_minutes(db, [mk(1, "103.9")])                                # a later write of the same minute replaces it
         frame = zb._load(db, zb._window_start(_t(2, 30)))
-    mine = frame[frame["instrument_id"] == inst.id].sort_values("time")
+        iid = inst.id
+    mine = frame[frame["instrument_id"] == iid].sort_values("time")
     assert len(mine) == len(official) + 2                                    # the two finished feed minutes; the forming one and the duplicate are left out
     assert mine["close"].iloc[-1] == 103.9 and mine["close"].iloc[-3] == float(official[-1][4])
 

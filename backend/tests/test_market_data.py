@@ -590,7 +590,7 @@ def test_watchlist_stream_skips_closed_session_tick_without_closing(
     })
     queued_messages.put_nowait({"type": "status", "status": "active"})
 
-    async def join_feed(_feed, _group_id, _subscriptions, _token, _tokens):
+    async def join_feed(_feed, _group_id, _subscriptions, _token, _tokens, **_kwargs):
         return queued_messages
 
     monkeypatch.setattr(market_data.dhan_live_feed_hub, "join", join_feed)
@@ -745,7 +745,7 @@ def test_watchlist_stream_subscribes_watchlist_and_verified_portfolio_instrument
         ),
     })
 
-    async def join_feed(_feed, _group_id, subscriptions, _token, _tokens):
+    async def join_feed(_feed, _group_id, subscriptions, _token, _tokens, **_kwargs):
         captured_subscriptions.update(subscriptions)
         return feed_events
 

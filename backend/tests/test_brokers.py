@@ -147,6 +147,42 @@ def two_factor_encryption_key(monkeypatch):
     )
 
 
+_TEST_SCRIP_MASTER_CSV = [   # TEST DATA: a small stand-in for Dhan's instrument master, so no test downloads the real one (tests stay offline)
+    "EXCH_ID,SEGMENT,SECURITY_ID,SYMBOL_NAME,UNDERLYING_SYMBOL,INSTRUMENT,SERIES,TICK_SIZE",
+    "NSE,E,11536,TCS LTD,TCS,EQUITY,EQ,0.05",
+    "NSE,E,3045,STATE BANK OF INDIA,SBIN,EQUITY,EQ,0.05",
+    "BSE,E,500112,STATE BANK OF INDIA,SBIN,EQUITY,A,0.05",
+]
+
+
+class _TestMasterResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_lines(self):
+        return iter(_TEST_SCRIP_MASTER_CSV)
+
+
+@pytest.fixture(autouse=True)
+def offline_scrip_master(monkeypatch):
+    """Tests never reach images.dhan.co: the master download gets the test rows above, any other streamed request fails as if offline.
+    A test that needs other rows patches httpx.stream, the download or the cache itself, which overrides this."""
+    def stream(method, url, **_kwargs):
+        if url == DhanAdapter.scrip_master_url:
+            return _TestMasterResponse()
+        raise httpx.ConnectError("tests are offline")
+    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(DhanAdapter, "_scrip_master_cache", None)
+    monkeypatch.setattr(broker_adapters, "_DHAN_TICK_CACHE", {})
+    monkeypatch.setattr(broker_adapters, "_DHAN_TICK_INDEX", {})
+
+
 def register(client: TestClient, email: str) -> None:
     response = client.post(
         "/api/v1/auth/register",
@@ -433,7 +469,7 @@ def _add_portfolio_close_bars(
 
 
 def test_broker_summary_uses_one_batched_quote_and_keeps_value_provenance(
-    clients, test_engine, encryption_key, monkeypatch
+    clients, test_engine, encryption_key, monkeypatch, trading_session_clock
 ) -> None:
     first, _ = clients
     now = seed_dhan_portfolio_summary(first, test_engine, encryption_key, monkeypatch)
@@ -653,16 +689,16 @@ def test_dhan_stale_master_refreshes_and_creates_unverified_candidate(
 
     stale_master = [{
         "EXCH_ID": "NSE", "SEGMENT": "E", "SECURITY_ID": "0001",
-        "INSTRUMENT": "EQUITY", "SERIES": "EQ", "ISIN": "OTHER",
+        "INSTRUMENT": "EQUITY", "SERIES": "EQ", "TICK_SIZE": "0.05", "ISIN": "OTHER",
     }]
     fresh_master = [
         {
             "EXCH_ID": "NSE", "SEGMENT": "E", "SECURITY_ID": "3045",
-            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "ISIN": "SBINISIN",
+            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "TICK_SIZE": "0.05", "ISIN": "SBINISIN",
         },
         {
             "EXCH_ID": "NSE", "SEGMENT": "E", "SECURITY_ID": "9999",
-            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "ISIN": "XYZISIN",
+            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "TICK_SIZE": "0.05", "ISIN": "XYZISIN",
             "LISTING_DATE": now.astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat(),
         },
     ]
@@ -730,7 +766,7 @@ def test_dhan_master_ambiguity_and_absence_have_specific_reasons(
     master_rows = [
         {
             "EXCH_ID": exchange, "SEGMENT": "E", "SECURITY_ID": "9999",
-            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "ISIN": "XYZISIN",
+            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "TICK_SIZE": "0.05", "ISIN": "XYZISIN",
         }
         for exchange in ("NSE", "BSE")
     ]
@@ -755,7 +791,7 @@ def test_dhan_master_ambiguity_and_absence_have_specific_reasons(
 
 
 def test_listing_day_without_previous_close_keeps_live_market_value(
-    clients, test_engine, encryption_key, monkeypatch
+    clients, test_engine, encryption_key, monkeypatch, trading_session_clock
 ) -> None:
     client, _ = clients
     now = seed_dhan_portfolio_summary(
@@ -770,11 +806,11 @@ def test_listing_day_without_previous_close_keeps_live_market_value(
     master_rows = [
         {
             "EXCH_ID": "NSE", "SEGMENT": "E", "SECURITY_ID": "3045",
-            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "ISIN": "SBINISIN",
+            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "TICK_SIZE": "0.05", "ISIN": "SBINISIN",
         },
         {
             "EXCH_ID": "NSE", "SEGMENT": "E", "SECURITY_ID": "9999",
-            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "ISIN": "XYZISIN",
+            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "TICK_SIZE": "0.05", "ISIN": "XYZISIN",
             "LISTING_DATE": listing_date,
         },
     ]
@@ -866,7 +902,7 @@ def test_provider_empty_history_is_distinct_from_unfetched_history(
     master_rows = [
         {
             "EXCH_ID": "NSE", "SEGMENT": "E", "SECURITY_ID": "9999",
-            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "ISIN": "XYZISIN",
+            "INSTRUMENT": "EQUITY", "SERIES": "EQ", "TICK_SIZE": "0.05", "ISIN": "XYZISIN",
             "LISTING_DATE": (expected_previous_date - timedelta(days=30)).isoformat(),
         }
     ]
