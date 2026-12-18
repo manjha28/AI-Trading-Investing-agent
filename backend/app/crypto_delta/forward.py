@@ -213,9 +213,100 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+RULE_RESOLUTIONS = ("15m", "30m", "1h", "4h")
+GST = Decimal("1.18")
+
+
+def is_rule_test(ft: CryptoForwardTest) -> bool:
+    return bool((ft.params or {}).get("strategy"))
+
+
+def _funding_map(symbol: str, start: datetime, end: datetime) -> dict[int, Decimal] | None:
+    """Delta's public hourly funding series (8-hour rate in percent) as {hour: fraction}. None when unreachable (stated in the snapshot)."""
+    try:
+        from app.delta_lab import data as lab_data
+        fd = lab_data.fetch_candles(f"FUNDING:{symbol}", "1h", int(start.timestamp()), int(end.timestamp()))
+    except Exception:  # noqa: BLE001 - funding is best effort; the snapshot says when it is missing
+        return None
+    out = {int(t): Decimal(str(c)) / Decimal(100) for t, c in zip(fd["time"], fd["close"]) if str(c) not in ("nan", "None")}
+    return out or None
+
+
+def run_rule_once(db: Session, ft: CryptoForwardTest, now: datetime, *, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
+    """Paper forward test of a Crypto Lab rule strategy: the same engine as its back test, fed completed candles as they arrive.
+    Bars before the start only warm up the indicators; no position opens before the test started. Paper only: never an order."""
+    from app.crypto_delta.backtest import ContractSpec
+    from app.crypto_delta.rule_strategies import RULE_STRATEGIES, run_rule_backtest
+    from app.crypto_delta.strategies import resolve_params
+
+    p = ft.params or {}
+    strategy = RULE_STRATEGIES[p["strategy"]]
+    params = resolve_params(strategy, p.get("strategy_params") or {})
+    step = timedelta(seconds=RESOLUTION_SECONDS[ft.resolution])
+    start = _utc(ft.start_time)
+    window_start = start - step * max(WARMUP_BARS, 2 * strategy.warmup(params) + 50)
+    capital = Decimal(str(p.get("initial_capital", "1000")))
+    snapshot: dict[str, Any] = {"as_of": now.isoformat(), "label": LABEL, "paper_only": True, "symbol": ft.symbol, "resolution": ft.resolution,
+                                "start_time": start.isoformat(), "contracts": ft.contracts, "params": ft.params, "slippage_bps": str(ft.slippage_bps)}
+    try:
+        spec = fetch_spec(ft.symbol, transport=transport)
+        sync_candles(db, ft.symbol, ft.resolution, window_start, now, now=now, transport=transport)
+        candles = load_candles(db, ft.symbol, ft.resolution, window_start, now, now=now)
+        if len(candles) < strategy.warmup(params) + 2:
+            raise CandleDataError("Not enough completed candles yet.")
+        cspec = ContractSpec(ft.symbol, spec.contract_value, spec.tick_size, spec.taker_fee, ZERO,
+                             initial_margin_pct=spec.initial_margin_pct, maintenance_margin_pct=spec.maintenance_margin_pct)
+        funding = _funding_map(ft.symbol, start, now) if transport is None else None
+        sizing_mode = p.get("sizing_mode", "contracts")
+        result = run_rule_backtest(
+            candles, ft.resolution, strategy, params, cspec, initial_capital=capital, contracts=Decimal(ft.contracts),
+            slippage_bps=ft.slippage_bps, leverage=Decimal(str(p["leverage"])) if p.get("leverage") else None, sizing_mode=sizing_mode,
+            sizing_value=Decimal(str(p["sizing_value"])) if p.get("sizing_value") else None, funding=funding, fee_multiplier=GST, entries_from=start,
+        )
+        closed, open_positions = [], []
+        for t in result["trades"]:
+            units = Decimal(t["contracts"]) * spec.contract_value
+            risk = abs(Decimal(t["entry_price"]) - Decimal(t["initial_stop"])) * units
+            row = {"side": "buy" if t["side"] == "long" else "sell", "contracts": t["contracts"], "entry_time": t["entry_time"], "exit_time": t["exit_time"],
+                   "entry_fill": t["entry_price"], "exit_fill": t["exit_price"], "stop_initial": t["initial_stop"], "target": t.get("target"),
+                   "exit_reason": t["exit_reason"], "gross_pnl": t["gross_pnl"], "fees": t["fees"], "funding": t.get("funding"), "net_pnl": t["net_pnl"],
+                   "r_multiple": str((Decimal(t["net_pnl"]) / risk).quantize(Decimal("0.01"))) if risk > 0 else None}
+            if t["exit_reason"] == "end_of_data":      # still open at the latest candle: shown as open, not as a closed trade
+                open_positions.append({**row, "stop_initial": t.get("stop_at_exit") or t["initial_stop"], "mark": t["exit_price"], "target": t.get("target") or "—",
+                                       "unrealised_net": t["net_pnl"]})
+            else:
+                closed.append(row)
+        summary = summarise_rule(closed, capital, result["metrics"])
+        snapshot.update(summary=summary, trades=closed[-MAX_TRADES_KEPT:], open_positions=open_positions,
+                        last_candle_close=(candles[-1].open_time + step).isoformat(), bars=len(candles),
+                        assumptions={**result["assumptions"], "fills": "signal at a candle's close, fill at the next open; same engine as the Strategy lab back test"})
+        ft.last_error = None
+    except (CandleDataError, httpx.HTTPError, ValueError, KeyError) as error:
+        ft.last_error = str(error)[:400] or "Delta data unavailable."
+        old = ft.snapshot or {}
+        snapshot.update({k: old[k] for k in ("summary", "trades", "open_positions") if k in old}, error=ft.last_error)
+    ft.snapshot, ft.last_run_at, ft.updated_at = snapshot, now, now
+    db.commit()
+    return snapshot
+
+
+def summarise_rule(trades: list[dict[str, Any]], capital: Decimal, metrics: dict[str, Any]) -> dict[str, Any]:
+    total = lambda key: sum((Decimal(t[key]) for t in trades if t.get(key) is not None), ZERO)  # noqa: E731
+    wins = [t for t in trades if Decimal(t["net_pnl"]) > 0]
+    r = [Decimal(t["r_multiple"]) for t in trades if t["r_multiple"] is not None]
+    net = total("net_pnl")
+    return {"closed_trades": len(trades), "wins": len(wins), "losses": len(trades) - len(wins),
+            "win_rate": round(len(wins) / len(trades), 4) if trades else None,
+            "gross_pnl": str(total("gross_pnl")), "fees": str(total("fees")), "funding": str(total("funding")), "slippage": None,
+            "net_pnl": str(net), "avg_r": str((sum(r, ZERO) / len(r)).quantize(Decimal("0.01"))) if r else None,
+            "starting_capital": str(capital), "equity": str(capital + net), "max_drawdown_pct": metrics.get("max_drawdown_pct")}
+
+
 def run_once(db: Session, ft: CryptoForwardTest, now: datetime | None = None, *, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
     """Refresh public candles, replay causally, store the snapshot. Errors are stored, never turned into zeros."""
     now = _utc(now or datetime.now(timezone.utc))
+    if is_rule_test(ft):
+        return run_rule_once(db, ft, now, transport=transport)      # paper only: a rule test never reaches the live order path
     step = timedelta(seconds=RESOLUTION_SECONDS[ft.resolution])
     start = _utc(ft.start_time)
     window_start = start - step * WARMUP_BARS

@@ -102,6 +102,8 @@ class LiveFlag(BaseModel):
 
 
 def _eligible(ft: CryptoForwardTest) -> str | None:
+    if (ft.params or {}).get("strategy"):
+        return "Crypto Lab rule strategy tests are paper only."
     if ft.contracts > policy.MAX_CONTRACTS:
         return f"Live size is capped at {policy.MAX_CONTRACTS} contract."
     if ft.resolution == "1h" or (ft.params or {}).get("ema") != 5:

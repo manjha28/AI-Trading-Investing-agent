@@ -10,7 +10,8 @@ import { R3PaperCard } from './R3PaperCard';
 import { CryptoScanner } from './CryptoScanner';
 import { accountLine, testModeLine, todayLine, type VenueState } from '../lib/executionState';
 
-type Summary = { closed_trades: number; wins: number; losses: number; win_rate: number | null; gross_pnl: string; fees: string; slippage: string; net_pnl: string; avg_r: string | null };
+type Summary = { closed_trades: number; wins: number; losses: number; win_rate: number | null; gross_pnl: string; fees: string; slippage: string | null; net_pnl: string; avg_r: string | null;
+  funding?: string; equity?: string; starting_capital?: string; max_drawdown_pct?: string | null };
 type Trade = { side: string; entry_time: string; exit_time: string | null; entry_fill: string; exit_fill: string; exit_reason: string; net_pnl: string; r_multiple: string | null;
   order_steps?: { step: string; ok: boolean; simulated: boolean; detail: string }[] };
 type OpenPos = { side: string; entry_time: string; entry_fill: string; stop_initial: string; target: string; mark: string };
@@ -19,12 +20,15 @@ type LiveOrder = { id: string; created_at: string; symbol: string; side: string;
 type Blocked = { id: string; created_at: string; symbol: string; side: string; contracts: number; block_reason: string | null };
 type Forward = {
   id: string; name: string; symbol: string; resolution: string; status: string; contracts: number; start_time: string; last_run_at: string | null; last_error: string | null;
-  execute_live?: boolean; label: string; summary: Summary | null; open_positions: OpenPos[]; trades?: Trade[]; params: { ema: number; rr: string; direction: number };
+  execute_live?: boolean; label: string; summary: Summary | null; open_positions: OpenPos[]; trades?: Trade[];
+  params: { ema?: number; rr?: string; direction?: number; strategy?: string; strategy_name?: string; sizing_mode?: string; sizing_value?: string | null; leverage?: string | null; initial_capital?: string };
 };
 
 const num = (v: string | null | undefined, digits = 2) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? '—' : Number(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }) : '—');
 const DIRECTIONS: Record<string, string> = { '-1': 'Sell only', '0': 'Both directions', '1': 'Buy only' };
+const sizeLine = (t: Forward) => (t.params.sizing_mode === 'margin_pct' ? `${t.params.sizing_value}% of equity as margin` : t.params.sizing_mode === 'risk_pct'
+  ? `${t.params.sizing_value}% of equity risked` : t.params.sizing_mode === 'notional_usd' ? `${t.params.sizing_value} USD per trade` : `${t.contracts} contract(s)`);
 const VIEWS = [['tests', 'My tests'], ['live', 'Live orders'], ['studies', 'Paper studies'], ['scanner', 'Scanner']] as const;
 
 /** Paper forward test of the 5 EMA alert-candle strategy on a Delta perpetual. Hypothetical; no order is placed anywhere. */
@@ -81,8 +85,8 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
 
   return (
     <section className="crypto-forward" aria-label="Delta forward test">
-      <h2>Forward test: 5 EMA alert candle</h2>
-      <p className="crypto-sub">Hypothetical paper test on completed Delta candles, starting now. A paper test never mixes with real P&amp;L; whether it can send real orders is the Live switch and the state below. Fees are Delta&apos;s taker fee both ways plus slippage; GST and funding are not modelled. Decision support, not investment advice.</p>
+      <h2>Forward tests (paper)</h2>
+      <p className="crypto-sub">Hypothetical paper tests on completed Delta candles, starting when created. A paper test never mixes with real P&amp;L. 5 EMA tests: Delta&apos;s taker fee both ways plus slippage, GST and funding not modelled; only these can be switched live. Strategy lab tests (started from the Strategy lab with &quot;Start paper test&quot;) use the back test engine with GST and funding, and are paper only. Decision support, not investment advice.</p>
       {error && <p role="alert" className="crypto-error">{error}</p>}
       {live && (
         <div className="crypto-live" aria-label="Live order controls">          {/* status and the kill switch stay on every tab: stopping must always be one click */}
@@ -118,7 +122,7 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
               <td>{num(t.summary?.net_pnl)}</td>
               <td>{when(t.last_run_at)}</td>
               <td><button type="button" className="secondary-button" onClick={() => toggle(t)} disabled={busy}>{t.status === 'active' ? 'Pause' : 'Resume'}</button>{' '}
-                {live && live.execution.deployment_flag.enabled && live.credentials_present && <><button type="button" className={`live-switch-btn ${live.armed && t.execute_live ? 'is-on' : ''}`} aria-pressed={live.armed && !!t.execute_live} onClick={() => setExecuteLive(t, !(live.armed && t.execute_live))} disabled={busy}>{live.armed && t.execute_live ? 'Live orders: ON' : 'Live orders: OFF'}</button>{' '}</>}
+                {live && live.execution.deployment_flag.enabled && live.credentials_present && !t.params?.strategy && <><button type="button" className={`live-switch-btn ${live.armed && t.execute_live ? 'is-on' : ''}`} aria-pressed={live.armed && !!t.execute_live} onClick={() => setExecuteLive(t, !(live.armed && t.execute_live))} disabled={busy}>{live.armed && t.execute_live ? 'Live orders: ON' : 'Live orders: OFF'}</button>{' '}</>}
                 <button type="button" className="secondary-button" onClick={() => remove(t.id)} disabled={busy}>Delete</button></td>
             </tr>))}
           </tbody>
@@ -127,13 +131,17 @@ export function CryptoForward({ symbol, resolution }: { symbol: string; resoluti
       {open && (
         <div className="crypto-forward-detail">
           <h3>{open.name} <button type="button" className="secondary-button" onClick={() => refresh(open.id)} disabled={busy}>Refresh now</button></h3>
-          <p className="crypto-sub">Started {when(open.start_time)} IST · {open.contracts} contract(s) · target {open.params.rr}× · {DIRECTIONS[String(open.params.direction)]}</p>
+          {open.params?.strategy
+            ? <p className="crypto-sub">Started {when(open.start_time)} IST · {open.params.strategy_name} · {open.resolution} · {sizeLine(open)} · leverage {open.params.leverage ?? 'default'}x · starting capital {open.params.initial_capital} USD · paper only</p>
+            : <p className="crypto-sub">Started {when(open.start_time)} IST · {open.contracts} contract(s) · target {open.params.rr}× · {DIRECTIONS[String(open.params.direction)]}</p>}
           {open.last_error && <p role="alert" className="crypto-error">Latest data problem: {open.last_error}. Showing the last good result.</p>}
-          {open.summary && <p>Closed {open.summary.closed_trades} · wins {open.summary.wins} · gross {num(open.summary.gross_pnl)} · fees {num(open.summary.fees)} · slippage {num(open.summary.slippage)} · net {num(open.summary.net_pnl)} · avg R {num(open.summary.avg_r)}</p>}
+          {open.summary && (open.params?.strategy
+            ? <p>Closed {open.summary.closed_trades} · wins {open.summary.wins} · gross {num(open.summary.gross_pnl)} · fees {num(open.summary.fees)} · funding {num(open.summary.funding)} · net {num(open.summary.net_pnl)} · wallet {num(open.summary.equity)} · max drawdown {open.summary.max_drawdown_pct ?? '—'}% · avg R {num(open.summary.avg_r)}</p>
+            : <p>Closed {open.summary.closed_trades} · wins {open.summary.wins} · gross {num(open.summary.gross_pnl)} · fees {num(open.summary.fees)} · slippage {num(open.summary.slippage)} · net {num(open.summary.net_pnl)} · avg R {num(open.summary.avg_r)}</p>)}
           {open.open_positions.length > 0 && (
             <p>Open (paper): {open.open_positions.map((p) => `${p.side} from ${num(p.entry_fill)}, stop ${num(p.stop_initial)}, target ${num(p.target)}, mark ${num(p.mark)}`).join('; ')}</p>
           )}
-          {(open.trades ?? []).length === 0 ? <p className="crypto-sub">No closed trades yet. A trade needs an alert candle and then a break of its extreme.</p> : (
+          {(open.trades ?? []).length === 0 ? <p className="crypto-sub">{open.params?.strategy ? 'No closed trades yet. Signals are checked at each candle close.' : 'No closed trades yet. A trade needs an alert candle and then a break of its extreme.'}</p> : (
             <table className="crypto-table">
               <thead><tr><th>Entry (IST)</th><th>Side</th><th>Entry</th><th>Exit</th><th>Reason</th><th>Net (USD)</th><th>R</th><th>Order steps (simulated)</th></tr></thead>
               <tbody>{[...(open.trades ?? [])].reverse().map((t) => (

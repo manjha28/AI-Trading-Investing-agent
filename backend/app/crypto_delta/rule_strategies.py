@@ -339,8 +339,9 @@ def run_rule_backtest(
     candles: list[Candle], resolution: str, strategy: Strategy, params: dict[str, Any], spec: ContractSpec, *,
     initial_capital: Decimal, contracts: Decimal, slippage_bps: Decimal,
     leverage: Decimal | None = None, sizing_mode: str = "contracts", sizing_value: Decimal | None = None,
-    funding: dict[int, Decimal] | None = None, fee_multiplier: Decimal = D(1),
+    funding: dict[int, Decimal] | None = None, fee_multiplier: Decimal = D(1), entries_from: datetime | None = None,
 ) -> dict[str, Any]:
+    """entries_from: no position is opened on a bar before this time (a forward test uses earlier bars for indicators only)."""
     if len(candles) > MAX_BARS:
         raise ValueError(f"At most {MAX_BARS} bars per backtest.")
     if sizing_mode not in ("contracts", "notional_usd", "risk_pct", "margin_pct"):
@@ -404,6 +405,7 @@ def run_rule_backtest(
             "entry_time": pos.entry_time.isoformat(), "exit_time": when.isoformat(),
             "entry_price": str(tick(pos.entry_price)), "exit_price": str(tick(price)),
             "initial_stop": str(tick(pos.entry_price - pos.direction * pos.risk)),
+            "stop_at_exit": str(tick(pos.stop)), "target": str(tick(pos.target)) if pos.target is not None else None,
             "gross_pnl": _money(gross), "fees": _money(fees), "funding": _money(paid_funding), "net_pnl": _money(net),
             "exit_reason": reason, "bars_held": max(index - pos.entry_index, 0), "_net": net,
         })
@@ -477,6 +479,8 @@ def run_rule_backtest(
         if pending_exit is not None and pos is not None:
             close(candle.open * (D(1) - pos.direction * slip), candle.open_time, i, pending_exit)
         pending_exit = None
+        if pending_entry and pos is None and entries_from is not None and candle.open_time < entries_from:
+            pending_entry = 0
         if pending_entry and pos is None:
             if ex.daily_loss_pct > 0 and -day_realized >= day_start_equity * ex.daily_loss_pct / D(100):
                 counts["halted"] += 1

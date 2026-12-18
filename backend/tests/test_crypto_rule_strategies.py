@@ -185,3 +185,31 @@ def test_gst_and_funding_are_charged(fake):
     assert D(t["fees"]) == (D("0.001") * D("1.18") * 200).quantize(D("0.01"))
     assert D(t["funding"]) == D("0.01") * 8 and D(t["net_pnl"]) == -(D(t["fees"]) + D(t["funding"]))   # 8 hours held: 8 x 100 x 0.0008 / 8
     assert r["metrics"]["total_funding"] == "0.08"
+
+
+def test_entries_from_blocks_positions_before_the_start(fake):
+    c = flat(20)
+    r = fake(c, sig(20, {2: 1, 10: 1}), Exits("points", D("50"), max_hold_bars=3), entries_from=c[8].open_time)
+    assert len(r["trades"]) == 1 and r["trades"][0]["entry_time"] == c[11].open_time.isoformat()
+
+
+def test_rule_paper_forward_test_uses_the_back_test_engine(monkeypatch):
+    from types import SimpleNamespace
+    from app.crypto_delta import forward
+    candles = walk(800, "4h")
+    start = candles[500].open_time
+    monkeypatch.setattr(forward, "fetch_spec", lambda symbol, transport=None: forward.Spec(symbol, D("1"), D("0.0005"), D("0.5"), 1, D("1"), D("0.5")))
+    monkeypatch.setattr(forward, "sync_candles", lambda *a, **k: {})
+    monkeypatch.setattr(forward, "load_candles", lambda db, s, r, a, b, now=None: [c for c in candles if a <= c.open_time < b])
+    monkeypatch.setattr(forward, "_funding_map", lambda *a: None)
+    params = {"strategy": "fc_adaptive_momentum", "strategy_name": "FC", "strategy_params": {"stop_atr_mult": "2.5", "take_profit_r": "5"},
+              "sizing_mode": "margin_pct", "sizing_value": "10", "leverage": "5", "initial_capital": "1000"}
+    ft = SimpleNamespace(params=params, resolution="4h", start_time=start, symbol="TESTUSD", contracts=1, slippage_bps=D("2"),
+                         snapshot=None, last_error=None, last_run_at=None, updated_at=None, execute_live=False)
+    db = SimpleNamespace(commit=lambda: None)
+    now = candles[-1].open_time + timedelta(hours=4)
+    snap = forward.run_once(db, ft, now)
+    assert ft.last_error is None and snap["paper_only"] is True and snap["summary"]["starting_capital"] == "1000"
+    for t in snap["trades"] + snap["open_positions"]:
+        assert t["entry_time"] >= start.isoformat()
+    assert snap["assumptions"]["fee_rate_per_fill"] == "0.000590"

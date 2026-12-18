@@ -444,8 +444,15 @@ def get_backtest(
 class ForwardCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     symbol: str = Field(min_length=2, max_length=32)
-    resolution: Literal["5m", "15m", "1h"] = "15m"
+    resolution: Literal["5m", "15m", "30m", "1h", "4h"] = "15m"
     name: str | None = Field(default=None, max_length=80)
+    # A Crypto Lab rule strategy instead of the 5 EMA rule (paper only; it can never run live):
+    strategy_id: str | None = Field(default=None, max_length=32)
+    strategy_params: dict[str, Any] = Field(default_factory=dict)
+    sizing_mode: Literal["contracts", "notional_usd", "risk_pct", "margin_pct"] = "contracts"
+    sizing_value: Decimal | None = Field(default=None, gt=0, le=Decimal("100000000"))
+    leverage: Decimal | None = Field(default=None, ge=1, le=1000)
+    initial_capital: Decimal = Field(default=Decimal("1000"), ge=Decimal("1"), le=Decimal("10000000"))
     ema: int = Field(default=5, ge=2, le=50)
     rr: Decimal = Field(default=Decimal(3), ge=Decimal(1), le=Decimal(6))
     direction: Literal[-1, 0, 1] = -1
@@ -492,6 +499,32 @@ def create_forward_test(
     except Exception:
         raise HTTPException(status_code=502, detail="Delta public contract service is unreachable.") from None
     now = datetime.now(timezone.utc)
+    if body.strategy_id is not None:
+        rule = RULE_STRATEGIES.get(body.strategy_id)
+        if rule is None:
+            raise HTTPException(status_code=422, detail="Paper tests take the 5 EMA rule or one of the Crypto Lab rule strategies.")
+        if body.resolution not in crypto_forward.RULE_RESOLUTIONS:
+            raise HTTPException(status_code=422, detail=f"Rule strategy paper tests run on {', '.join(crypto_forward.RULE_RESOLUTIONS)} candles.")
+        if body.sizing_mode != "contracts" and body.sizing_value is None:
+            raise HTTPException(status_code=422, detail="This position size needs a value.")
+        try:
+            resolved = resolve_params(rule, body.strategy_params)
+        except ParamError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        short = rule.name.split(" (")[0].replace(" proxy", "")
+        row = CryptoForwardTest(
+            user_id=active_session.user_id, name=(body.name or f"{short} {symbol} {body.resolution}").strip()[:80], symbol=symbol, resolution=body.resolution,
+            params={"strategy": rule.id, "strategy_name": rule.name, "strategy_params": {k: v if isinstance(v, (bool, int)) else str(v) for k, v in resolved.items()},
+                    "sizing_mode": body.sizing_mode, "sizing_value": str(body.sizing_value) if body.sizing_value is not None else None,
+                    "leverage": str(body.leverage) if body.leverage is not None else None, "initial_capital": str(body.initial_capital)},
+            contracts=body.contracts, slippage_bps=body.slippage_bps, start_time=now, status="active", created_at=now, updated_at=now,
+        )
+        db.add(row)
+        db.commit()
+        crypto_forward.run_once(db, row, now)
+        return _forward_json(row, full=True)
+    if body.resolution not in crypto_forward.RESOLUTIONS:
+        raise HTTPException(status_code=422, detail=f"The 5 EMA paper test runs on {', '.join(crypto_forward.RESOLUTIONS)} candles.")
     row = CryptoForwardTest(
         user_id=active_session.user_id, name=(body.name or f"5 EMA {symbol} {body.resolution}").strip(), symbol=symbol, resolution=body.resolution,
         params={"ema": body.ema, "rr": str(body.rr), "direction": body.direction, "stop_buffer_pct": str(body.stop_buffer_pct)},

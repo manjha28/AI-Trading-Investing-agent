@@ -22,6 +22,8 @@ type Run = {
 };
 
 const MAX_COINS = 10;
+const PAPER_IDS = new Set(['rc_scalper_v3', 'hf_momentum', 'pivotpulse', 'fc_adaptive_momentum', 'multi_trend']);
+const PAPER_RESOLUTIONS = ['15m', '30m', '1h', '4h'];
 type SizingMode = 'contracts' | 'notional_usd' | 'risk_pct' | 'margin_pct';
 const SIZING_LABEL: Record<SizingMode, string> = { contracts: 'Fixed contracts', notional_usd: 'USD notional per trade', risk_pct: '% of equity risked to the stop', margin_pct: '% of equity used as margin' };
 const SIZE_INPUT: Record<SizingMode, string> = { contracts: 'Contracts per trade', notional_usd: 'USD notional per trade', risk_pct: '% of equity risked', margin_pct: '% of equity as margin per trade' };
@@ -47,6 +49,7 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
   const [capital, setCapital] = useState('1000');
   const [slippage, setSlippage] = useState('2');
   const [busy, setBusy] = useState(false);
+  const [paperNote, setPaperNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [candles, setCandles] = useState<Candles | null>(null);
@@ -119,6 +122,42 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
       setChartNote(`Chart unavailable: ${messageOf(e)}`);
     }
   }, []);
+
+  function currentParams(): Record<string, unknown> {
+    const params: Record<string, unknown> = {};
+    for (const spec of strategy?.params ?? []) {
+      const raw = values[spec.key] ?? spec.default;
+      params[spec.key] = spec.kind === 'bool' ? raw === 'true' : spec.kind === 'int' ? Number(raw) : raw.trim();
+    }
+    return params;
+  }
+
+  async function startPaper() {
+    if (!strategy) return;
+    setBusy(true);
+    setError(null);
+    setPaperNote(null);
+    const symbols = Array.from(new Set([symbol, ...extraSymbols.split(/[\s,;]+/)].map((x) => x.trim().toUpperCase()).filter(Boolean))).slice(0, MAX_COINS);
+    const done: string[] = [];
+    const failed: string[] = [];
+    for (const sym of symbols) {
+      try {
+        await apiRequest('/crypto-delta/forward-tests', {
+          method: 'POST',
+          body: JSON.stringify({
+            symbol: sym, resolution, strategy_id: strategy.id, strategy_params: currentParams(), sizing_mode: sizingMode,
+            sizing_value: sizingMode === 'contracts' ? null : sizingValue.trim(), leverage: leverage.trim() || null, initial_capital: capital.trim(),
+            contracts: sizingMode === 'contracts' ? Math.max(1, Math.round(Number(contracts) || 1)) : 1, slippage_bps: slippage.trim(),
+          }),
+        });
+        done.push(sym);
+      } catch (e) {
+        failed.push(`${sym}: ${messageOf(e)}`);
+      }
+    }
+    setPaperNote(`${done.length ? `Paper test started for ${done.join(', ')} on ${resolution} candles; follow it in the Forward test tab.` : ''}${failed.length ? ` Not started: ${failed.join('; ')}` : ''}`.trim());
+    setBusy(false);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -221,7 +260,14 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
             ? <label key={spec.key} className="crypto-check"><input type="checkbox" checked={values[spec.key] === 'true'} onChange={(event) => setValues({ ...values, [spec.key]: String(event.target.checked) })} /> {spec.label}</label>
             : <label key={spec.key}>{spec.label}<input value={values[spec.key] ?? ''} onChange={(event) => setValues({ ...values, [spec.key]: event.target.value })} inputMode="decimal" title={`${spec.minimum ?? ''} – ${spec.maximum ?? ''}`} /></label>)}
           <button className="primary-button" type="submit" disabled={busy || !strategy}>{busy ? 'Running…' : 'Run backtest'}</button>
+          {strategy && PAPER_IDS.has(strategy.id) && (
+            <button className="secondary-button" type="button" onClick={() => void startPaper()} disabled={busy || !PAPER_RESOLUTIONS.includes(resolution)}
+              title={PAPER_RESOLUTIONS.includes(resolution) ? 'Paper only: starts now with these settings and never places an order' : `Paper tests run on ${PAPER_RESOLUTIONS.join(', ')} candles`}>
+              Start paper test with these settings
+            </button>
+          )}
         </form>
+        {paperNote && <p className="crypto-sub" role="status">{paperNote}</p>}
         {contractError && <p className="crypto-sub" role="status">Contract data: {contractError}</p>}
         {contract && (
           <p className="crypto-sub" aria-label="Contract lot and margin">
