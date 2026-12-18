@@ -27,12 +27,14 @@ bar; both inside one bar = stop first; a gap through a level fills at the open. 
 and apply from the next bar. Split: first 70% of the window in-sample, last 30% out-of-sample, by entry time; one continuous equity.
 
 Run on a machine that can reach api.india.delta.exchange:  python scripts/crypto_strategy_study.py [--refresh]
+(set CRYPTO_STUDY_DIR to write the cache and report somewhere other than diagnostics/crypto_strategy_study)
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass, field
@@ -45,7 +47,7 @@ import pandas as pd
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-OUT_DIR = BACKEND.parent / "diagnostics" / "crypto_strategy_study"
+OUT_DIR = Path(os.environ.get("CRYPTO_STUDY_DIR") or BACKEND.parent / "diagnostics" / "crypto_strategy_study")
 GST = 0.18
 FALLBACK_TAKER = 0.0005          # used only if Delta's product data cannot be read; the report says so
 SLIP_BPS = 1.0
