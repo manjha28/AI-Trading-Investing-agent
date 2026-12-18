@@ -45,3 +45,26 @@ describe('universe quotes survive leaving the page', () => {
     expect(back.result.current.quotes.i1).toBeUndefined();
   });
 });
+
+describe('Market watch batched prices', () => {
+  beforeEach(() => { vi.stubGlobal('WebSocket', FakeSocket); clearUniverseQuoteMemory(); FakeSocket.last = null; });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it('updates every stock in one "ticks" message together, and skips an item with no price', async () => {
+    const at = new Date().toISOString();
+    const quote = (close: string) => ({ bar: { close }, source: 'dhan_ws', market_timestamp: at, market_age_seconds: 0, freshness_status: 'fresh', is_synthetic: false, is_verified: true });
+    const batch = JSON.stringify({ type: 'ticks', feed_health: null, items: [
+      { instrument_id: 'a', security_id: '1', quote: quote('10.00') },
+      { instrument_id: 'b', security_id: '2', quote: quote('20.50') },
+      { instrument_id: 'c', security_id: '3', quote: { market_timestamp: at } },
+    ] });
+    const hook = renderHook(() => useWatchlistStream({ universe: true }));
+    await waitFor(() => expect(FakeSocket.last).not.toBeNull());
+    act(() => { FakeSocket.last!.onopen?.(); FakeSocket.last!.onmessage?.({ data: batch }); });
+    await waitFor(() => expect(hook.result.current.quotes.b?.close).toBe('20.50'), { timeout: 3000 });
+    expect(hook.result.current.quotes.a.close).toBe('10.00');
+    expect(hook.result.current.quotes.a.security_id).toBe('1');
+    expect(hook.result.current.quotes.c).toBeUndefined();
+    expect(hook.result.current.status).toBe('active');
+  });
+});

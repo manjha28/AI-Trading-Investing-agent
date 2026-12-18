@@ -279,6 +279,19 @@ describe('ZoneBoardPage', () => {
     await waitFor(() => expect(mockApi).toHaveBeenCalledWith('/zone-board?universe=fno&show_untradeable=false'));
   });
 
+  it('when the board is behind, the banner says when the last candle fetch ran and why it failed', async () => {
+    mockApi.mockImplementation(route(board({ state: { feed: 'behind', session_date: '2026-12-01', market_open: true, note: 'The market is open but the newest stored bars are from 01 Dec 2026.',
+      fetch: { at: '2026-12-02T05:30:00Z', stored: 0, failed: 220, skipped: 0, reason: 'provider_history_unavailable: DH-901' } } })));
+    render(<ZoneBoardPage />);
+    await screen.findByText(/Last candle fetch 11:00 IST: 0 stocks updated, 220 failed; commonest failure: provider_history_unavailable: DH-901\./);
+  });
+
+  it('when no candle fetch has run, the behind banner says so', async () => {
+    mockApi.mockImplementation(route(board({ state: { feed: 'behind', session_date: '2026-12-01', market_open: true, note: 'Behind.', fetch: null } })));
+    render(<ZoneBoardPage />);
+    await screen.findByText(/No candle fetch has run since the last restart\./);
+  });
+
   it('says plainly when the feed is behind, and lists what the data checks hid and why', async () => {
     mockApi.mockImplementation(route(board({ state: { feed: 'behind', session_date: '2026-12-01', market_open: true, note: 'The market is open but the newest stored bars are from 01 Dec 2026. The intraday feed is not connected, so these zones are from that session and are not live.' } })));
     render(<ZoneBoardPage />);

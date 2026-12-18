@@ -136,10 +136,11 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
     from app.services import history_backfill
     done = failed = 0
     skipped: list[UUID] = []
+    reasons: dict[str, int] = {}
     with Session(engine) as db:
         user = db.get(User, user_id)
         if user is None:
-            return {"done": 0, "failed": len(ids), "skipped": []}
+            return {"done": 0, "failed": len(ids), "skipped": [], "reasons": {"data login user not found": len(ids)}}
         provider = md.market_data_provider_for_user(db, user_id)
         for n, iid in enumerate(ids):
             if deadline is not None and _time.monotonic() >= deadline:
@@ -154,10 +155,11 @@ def refresh_chunk(user_id: UUID, ids: list[UUID], start: datetime, end: datetime
             reason = history_backfill._sync(md, db, user, provider, instrument, since, asked_until, "1m", 500)
             if reason:
                 failed += 1
+                reasons[reason[:80]] = reasons.get(reason[:80], 0) + 1
                 logger.warning("zone_live_failed symbol=%s reason=%s", instrument.symbol, reason[:100])
             else:
                 done += 1
-    return {"done": done, "failed": failed, "skipped": skipped}
+    return {"done": done, "failed": failed, "skipped": skipped, "reasons": reasons}
 
 
 def capture_depth(user_id: UUID, ids: list[UUID], now: datetime | None = None) -> int:
@@ -197,6 +199,18 @@ def capture_depth(user_id: UUID, ids: list[UUID], now: datetime | None = None) -
 
 _tail_offset = 0
 _covered: dict[str, Any] = {"ids": frozenset(), "at": None}
+_last_pass: dict[str, Any] = {}          # the newest pass's outcome, shown on the board when it is not live (so a failing fetch says why)
+_last_skip_log = 0.0
+
+
+def last_pass() -> dict[str, Any] | None:
+    """When the newest candle pass ran and what it stored, or None before the first pass in this process."""
+    return dict(_last_pass) or None
+
+
+def _note_pass(now: datetime, **outcome: Any) -> None:
+    _last_pass.clear()
+    _last_pass.update(at=now.isoformat(), **outcome)
 
 
 def covered_ids(now: datetime) -> frozenset[UUID]:
@@ -215,6 +229,7 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
     with Session(engine) as db:
         user = _dhan_user(db)
         if user is None:
+            _note_pass(now, stored=0, failed=0, skipped=0, reason="no Dhan market data login is set up, so no candles were fetched")
             return None
         user_id = user.id
         board = zb.get_board(db)
@@ -239,6 +254,7 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
     starts = {iid: day_start for iid in tail}               # a tail stock is visited every few passes: ask from the open so nothing is missed (one request either way)
     ids = top + tail
     totals = {"done": 0, "failed": 0, "skipped": 0}
+    reasons: dict[str, int] = {}
     skipped_tail = 0
     tail_set = set(tail)
     _covered.update(ids=frozenset(top), at=now)
@@ -250,11 +266,23 @@ def run_cycle(now: datetime | None = None, first_of_day: bool = False, include_h
                 totals["failed"] += r["failed"]
                 totals["skipped"] += len(r["skipped"])
                 skipped_tail += sum(1 for i in r["skipped"] if i in tail_set)
+                for reason, count in r.get("reasons", {}).items():
+                    reasons[reason] = reasons.get(reason, 0) + count
     _tail_offset = next_offset - skipped_tail               # the slice not reached is asked first on the next pass (plan_pass takes the offset modulo the list)
     fetched = _time.monotonic() - t0
+    top_reason = max(reasons, key=reasons.get) if reasons else None
+    _note_pass(now, stored=totals["done"], failed=totals["failed"], skipped=totals["skipped"], reason=top_reason)
     with _build_lock, Session(engine) as db:
         zb.refresh_now(db)
-    return {"instruments": len(ids), "top": len(top), "tail": len(tail), "first_of_day": first_of_day, **totals, "bid_ask": depth, "fetch_seconds": round(fetched, 1), "total_seconds": round(_time.monotonic() - t0, 1)}
+    return {"reasons": reasons, "instruments": len(ids), "top": len(top), "tail": len(tail), "first_of_day": first_of_day, **totals, "bid_ask": depth, "fetch_seconds": round(fetched, 1), "total_seconds": round(_time.monotonic() - t0, 1)}
+
+
+def _log_skip() -> None:
+    """A pass that found no Dhan data login used to end silently; say so in the log, at most every 10 minutes."""
+    global _last_skip_log
+    if _time.monotonic() - _last_skip_log >= 600:
+        _last_skip_log = _time.monotonic()
+        logger.warning("zone_live_skipped reason=no_dhan_data_user")
 
 
 async def zone_live_refresh_loop() -> None:
@@ -269,11 +297,14 @@ async def zone_live_refresh_loop() -> None:
                 if result is not None:
                     first_done = today
                     logger.warning("zone_live_cycle %s", result)
+                else:
+                    _log_skip()
                 wait = seconds_to_next_pass(datetime.now(timezone.utc))
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - retried at the next pass; the board shows its own freshness state meanwhile
-            logger.warning("zone_live_error error_class=%s", type(error).__name__)
+            _note_pass(datetime.now(timezone.utc), stored=0, failed=0, skipped=0, reason=f"the pass stopped with {type(error).__name__}")
+            logger.warning("zone_live_error error_class=%s error=%s", type(error).__name__, str(error)[:200])
         await asyncio.sleep(wait)
 
 

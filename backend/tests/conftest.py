@@ -50,6 +50,7 @@ def _optional_global_pin():
 def _owner_env_switches_off(monkeypatch):
     monkeypatch.setattr(settings, "market_data_dhan_only", False)    # production .env sets this to true (Dhan-only price data); provider-chain tests need the default chain
     monkeypatch.setattr(settings, "delta_research_enabled", False)   # the owner's .env enables Delta research; tests assert the shipped default and opt in explicitly
+    monkeypatch.setattr(settings, "process_role", "all")             # the api container sets PROCESS_ROLE=web in its environment (not .env), which sent the zone board tests down the web-only read path
 
 
 class _AnySymbol:

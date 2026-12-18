@@ -26,7 +26,9 @@ export const shownPrice = (c: { last: string; context?: Context | null }): strin
 export type Card = { symbol: string; instrument_id: string; name: string; sector: string | null; fno: boolean; held: boolean; last: string; change_pct: number | null; day_change_pct?: number | null; prev_close?: string | null; vwap: string | null; zone: Zone; profile: Profile | null; context?: Context | null;
   buy_share?: number | null; vwap_gap_pct?: number | null; flow_strength?: number | null };
 export type Feed = 'live' | 'behind' | 'closed' | 'none';
-export type State = { feed: Feed; session_date: string | null; market_open: boolean; note: string };
+/** The newest live candle pass: when it ran, stocks stored and failed, and the commonest failure. */
+export type Fetch = { at: string; stored: number; failed: number; skipped: number; reason: string | null };
+export type State = { feed: Feed; session_date: string | null; market_open: boolean; note: string; fetch?: Fetch | null };
 export type Universe = 'all' | 'fno' | 'held';
 export type SectorRow = { sector: string; avg_pct: number | null; median_pct?: number | null; share_up: number; n: number };
 export type Pulse = { up: number; down: number; total: number; sectors: SectorRow[]; flat?: number; flat_pct?: number; histogram?: { pct: number; n: number }[]; leading: SectorRow | null; lagging: SectorRow | null; points: { symbol: string; pct: number }[] };
@@ -123,4 +125,14 @@ export function useSvgFont(viewW: number, px = 12) {
     return () => ro.disconnect();
   }, [viewW, px]);
   return { ref, style: { '--svg-fs': `${fs}px` } as React.CSSProperties };
+}
+
+/** Why the board is behind, from the newest candle pass, so a failing fetch shows on the page and not only in the server log. */
+export function fetchLine(f: Fetch | null | undefined): string {
+  if (!f) return 'No candle fetch has run since the last restart.';
+  const at = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }).format(new Date(f.at));
+  const parts: string[] = [];
+  if (f.stored || f.failed) parts.push(`${f.stored} ${f.stored === 1 ? 'stock' : 'stocks'} updated, ${f.failed} failed`);
+  if (f.reason) parts.push(f.stored || f.failed ? `commonest failure: ${f.reason}` : f.reason);
+  return `Last candle fetch ${at} IST: ${parts.length ? parts.join('; ') : 'nothing fetched'}.`;
 }

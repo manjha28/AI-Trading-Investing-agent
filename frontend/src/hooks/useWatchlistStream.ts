@@ -65,6 +65,8 @@ type WatchlistStreamMessage = {
   reason?: string;
   provider_timestamp?: string;
   failed_at?: string;
+  /** Market watch sends every stock that ticked in the last second as one "ticks" message. */
+  items?: Array<{ instrument_id?: string; security_id?: string | null; quote?: WatchlistTickQuote }>;
 };
 
 export type WatchlistStreamOptions = {
@@ -355,17 +357,48 @@ export function useWatchlistStream({
             if (parsed.feed_health !== undefined) setFeedHealth(parsed.feed_health);
             return;
           }
-          if (parsed.type !== 'tick') return;
-          lastPacketReceivedAt = Date.now();
-          const instrumentId = parsed.instrument_id;
-          const quote = parsed.quote;
-          if (
-            typeof instrumentId !== 'string'
-            || typeof quote?.bar?.close !== 'string'
-            || typeof quote.market_timestamp !== 'string'
-          ) {
-            return;
+          if (parsed.type !== 'tick' && parsed.type !== 'ticks') return;
+          const accept = (
+            instrumentId: unknown,
+            securityId: string | null | undefined,
+            quote: WatchlistTickQuote | undefined,
+            portfolioValues: PortfolioStreamValues | undefined,
+          ): boolean => {
+            if (
+              typeof instrumentId !== 'string'
+              || typeof quote?.bar?.close !== 'string'
+              || typeof quote.market_timestamp !== 'string'
+            ) {
+              return false;
+            }
+            const current = pending.get(instrumentId) ?? committed[instrumentId];
+            if (current && Date.parse(quote.market_timestamp) < Date.parse(current.market_timestamp)) return true;
+            pending.set(instrumentId, {
+              instrument_id: instrumentId,
+              security_id: securityId ?? null,
+              close: quote.bar.close,
+              source: quote.source,
+              market_timestamp: quote.market_timestamp,
+              market_age_seconds: quote.market_age_seconds,
+              freshness_status: quote.freshness_status,
+              is_synthetic: quote.is_synthetic,
+              is_verified: quote.is_verified,
+              detail: quote,
+              portfolio_values: portfolioValues ?? current?.portfolio_values,
+              receivedAt: Date.now(),
+            });
+            return true;
+          };
+          const accepted: string[] = [];
+          if (parsed.type === 'ticks') {
+            for (const item of parsed.items ?? []) {
+              if (accept(item.instrument_id, item.security_id, item.quote, undefined)) accepted.push(item.instrument_id as string);
+            }
+          } else if (accept(parsed.instrument_id, parsed.security_id, parsed.quote, parsed.portfolio_values)) {
+            accepted.push(parsed.instrument_id as string);
           }
+          if (accepted.length === 0) return;
+          lastPacketReceivedAt = Date.now();
           if (!receivedTick) {
             receivedTick = true;
             window.clearTimeout(firstTickTimer);
@@ -377,26 +410,10 @@ export function useWatchlistStream({
             setStatus('active');
             setMessage(null);
           }
-          const current = pending.get(instrumentId) ?? committed[instrumentId];
-          if (current && Date.parse(quote.market_timestamp) < Date.parse(current.market_timestamp)) return;
-          pending.set(instrumentId, {
-            instrument_id: instrumentId,
-            security_id: parsed.security_id ?? null,
-            close: quote.bar.close,
-            source: quote.source,
-            market_timestamp: quote.market_timestamp,
-            market_age_seconds: quote.market_age_seconds,
-            freshness_status: quote.freshness_status,
-            is_synthetic: quote.is_synthetic,
-            is_verified: quote.is_verified,
-            detail: quote,
-            portfolio_values: parsed.portfolio_values ?? current?.portfolio_values,
-            receivedAt: Date.now(),
-          });
           setInstrumentErrors((current) => {
-            if (!current[instrumentId]) return current;
+            if (!accepted.some((id) => current[id])) return current;
             const next = { ...current };
-            delete next[instrumentId];
+            for (const id of accepted) delete next[id];
             return next;
           });
           if (parsed.feed_health !== undefined) pendingFeedHealth = parsed.feed_health;

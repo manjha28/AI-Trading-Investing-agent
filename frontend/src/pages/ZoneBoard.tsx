@@ -5,7 +5,7 @@ import { SignalPanel } from './zoneBoard/SignalRadarChart';
 import { Leaders, OrderFlow } from './zoneBoard/OrderFlowChart';
 import { ZoneProfile } from './zoneBoard/ZoneProfile';
 import type { Board, Book, BookLevel, Card, Depth, Detail, Signals, Universe, Zone } from './zoneBoard/types';
-import { deliveryText, deliveryVsAvg, groupIN, num, oiText, oiUsable, reducedMotion, signed } from './zoneBoard/types';
+import { deliveryText, deliveryVsAvg, fetchLine, groupIN, num, oiText, oiUsable, reducedMotion, signed } from './zoneBoard/types';
 import type { Live } from './zoneBoard/types';
 import './zoneBoard/zoneBoard.css';
 
@@ -358,7 +358,7 @@ export function ZoneBoardPage({ onOpenInstrument, initialState }: {
       {loading && !board && <p className="table-empty" role="status">Reading the stored 1-minute bars and building the zones. The first load can take several seconds.</p>}
       {board && (
         <>
-          <div className={`zb-banner${board.state.feed === 'behind' ? ' warn' : ''}`} role="status">{board.state.feed === 'behind' && <strong>Not live. </strong>}{board.state.note} Built {when(board.built_at)} IST.</div>
+          <div className={`zb-banner${board.state.feed === 'behind' ? ' warn' : ''}`} role="status">{board.state.feed === 'behind' && <strong>Not live. </strong>}{board.state.note} Built {when(board.built_at)} IST.{board.state.feed === 'behind' && <> {fetchLine(board.state.fetch)}</>}</div>
           <Explainer />
           {board.state.feed === 'none' ? <p className="table-empty">No stored 1-minute bars were found, so there is nothing to show. Nothing is estimated.</p> : (
             <>

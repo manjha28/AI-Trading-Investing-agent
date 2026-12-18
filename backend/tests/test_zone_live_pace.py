@@ -61,3 +61,32 @@ def test_a_pass_stops_at_its_budget_and_returns_what_it_did_not_reach(monkeypatc
     assert synced == [] and out["skipped"] == ids and out["done"] == 0
     out = zl.refresh_chunk(uuid4(), ids, DURING, DURING, None, None)
     assert synced == ids and out["skipped"] == [] and out["done"] == 3
+
+
+def test_failures_are_counted_by_reason_and_kept_for_the_board(monkeypatch):
+    from app.api import market_data as md
+    from app.services import history_backfill
+    from app.services import zone_board as zb
+    monkeypatch.setattr(zl, "Session", lambda engine: _DB())
+    monkeypatch.setattr(zl, "_pace", lambda: None)
+    monkeypatch.setattr(md, "market_data_provider_for_user", lambda db, uid: object())
+    answers = iter([None, "provider_history_unavailable: DH-901", "provider_history_unavailable: DH-901"])
+    monkeypatch.setattr(history_backfill, "_sync", lambda *a: next(answers))
+    out = zl.refresh_chunk(uuid4(), [uuid4() for _ in range(3)], DURING, DURING, None, None)
+    assert out["done"] == 1 and out["failed"] == 2 and out["reasons"] == {"provider_history_unavailable: DH-901": 2}
+    monkeypatch.setattr(zl, "_last_pass", {})
+    assert zl.last_pass() is None and zb._last_fetch() is None
+    zl._note_pass(DURING, stored=1, failed=2, skipped=0, reason="provider_history_unavailable: DH-901")
+    assert zb._last_fetch() == {"at": DURING.isoformat(), "stored": 1, "failed": 2, "skipped": 0, "reason": "provider_history_unavailable: DH-901"}
+
+
+def test_a_pass_with_no_dhan_data_login_says_so(monkeypatch):
+    monkeypatch.setattr(zl, "_last_pass", {})
+
+    class _NoUserDB(_DB):
+        def scalar(self, *_a, **_k):
+            return None
+
+    monkeypatch.setattr(zl, "Session", lambda engine: _NoUserDB())
+    assert zl.run_cycle(DURING) is None
+    assert "no Dhan market data login" in zl.last_pass()["reason"]

@@ -562,9 +562,18 @@ def _meta(db: Session, ids: list[Any]) -> tuple[dict[Any, Instrument], dict[Any,
     return inst, sectors, fno
 
 
+def _last_fetch() -> dict[str, Any] | None:
+    """The newest live candle pass in this process (zone_live_refresh): when it ran, how many stocks it stored and failed, and the commonest failure."""
+    try:
+        from app.zone_live_refresh import last_pass
+        return last_pass()
+    except Exception:  # noqa: BLE001 - extra detail for the banner only
+        return None
+
+
 def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
-    base: dict[str, Any] = {"built_at": now.isoformat(), "state": market_state(None, now), "stocks": {}, "hidden": [], "params": _params(cfg)}
+    base: dict[str, Any] = {"built_at": now.isoformat(), "state": {**market_state(None, now), "fetch": _last_fetch()}, "stocks": {}, "hidden": [], "params": _params(cfg)}
     frame = _load(db, _window_start(now))
     if frame.empty:
         return base
@@ -574,6 +583,7 @@ def build_board(db: Session, now: datetime | None = None, cfg: ZoneConfig = CFG)
     need = min(10, int(last_by.size))
     session = max([d for d, n in per_date.items() if n >= need] or [last_by.max()])
     state = market_state(frame.loc[frame["_date"] == session, "time"].max(), now)
+    state["fetch"] = base["state"]["fetch"]
     base["state"] = state
     inst, sectors, fno = _meta(db, list(last_by.index))
     adtv, prev_close = _daily_stats(db, list(last_by.index), session)

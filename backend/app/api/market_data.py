@@ -6,6 +6,7 @@ import json
 from types import SimpleNamespace
 from email.utils import parsedate_to_datetime
 import logging
+import math
 import random
 import asyncio
 import re
@@ -704,11 +705,17 @@ class DhanLiveFeedHub:
                 now = datetime.now(timezone.utc)
                 health["last_successful_packet_at"] = now
                 health["consecutive_failure_count"] = 0
+                # The adapter reports this on every frame. Closing gaps (a DB query over every subscribed
+                # instrument) and publishing "active" on each one stalled the socket read loop and filled the
+                # client queues with status messages, which pushed price ticks out. Only the first packet of a
+                # connection does that; the tick loop's 5 s background check closes any later gaps.
+                became_active = not has_packet_since_connect or health["connection_state"] != "active"
                 health["connection_state"] = "active"
                 has_packet_since_connect = True
                 self._connection_counts[feed] = 1
-                await asyncio.to_thread(self._close_feed_gaps, feed)
-                self._publish(feed, {"type": "status", "status": "active"})
+                if became_active:
+                    await asyncio.to_thread(self._close_feed_gaps, feed)
+                    self._publish(feed, {"type": "status", "status": "active"})
                 return
             if status == "connection_failure":
                 health["consecutive_failure_count"] += 1
@@ -748,6 +755,17 @@ class DhanLiveFeedHub:
 
         tick_buffer: list[tuple[str, HistoricalBar]] = []
         gap_task: asyncio.Task[None] | None = None
+        persist_task: asyncio.Task[None] | None = None
+
+        async def persist(batch: list[tuple[str, HistoricalBar]]) -> None:
+            try:
+                await asyncio.to_thread(_persist_dhan_packets, batch)
+            except Exception as error:
+                logger.error(
+                    "Dhan packet persistence failed ticks=%d error_class=%s",
+                    len(batch),
+                    type(error).__name__,
+                )
         last_flush = last_gap_check = time.monotonic()
         try:
             if feed == "ticker":
@@ -784,17 +802,15 @@ class DhanLiveFeedHub:
                     # write them in batches; close gaps at most every few seconds.
                     tick_buffer.append((instrument_id, bar))
                     now_mono = time.monotonic()
-                    if len(tick_buffer) >= 200 or now_mono - last_flush >= 1.0:
+                    # Background, single-flight: while one batch is being written the read loop keeps
+                    # reading and buffering, so a slow database never delays prices to the clients.
+                    if (
+                        (len(tick_buffer) >= 200 or now_mono - last_flush >= 1.0)
+                        and (persist_task is None or persist_task.done())
+                    ):
                         batch, tick_buffer = tick_buffer, []
                         last_flush = now_mono
-                        try:
-                            await asyncio.to_thread(_persist_dhan_packets, batch)
-                        except Exception as error:
-                            logger.error(
-                                "Dhan packet persistence failed ticks=%d error_class=%s",
-                                len(batch),
-                                type(error).__name__,
-                            )
+                        persist_task = asyncio.create_task(persist(batch))
                     if now_mono - last_gap_check >= 5.0 and (gap_task is None or gap_task.done()):
                         last_gap_check = now_mono
                         # Background, single-flight: gap bookkeeping must never stall the tick loop.
@@ -832,6 +848,10 @@ class DhanLiveFeedHub:
                 },
             )
         finally:
+            if tick_buffer:
+                # Ticks still buffered when the feed ends are written too (the write runs in its own task).
+                _BACKGROUND_WRITES.add(leftover := asyncio.create_task(persist(tick_buffer)))
+                leftover.add_done_callback(_BACKGROUND_WRITES.discard)
             self._connection_counts[feed] = 0
             if self._feed_health[feed]["connection_state"] not in {"failed", "unavailable"}:
                 self._feed_health[feed]["connection_state"] = "idle"
@@ -7233,6 +7253,9 @@ def _daily_close_change(
     return absolute_change, percent_change, change_basis, None
 
 
+_BACKGROUND_WRITES: set[asyncio.Task[None]] = set()
+
+
 def _persist_dhan_packets(ticks: list[tuple[str, HistoricalBar]]) -> None:
     received_at = datetime.now(timezone.utc)
     with Session(engine) as db:
@@ -7377,6 +7400,43 @@ def _fast_universe_quote(
         "provider_connection_status": "connected", "feed_active": True,
         "absolute_change": absolute_change, "percent_change": percent_change, "change_basis": basis,
     })
+
+
+UNIVERSE_STREAM_QUEUE_SIZE = 50_000    # several seconds of ticks for the whole Market watch list
+WATCHLIST_STREAM_QUEUE_SIZE = 2_000
+
+
+def _universe_batch_json(
+    batch: dict[str, HistoricalBar],
+    cache: dict[str, tuple[Instrument, PriorCloseValue | None, date | None]],
+    previous_closes: dict[str, Decimal],
+    security_ids: Mapping[str, str],
+    feed_health: dict[str, Any] | None,
+) -> tuple[str, int, bool]:
+    """One Market watch message for every stock that ticked in the last second: (json, stocks sent, market closed).
+    Runs in a worker thread so building a few thousand quotes never blocks the event loop."""
+    items: list[dict[str, Any]] = []
+    closed = False
+    for instrument_id, bar in batch.items():
+        entry = cache.get(instrument_id)
+        if entry is None:
+            continue
+        try:
+            quote = _fast_universe_quote(entry, bar, previous_closes.get(instrument_id))
+        except Exception:
+            logger.exception("Market watch fast quote failed instrument_id=%s", instrument_id)
+            continue
+        if quote is None:
+            closed = True
+            continue
+        items.append({
+            "instrument_id": instrument_id,
+            "security_id": security_ids.get(instrument_id),
+            "quote": quote.model_dump(mode="json"),
+        })
+    if not items:
+        return "", 0, closed
+    return json.dumps({"type": "ticks", "feed_health": feed_health, "items": items}, default=str), len(items), closed
 
 
 _STREAM_SESSION_CACHE: dict[tuple[str, str], tuple[float, date | None]] = {}
@@ -8677,6 +8737,9 @@ async def _dhan_quote_stream(
             initial_subscriptions,
             tokens["access_token"],
             tokens,
+            # The hub drops the oldest message when a client queue is full. 128 could not hold one second of
+            # ticks for a full market, so whole stocks' updates were lost and their prices lagged.
+            queue_size=UNIVERSE_STREAM_QUEUE_SIZE if watchlist_id is None else WATCHLIST_STREAM_QUEUE_SIZE,
         )
     except BrokerAdapterError as error:
         await send_status("unavailable", str(error))
@@ -8812,9 +8875,52 @@ async def _dhan_quote_stream(
 
     client_counter_task = asyncio.create_task(log_watchlist_counters())
     universe_cache: dict[str, tuple[Instrument, PriorCloseValue | None, date | None]] = {}
+    # Market watch universe: the newest tick of every stock is kept here and all of them are sent together once a
+    # second, on the second, so every stock in the list updates at the same moment and none is skipped.
+    universe_pending: dict[str, HistoricalBar] = {}
+    universe_health: dict[str, Any] | None = None
+    universe_unknown: set[str] = set()   # ids the database does not have; not looked up again every second
+    next_universe_send = math.floor(time.time()) + 1.0
+
+    async def send_universe_batch() -> None:
+        nonlocal universe_pending, client_messages_sent, market_closed_status_sent
+        batch, universe_pending = universe_pending, {}
+        if not batch:
+            return
+        missing = [iid for iid in batch if iid not in universe_cache and iid not in universe_unknown]
+        if missing:
+            universe_cache.update(await asyncio.to_thread(_load_universe_fast_cache_sync, missing))
+            universe_unknown.update(iid for iid in missing if iid not in universe_cache)
+        text, sent, closed = await asyncio.to_thread(
+            _universe_batch_json, batch, universe_cache, dict(feed_previous_closes),
+            current_market_security_ids, universe_health,
+        )
+        if sent:
+            await websocket.send_text(text)
+            client_messages_sent += 1
+        elif closed and not market_closed_status_sent:
+            await send_status("market_closed", "Market closed - live feed resumes at 09:15 IST")
+            market_closed_status_sent = True
+
     try:
         while True:
-            event = await feed_queue.get()
+            if watchlist_id is None:
+                wait = next_universe_send - time.time()
+                if wait <= 0:
+                    next_universe_send = math.floor(time.time()) + 1.0
+                    try:
+                        await send_universe_batch()
+                    except WebSocketDisconnect:
+                        raise
+                    except Exception:
+                        logger.exception("Market watch batch send failed stocks=%d", len(universe_pending))
+                    continue
+                try:
+                    event = await asyncio.wait_for(feed_queue.get(), wait)
+                except TimeoutError:
+                    continue
+            else:
+                event = await feed_queue.get()
             if event["type"] == "status":
                 if market_closed_status_sent:
                     # the shared hub keeps reconnecting after the close; its connecting/reconnecting
@@ -8866,37 +8972,13 @@ async def _dhan_quote_stream(
             )
             push_aggregates = tick_now - last_aggregate_push_at >= aggregate_interval
             if watchlist_id is None:
-                # Market watch universe: a tick is turned into a quote in memory (no DB, no portfolio summary)
-                # and each row is pushed at most once a second. The hub saves ticks and the latest quote in batches.
-                if not push_price:
-                    continue
-                try:
-                    if not universe_cache:
-                        universe_cache.update(await asyncio.to_thread(
-                            _load_universe_fast_cache_sync, list(current_market_instrument_ids)
-                        ))
-                    entry = universe_cache.get(instrument_id)
-                    if entry is None:
-                        continue
-                    fast_quote = _fast_universe_quote(entry, bar, feed_previous_closes.get(instrument_id))
-                    if fast_quote is None:
-                        if not market_closed_status_sent:
-                            await send_status("market_closed", "Market closed - live feed resumes at 09:15 IST")
-                            market_closed_status_sent = True
-                        continue
-                    last_price_push_at[instrument_id] = tick_now
-                    await websocket.send_json(jsonable_encoder({
-                        "type": "tick",
-                        "feed_health": event.get("feed_health"),
-                        "instrument_id": instrument_id,
-                        "security_id": current_market_security_ids.get(instrument_id),
-                        "quote": fast_quote.model_dump(mode="python"),
-                    }, custom_encoder={Decimal: str}))
-                    client_messages_sent += 1
-                except WebSocketDisconnect:
-                    raise
-                except Exception:
-                    logger.exception("Market watch fast tick failed instrument_id=%s", instrument_id)
+                # Market watch universe: keep only the newest tick per stock; send_universe_batch turns them into
+                # quotes in memory (no DB, no portfolio summary) and sends them in one message each second.
+                # The hub saves ticks and the latest quote in batches.
+                held = universe_pending.get(instrument_id)
+                if held is None or bar.timestamp >= held.timestamp:
+                    universe_pending[instrument_id] = bar
+                universe_health = event.get("feed_health") or universe_health
                 continue
             if not push_price and not push_aggregates:
                 continue
