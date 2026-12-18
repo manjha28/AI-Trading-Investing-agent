@@ -145,12 +145,15 @@ class BacktestRequest(_Numbers):
     days: int = Field(ge=1, le=1460)
     params: dict[str, Any] = Field(default_factory=dict)
     contracts: Decimal = Field(default=Decimal("10"), gt=0, le=Decimal("1000000"))
-    initial_capital: Decimal = Field(default=Decimal("1000"), ge=Decimal("100"), le=Decimal("10000000"))
+    initial_capital: Decimal = Field(default=Decimal("1000"), ge=Decimal("1"), le=Decimal("10000000"))
     slippage_bps: Decimal = Field(default=Decimal("0"), ge=0, le=Decimal("100"))
     leverage: Decimal | None = Field(default=None, ge=1, le=1000)          # default: min(10x, the contract's maximum)
-    sizing_mode: Literal["contracts", "notional_usd", "risk_pct"] = "contracts"
+    sizing_mode: Literal["contracts", "notional_usd", "risk_pct", "margin_pct"] = "contracts"
     notional_usd: Decimal | None = Field(default=None, gt=0, le=Decimal("100000000"))
     risk_pct: Decimal | None = Field(default=None, gt=0, le=100)
+    margin_pct: Decimal | None = Field(default=None, gt=0, le=100)    # margin per trade as % of current equity (size = that x leverage)
+    include_gst: bool = True                                          # Delta India charges 18% GST on trading fees
+    include_funding: bool = True                                      # Delta's hourly funding series, when reachable
     window_end: datetime | None = None                       # pin the window end (a timezone-aware bar boundary) to reproduce a run exactly; default: the latest completed candle
 
 
@@ -341,21 +344,28 @@ def create_backtest(
         db.add(row)
         db.commit()
         raise HTTPException(status_code=409, detail=f"Only {len(candles)} completed candles are available; this strategy needs at least {minimum}.")
-    sizing_value = {"contracts": None, "notional_usd": payload.notional_usd, "risk_pct": payload.risk_pct}[payload.sizing_mode]
+    sizing_value = {"contracts": None, "notional_usd": payload.notional_usd, "risk_pct": payload.risk_pct, "margin_pct": payload.margin_pct}[payload.sizing_mode]
     if payload.sizing_mode != "contracts" and sizing_value is None:
         raise HTTPException(status_code=422, detail=f"sizing_mode {payload.sizing_mode} needs {payload.sizing_mode} to be set.")
     if payload.sizing_mode == "contracts" and spec.position_size_limit and payload.contracts > spec.position_size_limit:
         raise HTTPException(status_code=422, detail=f"{symbol} allows at most {spec.position_size_limit} contracts per position.")
-    if strategy.id == "funding_extreme":
+    fd = None
+    if payload.include_funding or strategy.id == "funding_extreme":
         try:
-            import pandas as pd
             from app.delta_lab import data as lab_data
             fd = lab_data.fetch_candles(f"FUNDING:{symbol}", "1h", int((start - timedelta(days=60)).timestamp()), int(end.timestamp()))
         except Exception:
-            raise HTTPException(status_code=502, detail="Delta funding history is unreachable; the funding strategy cannot run without it.") from None
-        if len(fd) < 24 * 30:
+            if strategy.id == "funding_extreme":
+                raise HTTPException(status_code=502, detail="Delta funding history is unreachable; the funding strategy cannot run without it.") from None
+            quality["funding_error"] = "Delta funding history was unreachable, so this run has no funding payments."
+    if strategy.id == "funding_extreme":
+        if fd is None or len(fd) < 24 * 30:
             raise HTTPException(status_code=409, detail="Funding history for this contract is too short for the funding strategy.")
         funding_context.set(fd[["time", "close"]])
+    funding = None
+    if payload.include_funding and fd is not None and len(fd):
+        funding = {int(t): Decimal(str(c)) / Decimal(100) for t, c in zip(fd["time"], fd["close"]) if str(c) not in ("nan", "None")}
+    fee_multiplier = Decimal("1.18") if payload.include_gst else Decimal(1)
     try:
         if strategy.runner == "five_ema":
             if payload.sizing_mode != "contracts":
@@ -366,12 +376,14 @@ def create_backtest(
                 candles, resolution, strategy, params, spec,
                 initial_capital=payload.initial_capital, contracts=payload.contracts, slippage_bps=payload.slippage_bps,
                 leverage=payload.leverage, sizing_mode=payload.sizing_mode, sizing_value=sizing_value,
+                funding=funding, fee_multiplier=fee_multiplier,
             )
         else:
             result = run_backtest(
                 candles, resolution, strategy, params, spec,
                 initial_capital=payload.initial_capital, contracts=payload.contracts, slippage_bps=payload.slippage_bps,
                 leverage=payload.leverage, sizing_mode=payload.sizing_mode, sizing_value=sizing_value,
+                funding=funding, fee_multiplier=fee_multiplier,
             )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None

@@ -22,8 +22,9 @@ type Run = {
 };
 
 const MAX_COINS = 10;
-type SizingMode = 'contracts' | 'notional_usd' | 'risk_pct';
-const SIZING_LABEL: Record<SizingMode, string> = { contracts: 'Fixed contracts', notional_usd: 'USD notional per trade', risk_pct: '% of equity risked to the stop' };
+type SizingMode = 'contracts' | 'notional_usd' | 'risk_pct' | 'margin_pct';
+const SIZING_LABEL: Record<SizingMode, string> = { contracts: 'Fixed contracts', notional_usd: 'USD notional per trade', risk_pct: '% of equity risked to the stop', margin_pct: '% of equity used as margin' };
+const SIZE_INPUT: Record<SizingMode, string> = { contracts: 'Contracts per trade', notional_usd: 'USD notional per trade', risk_pct: '% of equity risked', margin_pct: '% of equity as margin per trade' };
 const plain = (value: unknown) => (value === null || value === undefined || value === '' ? '—' : String(value));
 
 const dash = (value: string | number | null | undefined, suffix = '') => (value === null || value === undefined ? '—' : `${value}${suffix}`);
@@ -130,7 +131,7 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
         const raw = values[spec.key] ?? spec.default;
         params[spec.key] = spec.kind === 'bool' ? raw === 'true' : spec.kind === 'int' ? Number(raw) : raw.trim();
       }
-      const sizing = sizingMode === 'notional_usd' ? { notional_usd: sizingValue.trim() } : sizingMode === 'risk_pct' ? { risk_pct: sizingValue.trim() } : {};
+      const sizing = sizingMode === 'contracts' ? {} : { [sizingMode]: sizingValue.trim() };
       const symbols = Array.from(new Set([symbol, ...extraSymbols.split(/[\s,;]+/)].map((x) => x.trim().toUpperCase()).filter(Boolean))).slice(0, MAX_COINS);
       const results: { symbol: string; run?: Run; error?: string }[] = [];
       setBatch([]);
@@ -195,13 +196,13 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
   const a = run?.assumptions as Record<string, unknown> | undefined;
   const marginOf = (x: Record<string, unknown>) => x.margin as Record<string, string | number | null> | undefined;
   const paramLabel = (key: string) => strategy?.params.find((p) => p.key === key)?.label ?? key.replace(/_/g, ' ');
-  const sizeText = (x: Record<string, unknown>) => (x.sizing_mode === 'notional_usd' ? `${plain(x.sizing_value as string)} USD notional per trade` : x.sizing_mode === 'risk_pct' ? `${plain(x.sizing_value as string)}% of equity risked to the stop` : `${plain((x.contracts_per_trade ?? x.sizing_value) as string)} contracts per trade`);
+  const sizeText = (x: Record<string, unknown>) => (x.sizing_mode === 'notional_usd' ? `${plain(x.sizing_value as string)} USD notional per trade` : x.sizing_mode === 'risk_pct' ? `${plain(x.sizing_value as string)}% of equity risked to the stop` : x.sizing_mode === 'margin_pct' ? `${plain(x.sizing_value as string)}% of equity as margin per trade` : `${plain((x.contracts_per_trade ?? x.sizing_value) as string)} contracts per trade`);
 
   return (
     <div className="crypto-lab">
       <section className="data-section" aria-label="Backtest setup">
         <div className="section-heading"><div><p className="eyebrow">STRATEGY LAB</p><h3>Backtest a perpetual strategy</h3></div></div>
-        <p className="crypto-sub">Replays completed Delta candles only; signals are decided at a bar's close and filled at the next open. Fees come from the exchange's own contract data. Results are hypothetical and never mixed with real P&amp;L.</p>
+        <p className="crypto-sub">Replays completed Delta candles only; signals are decided at a bar's close and filled at the next open. Fees come from the exchange's own contract data plus 18% GST, and Delta's hourly funding is charged while a position is open. Results are hypothetical and never mixed with real P&amp;L.</p>
         {strategy && <p className="crypto-sub"><strong>{strategy.name}.</strong> {strategy.description}</p>}
         <form className="crypto-form" onSubmit={(event) => void submit(event)}>
           <label>Strategy<select value={strategyId} onChange={(event) => setStrategyId(event.target.value)}>{meta?.strategies.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
@@ -213,7 +214,7 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
           <label>Position size<select value={sizingMode} onChange={(event) => setSizingMode(event.target.value as SizingMode)} aria-label="Position size">{(Object.keys(SIZING_LABEL) as SizingMode[]).map((k) => <option key={k} value={k}>{SIZING_LABEL[k]}</option>)}</select></label>
           {sizingMode === 'contracts'
             ? <label>Contracts per trade<input value={contracts} onChange={(event) => setContracts(event.target.value)} inputMode="decimal" aria-label="Contracts per trade" /></label>
-            : <label>{sizingMode === 'notional_usd' ? 'USD notional per trade' : '% of equity risked'}<input value={sizingValue} onChange={(event) => setSizingValue(event.target.value)} inputMode="decimal" aria-label="Size value" /></label>}
+            : <label>{SIZE_INPUT[sizingMode]}<input value={sizingValue} onChange={(event) => setSizingValue(event.target.value)} inputMode="decimal" aria-label="Size value" /></label>}
           <label>Starting capital (USD)<input value={capital} onChange={(event) => setCapital(event.target.value)} inputMode="decimal" /></label>
           <label>Slippage (bps)<input value={slippage} onChange={(event) => setSlippage(event.target.value)} inputMode="decimal" /></label>
           {strategy?.params.map((spec) => spec.kind === 'bool'
@@ -261,6 +262,7 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
             <div><span>Expectancy / trade</span><strong className={tone(m.expectancy)}>{dash(m.expectancy)}</strong></div>
             <div><span>Max drawdown</span><strong className="negative">{dash(m.max_drawdown)} ({dash(m.max_drawdown_pct, '%')})</strong></div>
             <div><span>Fees paid</span><strong>{dash(m.total_fees)}</strong></div>
+            <div><span>Funding paid</span><strong>{dash(m.total_funding)}</strong></div>
             <div><span>Time in market</span><strong>{dash(m.exposure_pct, '%')}</strong></div>
             {m.liquidations !== undefined && <div><span>Liquidations</span><strong className={Number(m.liquidations) > 0 ? 'negative' : undefined}>{dash(m.liquidations)}</strong></div>}
             {m.skipped_entries_margin !== undefined && <div><span>Entries skipped (margin)</span><strong>{dash(m.skipped_entries_margin)}</strong></div>}
@@ -301,6 +303,7 @@ export function CryptoLab({ symbol, setSymbol, resolution, setResolution }: Prop
               <summary>Assumptions and what is not modelled</summary>
               <ul>
                 <li>Fee per fill: {String(a.fee_rate_per_fill)} ({String(a.fee_source)})</li>
+                {a.funding ? <li>Funding: {String(a.funding)}</li> : null}
                 <li>Contract value {String(a.contract_value)}, tick {String(a.tick_size)}, {sizeText(a)}, slippage {String(a.slippage_bps)} bps</li>
                 {marginOf(a)?.model ? <li>Margin: {marginOf(a)?.model}; liquidation penalty factor {plain(marginOf(a)?.liquidation_penalty_factor)}</li> : null}
                 <li>{String(a.fill_model)}</li>

@@ -20,7 +20,8 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from app.crypto_delta.backtest import CENT, EQUITY_POINTS, MAX_BARS, ZERO, ContractSpec, _money, _plain
+from app.crypto_delta.backtest import (CENT, EQUITY_POINTS, MAX_BARS, ZERO, ContractSpec, _money, _plain, funding_rate_in_bar,
+                                       sizing_contracts)
 from app.crypto_delta.candles import RESOLUTION_SECONDS, Candle
 from app.crypto_delta.indicators import atr_series
 from app.crypto_delta.strategies import ParamSpec, Strategy
@@ -331,17 +332,19 @@ class _Pos:
     best: Decimal                 # best price reached since entry
     be_done: bool = False
     trailed: bool = False
+    funding: Decimal = ZERO
 
 
 def run_rule_backtest(
     candles: list[Candle], resolution: str, strategy: Strategy, params: dict[str, Any], spec: ContractSpec, *,
     initial_capital: Decimal, contracts: Decimal, slippage_bps: Decimal,
     leverage: Decimal | None = None, sizing_mode: str = "contracts", sizing_value: Decimal | None = None,
+    funding: dict[int, Decimal] | None = None, fee_multiplier: Decimal = D(1),
 ) -> dict[str, Any]:
     if len(candles) > MAX_BARS:
         raise ValueError(f"At most {MAX_BARS} bars per backtest.")
-    if sizing_mode not in ("contracts", "notional_usd", "risk_pct"):
-        raise ValueError("sizing_mode must be contracts, notional_usd or risk_pct.")
+    if sizing_mode not in ("contracts", "notional_usd", "risk_pct", "margin_pct"):
+        raise ValueError("sizing_mode must be contracts, notional_usd, risk_pct or margin_pct.")
     if sizing_mode != "contracts" and (sizing_value is None or sizing_value <= 0):
         raise ValueError("A positive sizing value is required.")
     sig, ex = BUILDERS[strategy.id](candles, params, resolution)
@@ -349,7 +352,7 @@ def run_rule_backtest(
     step = timedelta(seconds=RESOLUTION_SECONDS[resolution])
     atr = atr_series([c.high for c in candles], [c.low for c in candles], [c.close for c in candles], params.get("atr_period", 14))
     slip = slippage_bps / D(10000)
-    fee_rate, cv = spec.taker_fee, spec.contract_value
+    fee_rate, cv = spec.taker_fee * fee_multiplier, spec.contract_value
     margin_model = spec.initial_margin_pct is not None and spec.maintenance_margin_pct is not None
     mm_rate = liq_distance = penalty_factor = ZERO
     if margin_model:
@@ -386,11 +389,12 @@ def run_rule_backtest(
         qty = pos.contracts
         gross = pos.direction * (price - pos.entry_price) * qty * cv
         fees = pos.entry_fee + fee_on(price, qty)
+        paid_funding = pos.funding
         if reason == "liquidated":
             gross = -(pos.margin - pos.maintenance)
             fees += penalty_factor * pos.maintenance
             counts["liquidations"] += 1
-        net = gross - fees
+        net = gross - fees - paid_funding
         realized += net
         day_realized += net
         trades.append({
@@ -400,7 +404,7 @@ def run_rule_backtest(
             "entry_time": pos.entry_time.isoformat(), "exit_time": when.isoformat(),
             "entry_price": str(tick(pos.entry_price)), "exit_price": str(tick(price)),
             "initial_stop": str(tick(pos.entry_price - pos.direction * pos.risk)),
-            "gross_pnl": _money(gross), "fees": _money(fees), "net_pnl": _money(net),
+            "gross_pnl": _money(gross), "fees": _money(fees), "funding": _money(paid_funding), "net_pnl": _money(net),
             "exit_reason": reason, "bars_held": max(index - pos.entry_index, 0), "_net": net,
         })
         pos = None
@@ -433,12 +437,8 @@ def run_rule_backtest(
         target_dist = {"r": tv * distance, "pct": price * tv / D(100), "points": tv,
                        "atr": tv * a if a is not None else None}.get(ex.target_kind) if tv > 0 else None
         balance = initial_capital + realized
-        qty = contracts
         blocked = False
-        if sizing_mode == "notional_usd":
-            qty = (sizing_value / (cv * price)).to_integral_value(rounding="ROUND_FLOOR")
-        elif sizing_mode == "risk_pct":
-            qty = (balance * sizing_value / D(100) / (distance * cv)).to_integral_value(rounding="ROUND_FLOOR")
+        qty = sizing_contracts(sizing_mode, sizing_value, contracts, balance, price, cv, distance, leverage if margin_model else None)
         if ex.max_margin_pct > 0:
             cap_notional = balance * ex.max_margin_pct / D(100) * (leverage if margin_model else D(1))
             qty = min(qty, (cap_notional / (cv * price)).to_integral_value(rounding="ROUND_FLOOR"))
@@ -515,11 +515,14 @@ def run_rule_backtest(
                 if (trail - pos.stop) * d > 0:
                     pos.stop, pos.trailed = trail, True
         if pos is not None:
+            rate = funding_rate_in_bar(funding, candle.open_time, step)
+            if rate:
+                pos.funding += pos.direction * pos.contracts * cv * candle.close * rate / D(8)
             counts["in_market"] += 1
             unrealized = pos.direction * (candle.close - pos.entry_price) * pos.contracts * cv
             if margin_model:
                 unrealized = max(unrealized, -(pos.margin - pos.maintenance))
-            unrealized -= pos.entry_fee
+            unrealized -= pos.entry_fee + pos.funding
         else:
             unrealized = ZERO
         equity.append((candle.open_time, initial_capital + realized + unrealized))
@@ -540,11 +543,11 @@ def run_rule_backtest(
         close(candles[-1].close, candles[-1].open_time + step, n - 1, "end_of_data")
         equity[-1] = (equity[-1][0], initial_capital + realized)
     return _result(trades, equity, n, initial_capital, counts, max_notional, max_margin, margin_model, spec, ex,
-                   slippage_bps, contracts, sizing_mode, sizing_value, leverage, penalty_factor)
+                   slippage_bps, contracts, sizing_mode, sizing_value, leverage, penalty_factor, fee_rate, fee_multiplier, bool(funding))
 
 
 def _result(trades, equity, n, initial_capital, counts, max_notional, max_margin, margin_model, spec, ex,
-            slippage_bps, contracts, sizing_mode, sizing_value, leverage, penalty_factor) -> dict[str, Any]:
+            slippage_bps, contracts, sizing_mode, sizing_value, leverage, penalty_factor, fee_rate, fee_multiplier, has_funding) -> dict[str, Any]:
     nets = [t["_net"] for t in trades]
     wins = [x for x in nets if x > 0]
     losses = [x for x in nets if x < 0]
@@ -567,6 +570,7 @@ def _result(trades, equity, n, initial_capital, counts, max_notional, max_margin
         "max_drawdown": _money(max_dd), "max_drawdown_pct": str((max_dd * 100 / peak).quantize(CENT)) if peak > 0 else None,
         "exposure_pct": str((D(counts["in_market"]) * 100 / n).quantize(CENT)) if n else None,
         "total_fees": _money(sum((D(t["fees"]) for t in trades), ZERO)),
+        "total_funding": _money(sum((D(t["funding"]) for t in trades), ZERO)),
         "skipped_entries_no_atr": counts["no_atr"], "data_gap_exits": counts["gaps"],
         "liquidations": counts["liquidations"], "skipped_entries_margin": counts["margin"], "skipped_entries_size": counts["size"],
         "skipped_entries_bad_stop": counts["bad_stop"], "skipped_entries_daily_loss": counts["halted"],
@@ -601,7 +605,9 @@ def _result(trades, equity, n, initial_capital, counts, max_notional, max_margin
         "assumptions": {
             "venue": "Delta Exchange India, linear USD perpetual",
             "contract_value": str(spec.contract_value), "tick_size": str(spec.tick_size) if spec.tick_size else None,
-            "fee_rate_per_fill": str(spec.taker_fee), "fee_source": "exchange product data (taker rate applied to every fill)",
+            "fee_rate_per_fill": str(fee_rate),
+            "fee_source": "exchange product data (taker rate applied to every fill)" + (" plus 18% GST" if fee_multiplier != 1 else ""),
+            "funding": "Delta's hourly funding series charged while a position is open" if has_funding else "not included (no funding data for this run)",
             "slippage_bps": str(slippage_bps), "contracts_per_trade": _plain(contracts) if sizing_mode == "contracts" else None,
             "sizing_mode": sizing_mode, "sizing_value": _plain(contracts if sizing_mode == "contracts" else sizing_value),
             "units_per_contract": str(spec.contract_value), "initial_capital_usd": str(initial_capital),
@@ -616,8 +622,7 @@ def _result(trades, equity, n, initial_capital, counts, max_notional, max_margin
             "exit_rules": exits,
             "fill_model": "signal at bar close, fill at next bar open; stop before target inside a bar; gaps fill at the open; "
                           "breakeven and trailing stops move at a bar's close and apply from the next bar",
-            "not_modelled": ["funding payments", "GST on fees unless included in the exchange fee rate", "margin scaling with position size",
-                             "cross margin", "order-book depth"],
+            "not_modelled": ["margin scaling with position size", "cross margin", "order-book depth"] + ([] if has_funding else ["funding payments"]),
         },
     }
 

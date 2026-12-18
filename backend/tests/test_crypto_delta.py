@@ -281,7 +281,7 @@ def seed_candles(engine, symbol="TESTUSD", resolution="15m", bars=330) -> None:
 
 
 BODY = {"strategy_id": "ema_cross", "symbol": "TESTUSD", "resolution": "15m", "days": 3, "params": {"stop_atr_mult": "2"},
-        "contracts": "10", "initial_capital": "1000", "slippage_bps": "1"}
+        "contracts": "10", "initial_capital": "1000", "slippage_bps": "1", "include_funding": False}   # no network in tests
 
 
 def test_backtest_api_runs_on_stored_candles_and_stores_a_labelled_hypothetical_result(client, engine, delta_store):
@@ -291,7 +291,7 @@ def test_backtest_api_runs_on_stored_candles_and_stores_a_labelled_hypothetical_
     assert response.status_code == 200, response.text
     run = response.json()
     assert run["status"] == "completed" and run["hypothetical"] is True and "Not a position" in run["label"]
-    assert run["assumptions"]["fee_rate_per_fill"] == "0.0005" and run["assumptions"]["contract_value"] == "0.001"
+    assert run["assumptions"]["fee_rate_per_fill"] == "0.000590" and run["assumptions"]["contract_value"] == "0.001"
     assert "funding payments" in run["assumptions"]["not_modelled"]
     quality = run["data_quality"]
     assert quality["bars"] == run["bars_used"] and quality["gaps"] == 0 and quality["downloaded"] is False

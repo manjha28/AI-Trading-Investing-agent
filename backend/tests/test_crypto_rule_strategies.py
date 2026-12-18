@@ -48,8 +48,13 @@ def fake(monkeypatch):
         holder["sig"], holder["ex"] = sig, ex
         args = dict(initial_capital=D("10000"), contracts=D("1"), slippage_bps=D("0"))
         args.update(kw)
-        return run_rule_backtest(candles, "15m", strat, {"atr_period": 3}, kw.pop("spec", SPEC), **{k: v for k, v in args.items() if k != "spec"})
+        return run_rule_backtest(candles, kw.pop("res", "15m") if "res" in kw else _res(candles), strat, {"atr_period": 3}, kw.pop("spec", SPEC), **{k: v for k, v in args.items() if k != "spec"})
     return run
+
+
+def _res(candles):
+    step = int((candles[1].open_time - candles[0].open_time).total_seconds())
+    return next(k for k, v in RESOLUTION_SECONDS.items() if v == step)
 
 
 def sig(n, entries: dict[int, int], exit_long=(), exit_short=()) -> Signals:
@@ -153,3 +158,30 @@ def test_multi_trend_needs_hourly_or_smaller_candles_and_30m_exists():
     with pytest.raises(ValueError):
         rs.BUILDERS["multi_trend"](walk(500, "4h"), resolve_params(RULE_STRATEGIES["multi_trend"], {}), "4h")
     assert RESOLUTION_SECONDS["30m"] == 1800
+
+
+def test_margin_pct_sizing_uses_that_share_of_equity_times_leverage(fake):
+    c = flat(10)
+    r = fake(c, sig(10, {2: 1}), Exits("points", D("2")), sizing_mode="margin_pct", sizing_value=D("15"), spec=MARGIN_SPEC,
+             leverage=D("25"), initial_capital=D("100"))
+    t = r["trades"][0]
+    assert t["contracts"] == "3" and D(t["margin_used"]) <= D("15")        # 15% of 100 USD = 15 USD margin -> 375 USD at 25x -> 3 contracts of 100
+
+
+def test_a_wallet_too_small_for_one_contract_skips_and_says_so(fake):
+    c = flat(10, price=90000)
+    spec = ContractSpec("BTCLIKE", D("0.001"), D("0.5"), D("0.0005"), D("0.0002"), initial_margin_pct=D("0.5"), maintenance_margin_pct=D("0.25"))
+    r = fake(c, sig(10, {2: 1}), Exits("pct", D("1")), sizing_mode="margin_pct", sizing_value=D("20"), spec=spec, leverage=D("25"),
+             initial_capital=D("10"))
+    assert r["metrics"]["closed_trades"] == 0 and r["metrics"]["skipped_entries_size"] == 1   # one contract needs 3.6 USD margin, 20% of 10 is 2
+
+
+def test_gst_and_funding_are_charged(fake):
+    c = [bar(i, 100, 101, 99, 100, "1h") for i in range(10)]
+    funding = {int(x.open_time.timestamp()): D("0.0008") for x in c}       # 0.08% per 8 hours, sampled hourly
+    holder_sig, ex = sig(10, {1: 1}), Exits("points", D("50"))
+    r = fake(c, holder_sig, ex, funding=funding, fee_multiplier=D("1.18"))
+    t = r["trades"][0]
+    assert D(t["fees"]) == (D("0.001") * D("1.18") * 200).quantize(D("0.01"))
+    assert D(t["funding"]) == D("0.01") * 8 and D(t["net_pnl"]) == -(D(t["fees"]) + D(t["funding"]))   # 8 hours held: 8 x 100 x 0.0008 / 8
+    assert r["metrics"]["total_funding"] == "0.08"
